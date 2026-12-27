@@ -959,7 +959,8 @@ where
             self.plies = plies;
         }
         if plies.is_some() || held.is_some() {
-            let kept = held.map(|held| match held {
+            // alone, the mover has no opponent to hold them
+            let kept = held.filter(|_| next != turn).map(|held| match held {
                 opponent::OpponentLeaves::Listed(listed) => {
                     simmer::KeptLeaves::listed(next as u8, &listed)
                 }
@@ -1067,6 +1068,7 @@ mod tests {
     use super::*;
     use crate::simmer::tests::{kwg_of_common_tiles, near_the_end};
     use crate::{anagrams, infer, inferred};
+    use rand::SeedableRng;
 
     type TestSim<'a> = Sim<'a, kwg::Node24, kwg::Node24>;
 
@@ -1145,7 +1147,9 @@ mod tests {
         (plies, opponents_pass, seed): (Option<usize>, bool, u64),
         (part, parts): (u64, u64),
     ) -> error::Returns<TestSim<'a>> {
-        let scores = [game_state.players[0].score, game_state.players[1].score];
+        let scores = (game_state.players.iter())
+            .map(|player| player.score)
+            .collect::<Vec<_>>();
         Sim::new(
             SimRun {
                 game_config: &tables.game_config,
@@ -1388,6 +1392,70 @@ mod tests {
             assert_eq!(sim.iterations(), cadence);
         }
         assert_eq!(rows_of(&mut whole), rows_of(&mut threaded));
+    }
+
+    // what an opponent holds, listed or packed, given to a sim as it begins or
+    // between its steps, is dealt to the player after the mover, and to no one
+    // where the mover is alone: such a sim goes as one told of nobody
+    #[test]
+    #[inline]
+    fn a_sim_of_a_player_alone_deals_no_opponents_tiles() {
+        for players in 1..=4u8 {
+            let mut game_config = game_config::make_english_game_config();
+            let game_config::GameConfig::Static(rules) = &mut game_config;
+            rules.num_players = players;
+            let tables = Tables {
+                game_config: std::sync::Arc::new(game_config),
+                ..tables()
+            };
+            let mut game_state = game_state::GameState::new(&tables.game_config);
+            let mut deal_rng = simmer::DefaultRng::seed_from_u64(7);
+            game_state.reset_and_draw_tiles(&tables.game_config, &mut deal_rng);
+            let field = field_of(&tables, &game_state, 3);
+            // a leave of tiles unseen, none of them the mover's
+            let rack = &game_state.players[0].rack;
+            let tile = |&&tile: &&u8| tile != 0 && !rack.contains(&tile);
+            let known = *game_state.bag.as_slice().iter().find(tile).unwrap();
+            let mut leaves = infer::PackedLeaves::new();
+            leaves.push(&[known], 1.0).unwrap();
+            let made = inferred::Inferred {
+                leaves: std::sync::Arc::new(leaves),
+                racks: None,
+            };
+            let held = |which: usize| match which {
+                0 => nobody(),
+                1 => opponent::OpponentRack {
+                    known: vec![known],
+                    ..nobody()
+                },
+                2 => opponent::OpponentRack {
+                    kept: vec![(vec![known], 1.0)],
+                    ..nobody()
+                },
+                _ => opponent::OpponentRack {
+                    inferred: Some((None, &made)),
+                    ..nobody()
+                },
+            };
+            let rows = |begun: usize, set: usize| {
+                let mut sim = sim_holding(&tables, &game_state, held(begun), (Some(3), 7)).unwrap();
+                add_all(&mut sim, &tables, &field.plays);
+                assert_eq!(step(&mut sim, 4), 4);
+                sim.set(&tables.game_config, None, Some(held(set))).unwrap();
+                assert_eq!(step(&mut sim, 1) + step(&mut sim, 3), 4);
+                (sim.engine.holders(), rows_of(&mut sim))
+            };
+            let told_of_nobody = rows(0, 0);
+            for which in 1..=3 {
+                let (begun, set) = (rows(which, 0), rows(0, which));
+                if players == 1 {
+                    assert_eq!(begun, told_of_nobody, "begun with {which}");
+                    assert_eq!(set, told_of_nobody, "set to {which}");
+                } else {
+                    assert_eq!(set.0, [1], "{players} players, set to {which}");
+                }
+            }
+        }
     }
 
     #[test]

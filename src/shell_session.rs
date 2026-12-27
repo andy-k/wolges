@@ -8665,8 +8665,9 @@ where
 
     // as kept_leaves, packed into leaves
     fn kept_leaves_into(&mut self, leaves: &mut infer::PackedLeaves) -> error::Returns<()> {
-        // by rack, an inference may take minutes: only infer makes one
-        if K::Moves::infers_by_rack() {
+        // by rack, an inference may take minutes: only infer makes one; and
+        // the last move of a player alone was its own, no opponent's
+        if K::Moves::infers_by_rack() || self.players.len() == 1 {
             leaves.clear();
             return Ok(());
         }
@@ -8692,7 +8693,7 @@ where
     // carried, never listed
     fn packed_kept(&mut self) -> error::Returns<Vec<simmer::KeptLeaves>> {
         // as kept_leaves_into
-        if K::Moves::infers_by_rack() {
+        if K::Moves::infers_by_rack() || self.players.len() == 1 {
             return Ok(Vec::new());
         }
         let mut leaves = infer::PackedLeaves::new();
@@ -8797,9 +8798,9 @@ where
         let short = rack.len() < self.game_config.rack_size() as usize;
         let mover_kept = (self.racks_given[mover] && short && !self.state.bag.is_empty())
             .then(|| simmer::KeptLeaves::listed(mover as u8, &[(rack.clone(), 1.0)]));
-        let next = (self.state.turn as usize + 1) % self.players.len();
+        let next = (mover + 1) % self.players.len();
         let known = self.state.players[next].rack.clone();
-        if !self.racks_given[next] || known.is_empty() {
+        if next == mover || !self.racks_given[next] || known.is_empty() {
             let mut packed = self.packed_kept()?;
             packed.extend(mover_kept);
             return Ok((Vec::new(), packed));
@@ -14222,6 +14223,72 @@ pub mod tests {
                 rack.iter().filter(|&&tile| tile == 5).count() >= 3,
                 "{rack:?}"
             );
+        }
+    }
+
+    // the last mover's leaves are dealt to it, never to the side to move: a
+    // player alone made the last move itself, so its sims deal no one's leaves
+    // and keep its rack as it is, at its first move and at later ones
+    #[test]
+    #[inline]
+    fn a_sim_of_a_player_alone_keeps_its_own_rack() {
+        for (players, rules) in
+            (1..=4).flat_map(|players| ["classic", "jumbled"].map(|rules| (players, rules)))
+        {
+            let mut session = session();
+            let preset = format!("preset english --players {players} --rules {rules}");
+            for line in [&preset[..], "new 7"] {
+                run(&mut session, line).unwrap();
+            }
+            for (moves, (rack, play)) in [
+                ("rack AETAETE", "play 8G AT"),
+                ("rack TEATEAT", "play 9H EA"),
+                ("rack AEEIORR", "play pass"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                run(&mut session, rack).unwrap();
+                let told = format!("{players} players, {rules}, after {moves} moves");
+                let mover = session.state.turn as usize;
+                let (kept, packed) = session.sim_leaves().unwrap();
+                assert!(kept.is_empty(), "{told}");
+                let holders = packed.iter().map(|kept| usize::from(kept.player));
+                let last = (moves > 0 && players > 1).then(|| (mover + players - 1) % players);
+                assert!(holders.eq(last), "{told}");
+                let filled = session.filled_state();
+                let mut simmer = simmer::Simmer::new(
+                    &session.game_config,
+                    simmer::RolloutPolicy {
+                        positional: None,
+                        endgame_search: None,
+                        emptying_search: None,
+                        exact_emptying: false,
+                        exact_split: 0,
+                    },
+                )
+                .unwrap();
+                let choices = simmer::SimChoices {
+                    num_sim_plies: 2,
+                    report_win_prob: false,
+                    kept_leaves: &kept,
+                    packed: &packed,
+                    opponents_pass: false,
+                };
+                (simmer.prepare(&session.game_config, &filled, &choices)).unwrap();
+                for iteration in 1..=4 {
+                    simmer.reseed(iteration);
+                    simmer.prepare_iteration(None).unwrap();
+                    let state = simmer.prepared_state();
+                    assert_eq!(state.players[mover].rack, filled.players[mover].rack);
+                }
+                assert!(
+                    session.bot_move(&sim_bot(4), &(None, None)).is_ok(),
+                    "{told}"
+                );
+                run(&mut session, "sim 4").unwrap();
+                run(&mut session, play).unwrap();
+            }
         }
     }
 

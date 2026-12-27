@@ -245,9 +245,11 @@ where
                 return Err("no game: new first".into());
             }
             let (kept, packed) = self.sim_leaves()?;
-            let next = (usize::from(self.state.turn) + 1) % self.players.len();
+            let mover = usize::from(self.state.turn);
+            let next = (mover + 1) % self.players.len();
+            // what a mover alone is known to hold is no opponent's
             let inferred = (packed.into_iter())
-                .find(|held| usize::from(held.player) == next)
+                .find(|held| next != mover && usize::from(held.player) == next)
                 .map(|held| inferred::Inferred {
                     leaves: held.leaves,
                     racks: held.racks,

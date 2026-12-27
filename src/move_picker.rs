@@ -1877,6 +1877,14 @@ where
         made
     }
 
+    // the players its simmer deals leaves to
+    #[cfg(test)]
+    pub(crate) fn holders(&self) -> Vec<u8> {
+        (self.simmer.kept_leaves().iter())
+            .map(|kept| kept.player)
+            .collect()
+    }
+
     #[inline]
     pub fn set_rollout_klv(&mut self, klv: std::sync::Arc<klv::Klv<L>>) {
         self.rollout_klv = klv;
@@ -5618,10 +5626,13 @@ where
                     Opponents::Infer(last, carried) => {
                         // the leaves inferred from the last move, of the
                         // player before the mover, packed and shared with the
-                        // simmer, not copied
+                        // simmer, not copied; none for a player alone, whose
+                        // last move was its own
                         let players = game_state.players.len();
-                        let before = (usize::from(game_state.turn) + players - 1) % players;
-                        let inferred = match last.filter(|_| !M::infers_by_rack()) {
+                        let turn = usize::from(game_state.turn);
+                        let before = (turn + players - 1) % players;
+                        let infers = before != turn && !M::infers_by_rack();
+                        let inferred = match last.filter(|_| infers) {
                             Some(last) => {
                                 simmer.infer_kept(rack, last, Some(carried))?;
                                 Some(simmer::KeptLeaves {
@@ -8159,6 +8170,102 @@ mod tests {
         assert!(!racks.is_empty() && racks.iter().all(|(rack, _)| rack.len() == rack_size));
         assert!(keeps.iter().all(|(keep, _)| keep.len() == rack_size - 3));
         assert_eq!(listed, racks);
+    }
+
+    // the leaves inferred from the last move are its mover's; a player alone,
+    // which made it itself, picks as if given no last move
+    #[test]
+    #[inline]
+    fn a_sim_infers_nothing_of_a_player_alone() {
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_lexicon().to_vec(), false).unwrap(),
+        );
+        let klv =
+            std::sync::Arc::new(klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap());
+        for players in 1..=4u8 {
+            let mut game_config = game_config::make_english_game_config();
+            let game_config::GameConfig::Static(rules) = &mut game_config;
+            rules.num_players = players;
+            let game_config = std::sync::Arc::new(game_config);
+            let tables = anagrams::ArmTables::build(&kwg, &game_config, false).unwrap();
+            let vocab =
+                crate::movegen::Vocab::bare(&kwg).with_tables(Some(std::sync::Arc::new(tables)));
+            let mut game_state = game_state::GameState::new(&game_config);
+            let mut deal_rng = simmer::DefaultRng::seed_from_u64(7);
+            game_state.reset_and_draw_tiles(&game_config, &mut deal_rng);
+            game_state.set_current_rack(&[1, 20, 5, 5, 0, 1, 20]);
+            let board_before = game_state.board_tiles.to_vec();
+            let opening = movegen::Play::Place {
+                down: false,
+                lane: 7,
+                idx: 7,
+                word: [1, 20, 5][..].into(),
+                score: equity::Equity::new(6),
+            };
+            game_state
+                .play(&game_config, &mut deal_rng, &opening)
+                .unwrap();
+            game_state.next_turn().unwrap();
+            let rack = game_state.current_player().rack.clone();
+            let snapshot =
+                movegen::BoardSnapshot::new(&game_state.board_tiles, &game_config, &vocab, &klv);
+            let picked = |last: Option<LastMove<'_>>| {
+                let mut simmer = Simmer::<_, _, false>::new(
+                    &game_config,
+                    &vocab,
+                    &klv,
+                    SimmerParams {
+                        num_sim_iters: 4,
+                        num_sim_plies: 2,
+                        sim_threads: 1,
+                        win_pct_table: None,
+                        quiet: true,
+                        memory: None,
+                        positional: None,
+                        dynamic_root: None,
+                        turn_time: None,
+                        endgame_search: None,
+                        emptying_search: None,
+                        exact_emptying: false,
+                        exact_split: 0,
+                        to_win: false,
+                        infer_leaves: None,
+                        fresh: None,
+                    },
+                )
+                .unwrap();
+                simmer.reseed(3);
+                let mut picker = MovePicker::Simmer(Box::new(simmer));
+                picker
+                    .pick_a_move_after(
+                        &mut move_filter::GenMoves::Unfiltered,
+                        &mut movegen::KurniaMoveGenerator::new(&game_config),
+                        &snapshot,
+                        &game_state,
+                        &rack,
+                        (last, &mut infer::Carried::default()),
+                    )
+                    .unwrap();
+                let MovePicker::Simmer(simmer) = picker else {
+                    unreachable!()
+                };
+                let means = (simmer.candidates.iter())
+                    .map(|candidate| candidate.stats.mean().to_bits())
+                    .collect::<Vec<_>>();
+                (simmer.holders(), means)
+            };
+            let after = picked(Some(LastMove {
+                board_before: &board_before,
+                play: &opening,
+                held: infer::Held::Any,
+            }));
+            if players == 1 {
+                assert!(after.0.is_empty());
+                assert_eq!(after, picked(None));
+            } else {
+                assert_eq!(after.0, [0]);
+            }
+        }
     }
 
     #[test]
