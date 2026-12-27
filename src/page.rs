@@ -5963,7 +5963,7 @@ enum EndgameGraph {
 
 impl EndgameGraph {
     fn of_lexicon(lexicon: std::sync::Arc<CachedKwg>) -> Self {
-        let none = lexicon.kwg.run_bits_if(|_| false);
+        let none = kwg::RunBits::none_of(&lexicon.kwg);
         Self::Lexicon(lexicon, none)
     }
 

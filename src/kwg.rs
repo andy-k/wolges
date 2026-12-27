@@ -225,6 +225,15 @@ impl RunBits {
         nodes * std::mem::size_of::<u64>() + 5 * std::mem::size_of::<usize>()
     }
 
+    // the graph's run letters where none are kept
+    #[inline]
+    pub(crate) fn none_of<N: Node>(kwg: &Kwg<N>) -> Self {
+        Self {
+            bits: None,
+            nodes: kwg.0.as_ptr().addr(),
+        }
+    }
+
     // the run letters themselves, for their holder
     #[inline(always)]
     pub fn bits(&self) -> Option<&[u64]> {
