@@ -184,32 +184,42 @@ fn each_draw_tally(
     ways: Ways,
     f: &mut impl FnMut(&[u8], Ways) -> error::Returns<bool>,
 ) -> error::Returns<bool> {
-    if k == 0 {
-        return match after {
-            Some(_) => Ok(true),
-            None => f(drawn, ways),
-        };
-    }
-    if at >= tally.len() {
-        return Ok(true);
-    }
-    // as few of this letter as the letters after it leave to draw (as
-    // each_draw_with)
-    let rest = tally[at + 1..].iter().map(|&n| u16::from(n)).sum::<u16>();
-    let least = u16::from(k).saturating_sub(rest) as u8;
-    let first = after.map_or(least, |after| after[at]);
-    for j in first..=k.min(tally[at]) {
-        drawn[at] = j;
-        let these = ways
-            .clone()
-            .times_choose(u16::from(tally[at]), u16::from(j));
-        let at = (at + 1, after.filter(|_| j == first));
-        if !each_draw_tally(tally, k - j, at, drawn, these, f)? {
-            return Ok(false);
+    // held: the tiles of the letters from at on
+    fn from(
+        tally: &[u8],
+        k: u8,
+        (at, held, after): (usize, u16, Option<&[u8]>),
+        drawn: &mut [u8],
+        ways: Ways,
+        f: &mut impl FnMut(&[u8], Ways) -> error::Returns<bool>,
+    ) -> error::Returns<bool> {
+        if k == 0 {
+            return match after {
+                Some(_) => Ok(true),
+                None => f(drawn, ways),
+            };
         }
+        let Some(&most) = tally.get(at) else {
+            return Ok(true);
+        };
+        // as few of this letter as the letters after it leave to draw (as
+        // each_draw_with)
+        let rest = held - u16::from(most);
+        let least = u16::from(k).saturating_sub(rest) as u8;
+        let first = after.map_or(least, |after| after[at]);
+        for j in first..=k.min(most) {
+            drawn[at] = j;
+            let these = ways.clone().times_choose(u16::from(most), u16::from(j));
+            let at = (at + 1, rest, after.filter(|_| j == first));
+            if !from(tally, k - j, at, drawn, these, f)? {
+                return Ok(false);
+            }
+        }
+        drawn[at] = 0;
+        Ok(true)
     }
-    drawn[at] = 0;
-    Ok(true)
+    let held = tally.iter().skip(at).map(|&n| u16::from(n)).sum::<u16>();
+    from(tally, k, (at, held, after), drawn, ways, f)
 }
 
 // every draw the bag allows a leave, prepared once and asked of many times:
