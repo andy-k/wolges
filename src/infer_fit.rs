@@ -3,7 +3,8 @@
 use super::game_kind::{Arms, ScorerOf};
 use super::infer::{
     Held, InferSheet, InferTables, LnBinom, MoveTiles, SpellTables, WeighScratch,
-    each_weighed_rack, fuzz_ln_weight, infer_sheet_for, move_tiles_and_value, weigh_racks,
+    count_tallies_of_size, each_weighed_rack, fuzz_ln_weight, infer_sheet_for,
+    move_tiles_and_value, weigh_racks,
 };
 use super::leave::LeaveKind;
 use super::leave_shared::{Endless, GameRng, RunSeed, boxed_stdout_or_stderr, seed_or_random};
@@ -122,6 +123,45 @@ fn fit_at(moves: &[FitMove], buckets: &[(i32, f64)], fuzz: f64) -> FitAt {
     at
 }
 
+// whether a game that infers by rack reads its racks' best plays from one
+// sheet of every rack: a sheet costs as many racks as the unseen tiles deal,
+// each a tenth or less of a rack generated alone, and something however few
+// they are. Never where a play could draw the bag empty: it is worth no leave,
+// which a sheet cannot tell
+fn a_sheet_pays(pool: &[u8], placed: &[u8], rack_size: usize) -> bool {
+    let count = |tally: &[u8]| tally.iter().map(|&count| usize::from(count)).sum::<usize>();
+    let Some(num_kept) = rack_size.checked_sub(count(placed)) else {
+        return false;
+    };
+    if count(pool) <= 2 * rack_size {
+        return false;
+    }
+    let left = (pool.iter().zip(placed))
+        .map(|(&unseen, &placed)| unseen.saturating_sub(placed))
+        .collect::<Vec<_>>();
+    let num_racks = count_tallies_of_size(&left, num_kept);
+    num_racks >= 1 << 10 && num_racks.saturating_mul(8) >= count_tallies_of_size(pool, rack_size)
+}
+
+type DenseLeaves = std::sync::Arc<Vec<i32>>;
+
+// every leave's value by its rank, made for the first that asks and kept; none
+// where there is no room for them
+fn dense_leaves<L: kwg::Node>(
+    made: &std::sync::Mutex<Option<DenseLeaves>>,
+    lat: &census::MultisetLattice,
+    klv: &klv::Klv<L>,
+) -> error::Returns<Option<DenseLeaves>> {
+    let mut made = made.lock().map_err(|_| "a fit thread panicked")?;
+    if made.is_none()
+        && let Ok(mut leaves) = lat.dense(0i32)
+    {
+        census::fill_lattice_klv_leaves(lat, &mut leaves, klv);
+        *made = Some(std::sync::Arc::new(leaves));
+    }
+    Ok(made.clone())
+}
+
 // what infer_fit takes beyond the game; the rollouts a move are given for a
 // mover that sims, which alone reads them
 pub struct InferFitParams {
@@ -229,6 +269,7 @@ where
     let tick = std::sync::atomic::AtomicU64::new(0);
     let weighed = std::sync::atomic::AtomicU64::new(0);
     let endless = Endless::none();
+    let dense_leaves_made = std::sync::Mutex::new(None);
     let (mut moves, buckets) = std::thread::scope(|s| -> error::Returns<FitMoves> {
         let thread_handles = parallelism::start(threads, || {
             let game_config = &game_config;
@@ -236,6 +277,7 @@ where
             let claimed_games = &claimed_games;
             let endless = &endless;
             let (finished_games, tick, weighed) = (&finished_games, &tick, &weighed);
+            let dense_leaves_made = &dense_leaves_made;
             let is = InferSheet {
                 lat: &lat,
                 sheet: &[],
@@ -386,7 +428,16 @@ where
                                 num_short += usize::from(gap < 0);
                                 racks.push((gap, prior));
                             };
-                            if let Some(tables) = &mut tables {
+                            let dense = match by_rack && a_sheet_pays(&pool, &placed, rack_size) {
+                                true => dense_leaves(dense_leaves_made, is.lat, klv)?
+                                    .filter(|_| sheet.try_reserve(is.lat.len() - sheet.len()).is_ok()),
+                                false => None,
+                            };
+                            let leave = match &dense {
+                                Some(dense) => dense,
+                                None => is.leave,
+                            };
+                            if let Some(tables) = &mut tables && dense.is_none() {
                                 each_weighed_rack(
                                     tables,
                                     &mut move_generator,
@@ -421,7 +472,7 @@ where
                                     &InferSheet {
                                         lat: is.lat,
                                         sheet: &sheet,
-                                        leave: is.leave,
+                                        leave,
                                         ln_binom: is.ln_binom,
                                     },
                                     &pool,
@@ -610,6 +661,27 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[inline]
+    fn a_sheet_pays_for_many_racks_and_a_bag_no_play_empties() {
+        let pool = [2u8; 26];
+        assert!(a_sheet_pays(&pool, &[0; 26], 7));
+        let mut placed = [0u8; 26];
+        placed[..5].fill(1);
+        assert!(!a_sheet_pays(&pool, &placed, 7));
+        // the rack of the mover and 7 or 8 more in the bag
+        let few = |tiles: usize| {
+            let mut pool = [0u8; 26];
+            pool[..tiles].fill(1);
+            pool
+        };
+        assert!(!a_sheet_pays(&few(14), &[0; 26], 7));
+        assert!(a_sheet_pays(&few(15), &[0; 26], 7));
+        // too few racks to fill a sheet for
+        assert!(!a_sheet_pays(&[15, 1], &[0; 2], 7));
+        assert!(!a_sheet_pays(&pool, &[1; 26], 7));
+    }
 
     #[test]
     #[inline]
