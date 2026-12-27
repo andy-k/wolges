@@ -1137,13 +1137,35 @@ fn add_placement(
     rack_len: usize,
     out_bonus: i32,
 ) -> error::Returns<()> {
+    room_in(None, ordered, 1)?;
+    room_in(None, list, 1)?;
+    put_placement(
+        list,
+        ordered,
+        play.clone(),
+        (uses, placed),
+        rack_len,
+        out_bonus,
+    )
+}
+
+// add_placement, once the lists have asked for the move's room
+#[inline(always)]
+fn put_placement(
+    list: &mut Vec<Candidate>,
+    ordered: &mut Vec<u128>,
+    play: movegen::Play,
+    (uses, placed): (u32, usize),
+    rack_len: usize,
+    out_bonus: i32,
+) -> error::Returns<()> {
     if let movegen::Play::Place {
         down,
         lane,
         idx,
         score,
         ..
-    } = play
+    } = &play
     {
         let plays_out = placed == rack_len;
         let valuation = if plays_out {
@@ -1152,11 +1174,9 @@ fn add_placement(
             score.raw()
         };
         let found = u32::try_from(list.len())?;
-        room_in(None, ordered, 1)?;
-        room_in(None, list, 1)?;
         ordered.push(order_key(valuation, *down, *lane, *idx, found));
         list.push(Candidate {
-            play: play.clone(),
+            play,
             uses,
             index: NO_PLAY,
             valuation: equity::Equity::new(valuation),
@@ -6010,13 +6030,24 @@ where
         );
         let mut their_words = (self.their_words.as_deref_mut())
             .filter(|their| their.set && their.player == player_idx);
-        let mut push = |play: &movegen::Play, uses: u32, placed: usize| {
+        let walked = (!pooled && walks) || racked;
+        if walked {
+            let more = (work_buffer.movegen.plays().len()).saturating_sub(weighed);
+            room_in(None, list, more)?;
+            room_in(None, ordered, more)?;
+        }
+        // asks: whether the lists have yet to be asked for its room
+        let mut push = |play: movegen::Play, uses: u32, placed: usize, asks: bool| {
             if let Some(their) = their_words.as_deref_mut()
-                && !their.knows(board_snapshot, play)
+                && !their.knows(board_snapshot, &play)
             {
                 return Ok(false);
             }
-            add_placement(list, ordered, play, uses, placed, rack.len(), out_bonus).map(|()| true)
+            if asks {
+                room_in(None, list, 1)?;
+                room_in(None, ordered, 1)?;
+            }
+            put_placement(list, ordered, play, (uses, placed), rack.len(), out_bonus).map(|()| true)
         };
         // the lanes walked that only the move two plies up changed are kept
         // for the later replies to the same list
@@ -6085,7 +6116,7 @@ where
                             };
                             let uses =
                                 slots.map_or(0, |slots| slots.places::<M::Scorer>(word, false));
-                            if push(play, uses, *placed as usize)? && keep {
+                            if push(play.clone(), uses, *placed as usize, true)? && keep {
                                 room_in(None, &mut siblings.moves, 1)?;
                                 siblings.moves.push((play.clone(), *placed));
                             }
@@ -6097,7 +6128,41 @@ where
             }
         }
         let mut stopped = false;
-        if (!pooled && walks) || racked {
+        if walked {
+            let mut weigh = |play: movegen::Play| -> error::Returns<()> {
+                let movegen::Play::Place {
+                    down, lane, word, ..
+                } = &play
+                else {
+                    return Ok(());
+                };
+                #[cfg(debug_assertions)]
+                if pooled {
+                    PoolCheck::note(&mut pool_check.from_pool, &mut pool_check.words, &play);
+                }
+                // a move's rack places are a bit a tile it places, so with
+                // them its tiles are counted without a second pass
+                let (uses, placed) = match slots {
+                    Some(slots) => {
+                        let uses = slots.places::<M::Scorer>(word, false);
+                        debug_assert_eq!(
+                            uses.count_ones() as usize,
+                            word.iter().filter(|&&t| t != 0).count()
+                        );
+                        (uses, uses.count_ones() as usize)
+                    }
+                    None => (0, word.iter().filter(|&&t| t != 0).count()),
+                };
+                let kept = ((if *down { keep_cols } else { keep_rows }) >> lane & 1 != 0)
+                    .then(|| play.clone());
+                if push(play, uses, placed, false)?
+                    && let Some(kept) = kept
+                {
+                    room_in(None, &mut siblings.moves, 1)?;
+                    siblings.moves.push((kept, placed as u8));
+                }
+                Ok(())
+            };
             let stop = stops_list(
                 work_buffer.resumable
                     && (work_buffer.check_limits || work_buffer.first_stops)
@@ -6107,55 +6172,22 @@ where
                 &work_buffer.t0,
                 &work_buffer.stop_limit,
             );
-            let plays = &work_buffer.movegen.plays()[weighed..];
-            // all at once where nothing can stop it
-            let part = if stop.is_some() {
-                WEIGH_PART
-            } else {
-                plays.len().max(1)
-            };
-            for (k, plays) in plays.chunks(part).enumerate() {
-                stopped = k != 0 && stop.as_ref().is_some_and(|stop| stop());
-                if stopped {
-                    break;
-                }
-                weighed += plays.len();
-                for valued in plays {
-                    if let movegen::Play::Place {
-                        down, lane, word, ..
-                    } = &valued.play
-                    {
-                        // a move's rack places are a bit a tile it places, so
-                        // with them its tiles are counted without a second
-                        // pass
-                        let (placed, listed) = match slots {
-                            Some(slots) => {
-                                let uses = slots.places::<M::Scorer>(word, false);
-                                debug_assert_eq!(
-                                    uses.count_ones() as usize,
-                                    word.iter().filter(|&&t| t != 0).count()
-                                );
-                                let listed = push(&valued.play, uses, uses.count_ones() as usize)?;
-                                (uses.count_ones() as u8, listed)
-                            }
-                            None => {
-                                let placed = word.iter().filter(|&&t| t != 0).count();
-                                (placed as u8, push(&valued.play, 0, placed)?)
-                            }
+            let plays = work_buffer.movegen.plays_mut();
+            if let Some(stop) = stop {
+                while weighed < plays.len() && !stopped {
+                    let to = plays.len().min(weighed + WEIGH_PART);
+                    for valued in &mut plays[weighed..to] {
+                        let taken = movegen::Play::Exchange {
+                            tiles: [][..].into(),
                         };
-                        if listed && (if *down { keep_cols } else { keep_rows }) >> lane & 1 != 0 {
-                            room_in(None, &mut siblings.moves, 1)?;
-                            siblings.moves.push((valued.play.clone(), placed));
-                        }
-                        #[cfg(debug_assertions)]
-                        if pooled {
-                            PoolCheck::note(
-                                &mut pool_check.from_pool,
-                                &mut pool_check.words,
-                                &valued.play,
-                            );
-                        }
+                        weigh(std::mem::replace(&mut valued.play, taken))?;
                     }
+                    weighed = to;
+                    stopped = weighed < plays.len() && stop();
+                }
+            } else {
+                for valued in plays.drain(..) {
+                    weigh(valued.play)?;
                 }
             }
         }
@@ -6213,7 +6245,7 @@ where
                     && (if *down { copy_cols } else { copy_rows }) >> lane & 1 != 0
                 {
                     let uses = slots.map_or(0, |slots| slots.places::<M::Scorer>(word, false));
-                    push(play, uses, *placed as usize)?;
+                    push(play.clone(), uses, *placed as usize, true)?;
                 }
             }
         }
@@ -6242,7 +6274,12 @@ where
                     // its places are in the slots of the chain's rack still
                     debug_assert!(slots.is_none_or(|slots| slots.places::<M::Scorer>(word, false) == kept.uses));
                     let uses = if slots.is_some() { kept.uses } else { 0 };
-                    push(&kept.play, uses, kept.uses.count_ones() as usize)?;
+                    push(
+                        kept.play.clone(),
+                        uses,
+                        kept.uses.count_ones() as usize,
+                        true,
+                    )?;
                 }
             }
         }
