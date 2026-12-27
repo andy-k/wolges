@@ -11521,26 +11521,32 @@ where
     // range (clamped to the moves valued): the same as that slice of
     // PegBagResult::moves, a slice of the ranking kept with the answer
     pub fn answer_moves(&self, range: std::ops::Range<usize>) -> Vec<PegBagMove> {
+        self.answer_moves_in(range).collect()
+    }
+
+    // answer_moves, each made as it is asked for
+    pub fn answer_moves_in(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = PegBagMove> + '_ {
         let state = &self.state;
         let valued = state.answer_values();
         let to = range.end.min(state.ranked.len());
         let from = range.start.min(to);
-        (state.ranked[from..to].iter())
-            .map(|&i| {
-                let value = valued[i].as_ref().unwrap();
-                PegBagMove {
-                    play: state.moves[i].clone(),
-                    win_pct: value.win,
-                    expected_margin: (!value.cut).then_some(value.expected_margin),
-                    exact: value.exact && !value.cut,
-                    cut: value.cut,
-                    adversarial_win_pct: state.shares_of(i, ADVERSARIAL),
-                    cooperative_win_pct: state.shares_of(i, COOPERATIVE),
-                    adversarial_won_halves: state.halves_of(i, ADVERSARIAL),
-                    cooperative_won_halves: state.halves_of(i, COOPERATIVE),
-                }
-            })
-            .collect()
+        (state.ranked[from..to].iter()).map(move |&i| {
+            let value = valued[i].as_ref().unwrap();
+            PegBagMove {
+                play: state.moves[i].clone(),
+                win_pct: value.win,
+                expected_margin: (!value.cut).then_some(value.expected_margin),
+                exact: value.exact && !value.cut,
+                cut: value.cut,
+                adversarial_win_pct: state.shares_of(i, ADVERSARIAL),
+                cooperative_win_pct: state.shares_of(i, COOPERATIVE),
+                adversarial_won_halves: state.halves_of(i, ADVERSARIAL),
+                cooperative_won_halves: state.halves_of(i, COOPERATIVE),
+            }
+        })
     }
 
     // where the last solve's answer lists this move, best first (the place

@@ -2057,6 +2057,21 @@ impl TryWriter {
     }
 }
 
+// value as json, refused where a growth is
+fn try_json(value: &impl serde::Serialize) -> Result<String, String> {
+    let mut writer = TryWriter {
+        list: Vec::new(),
+        refused: false,
+    };
+    serde_json::to_writer(Writing(&mut writer), value).map_err(err_to_str)?;
+    let TryWriter { list, refused } = writer;
+    if refused {
+        drop(list);
+        return Err(OUT_OF_MEMORY.into());
+    }
+    String::from_utf8(list).map_err(err_to_str)
+}
+
 // value as json, none where a growth is refused, written in a buffer its rules
 // keep from answer to answer, so that only the answer's own string is made, at
 // its length
@@ -2340,10 +2355,10 @@ struct WeightedLeave {
 // likeliest as were asked, the likeliest first, those alike in their tiles'
 // order
 #[derive(serde::Serialize)]
-struct InferAnswer {
+struct InferAnswer<L> {
     handle: u32,
     count: usize,
-    leaves: Vec<WeightedLeave>,
+    leaves: L,
     tiles: Vec<InferTile>,         // one a tile, in tile order (0 the blank)
     stopped: Option<&'static str>, // "time": it ran out, and no leave is held
 }
@@ -2419,27 +2434,60 @@ type Inferences<K> = Made<Inference<K>>;
 // weighed and those there are (0 of each where the move tells nothing); and
 // once it is done, infer's answer
 #[derive(serde::Serialize)]
-struct InferStep {
+struct InferStep<'a> {
     done: bool,
     walked: f64,
     racks: u64,
     racks_total: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    answer: Option<InferAnswer>,
+    answer: Option<InferAnswer<LeavesAt<'a>>>,
 }
 
 fn no_inference(handle: u32) -> String {
     format!("inference {handle}: none such, or freed")
 }
 
-// the leaves at these places
-fn leaves_at(made: &inferred::Inferred, at: &[u32]) -> Vec<WeightedLeave> {
-    (at.iter())
-        .map(|&i| WeightedLeave {
-            tiles: made.leaves.leave(i as usize).to_vec(),
-            weight: made.leaves.weight(i as usize),
-        })
-        .collect()
+// the leaves at these places, each as WeightedLeave, written from where held
+struct LeavesAt<'a>(&'a inferred::Inferred, &'a [u32]);
+
+impl serde::Serialize for LeavesAt<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(serde::Serialize)]
+        struct Held<'a> {
+            tiles: &'a [u8],
+            weight: f64,
+        }
+        let leaves = &self.0.leaves;
+        serializer.collect_seq(self.1.iter().map(|&i| Held {
+            tiles: leaves.leave(i as usize),
+            weight: leaves.weight(i as usize),
+        }))
+    }
+}
+
+// what InferAnswer tells of an inference but its handle and leaves
+struct InferTold {
+    most: Option<usize>, // the leaves to list, none for all
+    tiles: Vec<InferTile>,
+    stopped: Option<&'static str>,
+}
+
+impl InferTold {
+    fn answer<'a>(
+        self,
+        handle: u32,
+        inferred: &'a Inferred,
+        likeliest: &'a [u32],
+    ) -> InferAnswer<LeavesAt<'a>> {
+        let most = self.most.unwrap_or(usize::MAX).min(likeliest.len());
+        InferAnswer {
+            handle,
+            count: inferred.made.leaves.len(),
+            leaves: LeavesAt(&inferred.made, &likeliest[..most]),
+            tiles: self.tiles,
+            stopped: self.stopped,
+        }
+    }
 }
 
 impl<K: PageKind> InferJob<K> {
@@ -2509,7 +2557,7 @@ impl<K: PageKind> InferJob<K> {
     fn go_on(
         &mut self,
         pause: Option<infer::Pause<'_>>,
-    ) -> Result<Option<(Inferred, InferAnswer)>, String> {
+    ) -> Result<Option<(Inferred, InferTold)>, String> {
         if let Some(walk) = &mut self.filling {
             if !(self.held.tables).fill_leaves(&self.klv.klv, walk, pause) {
                 return Ok(None);
@@ -2578,7 +2626,7 @@ impl<K: PageKind> InferJob<K> {
     }
 
     // the inference as it is where its time ran out: of no leaves
-    fn stopped(&mut self) -> (Inferred, InferAnswer) {
+    fn stopped(&mut self) -> (Inferred, InferTold) {
         let made = inferred::Inferred {
             leaves: Default::default(),
             racks: None,
@@ -2608,16 +2656,12 @@ impl<K: PageKind> InferJob<K> {
         mut made: inferred::Inferred,
         read_for: (Vec<u8>, usize),
         stopped: Option<&'static str>,
-    ) -> (Inferred, InferAnswer) {
+    ) -> (Inferred, InferTold) {
         if let Some(leaves) = std::sync::Arc::get_mut(&mut made.leaves) {
             leaves.say_drawn_from(read_for.0.clone(), read_for.1);
         }
-        let most = self.most.unwrap_or(usize::MAX).min(self.likeliest.len());
-        let leaves = leaves_at(&made, &self.likeliest[..most]);
-        let answer = InferAnswer {
-            handle: 0,
-            count: made.leaves.len(),
-            leaves,
+        let told = InferTold {
+            most: self.most,
             tiles: (self.chances.iter())
                 .map(|&(held, prior)| InferTile { held, prior })
                 .collect(),
@@ -2628,7 +2672,7 @@ impl<K: PageKind> InferJob<K> {
             read_for: Some(read_for),
             challenged_off: self.challenged_off,
         };
-        (inferred, answer)
+        (inferred, told)
     }
 }
 
@@ -2643,11 +2687,20 @@ impl<K: PageKind> Page<K> {
             .map(|ended| ended.unwrap_or_else(|| job.stopped()));
         let likeliest = std::mem::take(&mut job.likeliest);
         self.let_go_of_infer(job);
-        let (inferred, mut answer) = ended?;
+        let (inferred, told) = ended?;
         let mut inferences = self.inferences.lock().map_err(err_to_str)?;
-        answer.handle = inferences.hold(Inference::Made(inferred, likeliest))?;
-        drop(inferences);
-        serde_json::to_string(&answer).map_err(err_to_str)
+        let handle = inferences.hold(Inference::Made(inferred, likeliest))?;
+        let json = match inferences.live.get(&handle) {
+            Some(Inference::Made(inferred, likeliest)) => {
+                try_json(&told.answer(handle, inferred, likeliest))
+            }
+            _ => Err(no_inference(handle)),
+        };
+        // no one learns the handle of an answer refused
+        if json.is_err() {
+            inferences.live.remove(&handle);
+        }
+        json
     }
 
     // infer_new: an inference as infer takes it (ms not read), its racks left
@@ -2686,14 +2739,15 @@ impl<K: PageKind> Page<K> {
                 likeliest = std::mem::take(&mut job.likeliest);
                 self.let_go_of_infer(*job);
             }
-            let (inferred, mut answer) = ended?;
-            answer.handle = handle;
+            let (inferred, told) = ended?;
             (inferences.live).insert(handle, Inference::Made(inferred, likeliest));
             step.done = true;
             step.walked = 1.0;
-            step.answer = Some(answer);
+            if let Some(Inference::Made(inferred, likeliest)) = inferences.live.get(&handle) {
+                step.answer = Some(told.answer(handle, inferred, likeliest));
+            }
         }
-        serde_json::to_string(&step).map_err(err_to_str)
+        try_json(&step)
     }
 
     // of the likeliest leaves of an inference that is done, as many as it was
@@ -2702,8 +2756,7 @@ impl<K: PageKind> Page<K> {
     pub fn infer_part(&self, handle: u32, from: u32, count: u32) -> Result<String, String> {
         match (self.inferences.lock().map_err(err_to_str)?.live).get(&handle) {
             Some(Inference::Made(inferred, likeliest)) => {
-                let leaves = leaves_at(&inferred.made, part_of(likeliest, from, count));
-                serde_json::to_string(&leaves).map_err(err_to_str)
+                try_json(&LeavesAt(&inferred.made, part_of(likeliest, from, count)))
             }
             Some(Inference::Begun(_)) => Err(format!("inference {handle} is not done")),
             None => Err(no_inference(handle)),
@@ -5490,9 +5543,9 @@ enum DrawsOf {
 // endgame_step's answer with only some of its candidates, the count of all,
 // and the candidate draws_of names when it is not among them
 #[derive(serde::Serialize)]
-struct EndgamePage<'a> {
+struct EndgamePage<'a, C> {
     #[serde(flatten)]
-    answer: &'a EndgameAnswer,
+    answer: EndgameWritten<'a, C>,
     #[serde(skip_serializing_if = "Option::is_none")]
     candidates_total: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -5508,26 +5561,15 @@ struct EndgameDrawn {
     candidate: EndgameCandidate,
 }
 
-// an answer as JSON with only the candidates it holds in the range, the list
-// kept whole
-fn page_json(answer: &mut EndgameAnswer, range: [usize; 2]) -> Result<String, String> {
-    let mut all = answer.candidates.take();
-    let total = all.as_ref().map(Vec::len);
-    let [from, to] = range.map(|at| at.min(total.unwrap_or(0)));
-    let to = to.max(from);
-    let after = all.as_mut().map(|all| all.split_off(to));
-    answer.candidates = all.as_mut().map(|all| all.split_off(from));
-    let json = serde_json::to_string(&EndgamePage {
-        answer,
-        candidates_total: total,
+// an answer as JSON with only the candidates it holds in the range
+fn page_json(answer: &EndgameAnswer, range: [usize; 2]) -> Result<String, String> {
+    let all = answer.candidates.as_deref();
+    let [from, to] = range.map(|at| at.min(all.map_or(0, <[_]>::len)));
+    try_json(&EndgamePage {
+        answer: answer.with(all.map(|all| &all[from..to.max(from)])),
+        candidates_total: all.map(<[_]>::len),
         drawn: None,
-    });
-    if let (Some(all), Some(shown), Some(after)) = (&mut all, answer.candidates.take(), after) {
-        all.extend(shown);
-        all.extend(after);
-    }
-    answer.candidates = all;
-    json.map_err(err_to_str)
+    })
 }
 
 // endgame_step's answer when brief: its fields of the state, as they are
@@ -5730,39 +5772,102 @@ fn bag_draws(
 // all it values, and the gain for each tile the bag may be (one tile), or
 // every play valued, best first, each with its deals (two or more: a play's
 // draws, the best's too, come by draws_of)
-#[derive(serde::Serialize)]
 struct EndgameAnswer {
     bag: usize,
     steps: u64,
     nodes: u64,
     exact: bool,
     play: Option<kibitzer::JsonPlay>,
+    value: Option<f64>,
+    spread: f64,
+    depth: Option<i8>,
+    line: Option<Vec<EndgamePly>>,
+    win: Option<f64>,
+    candidates: Option<Vec<EndgameCandidate>>,
+    endgames: Option<u64>,
+    moves: Option<[usize; 2]>,
+    // with tiles in the bag, the depth of the pass under way, which moves
+    // counts (127 for a pass to the end); null before the search began and
+    // once it is done
+    depth_in_progress: Option<Option<i8>>,
+    // the part of the search it is, k of n (endgame_new's part)
+    part: Option<[usize; 2]>,
+    out_of_memory_in: Option<&'static str>,
+    stopped: Option<&'static str>, // "time" or "memory": what stopped it short
+}
+
+// an EndgameAnswer as it is written, its candidates those given
+#[derive(serde::Serialize)]
+struct EndgameWritten<'a, C> {
+    bag: usize,
+    steps: u64,
+    nodes: u64,
+    exact: bool,
+    play: &'a Option<kibitzer::JsonPlay>,
     #[serde(skip_serializing_if = "Option::is_none")]
     value: Option<f64>,
     spread: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     depth: Option<i8>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    line: Option<Vec<EndgamePly>>,
+    line: Option<&'a [EndgamePly]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     win: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    candidates: Option<Vec<EndgameCandidate>>,
+    candidates: Option<C>,
     #[serde(skip_serializing_if = "Option::is_none")]
     endgames: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     moves: Option<[usize; 2]>,
-    // with tiles in the bag, the depth of the pass under way, which moves
-    // counts (127 for a pass to the end); null before the search began and
-    // once it is done
     #[serde(skip_serializing_if = "Option::is_none")]
     depth_in_progress: Option<Option<i8>>,
-    // the part of the search it is, k of n (endgame_new's part)
     #[serde(skip_serializing_if = "Option::is_none")]
     part: Option<[usize; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     out_of_memory_in: Option<&'static str>,
-    stopped: Option<&'static str>, // "time" or "memory": what stopped it short
+    stopped: Option<&'static str>,
+}
+
+impl EndgameAnswer {
+    fn with<C>(&self, candidates: Option<C>) -> EndgameWritten<'_, C> {
+        EndgameWritten {
+            bag: self.bag,
+            steps: self.steps,
+            nodes: self.nodes,
+            exact: self.exact,
+            play: &self.play,
+            value: self.value,
+            spread: self.spread,
+            depth: self.depth,
+            line: self.line.as_deref(),
+            win: self.win,
+            candidates,
+            endgames: self.endgames,
+            moves: self.moves,
+            depth_in_progress: self.depth_in_progress,
+            part: self.part,
+            out_of_memory_in: self.out_of_memory_in,
+            stopped: self.stopped,
+        }
+    }
+}
+
+// a candidate's draws: its place, those to write, and how many it has in all
+type DrawsAt = (usize, Vec<EndgameBagDraw>, usize);
+
+// the candidates of an endgame with tiles in the bag at these places (listed),
+// each made as it is written; the draws are written once
+struct Listed<'a, K: PageKind> {
+    endgame: &'a Endgame<K>,
+    places: std::ops::Range<usize>,
+    draws: std::cell::Cell<Option<DrawsAt>>,
+}
+
+impl<K: PageKind> serde::Serialize for Listed<'_, K> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let listed = (self.endgame).listed(self.places.clone(), self.draws.take());
+        serializer.collect_seq(listed)
+    }
 }
 
 // what stopped a step's search short of the game's end, none if nothing did
@@ -6152,12 +6257,19 @@ impl<K: PageKind> Endgame<K> {
     fn listed(
         &self,
         places: std::ops::Range<usize>,
-        draws: Option<(usize, Vec<EndgameBagDraw>, usize)>,
-    ) -> Vec<EndgameCandidate> {
+        mut draws: Option<DrawsAt>,
+    ) -> impl Iterator<Item = EndgameCandidate> + '_ {
+        (self.peg_bag.iter())
+            .flat_map(move |progress| self.listed_of(progress, places.clone(), draws.take()))
+    }
+
+    fn listed_of<'a>(
+        &self,
+        progress: &'a endgame::PegBagProgress<true>,
+        places: std::ops::Range<usize>,
+        mut draws: Option<DrawsAt>,
+    ) -> impl Iterator<Item = EndgameCandidate> + use<'a, K> {
         let lead = points(equity::Equity::new(self.lead));
-        let Some(progress) = self.peg_bag.as_ref() else {
-            return Vec::new();
-        };
         let (_, deals) = progress.splits();
         let deals_f64 = deals.as_f64();
         let bag_orders = progress.bag_orders();
@@ -6172,33 +6284,33 @@ impl<K: PageKind> Endgame<K> {
             places.start.saturating_sub(valued_total)..places.end.saturating_sub(valued_total);
         // each valued move's bag orders won a whole or half count, rounded so
         // from the share's sum
-        let mut listed = (progress.answer_moves(places.clone()).into_iter())
-            .map(|valued| EndgameCandidate {
-                play: kibitzer::JsonPlay::of::<ScorerOf<K>>(&valued.play),
-                win: Some(valued.win_pct),
-                value: (valued.expected_margin).map(|margin| points(margin) - lead),
-                draws: None,
-                deals: Some(deals.clone()),
-                won: Some(Some(valued.win_pct * deals_f64)),
-                bag_orders: Some(bag_orders.clone()),
-                bag_orders_won: Some(Some((valued.win_pct * bag_orders_f64 * 2.0).round() / 2.0)),
-                bag_orders_won_adversarial: replies.then_some(
-                    (valued.adversarial_won_halves.as_ref()).map(|halves| halves.as_f64() / 2.0),
-                ),
-                bag_orders_won_cooperative: replies.then_some(
-                    (valued.cooperative_won_halves.as_ref()).map(|halves| halves.as_f64() / 2.0),
-                ),
-                bag_orders_won_adversarial_halves: replies.then_some(valued.adversarial_won_halves),
-                bag_orders_won_cooperative_halves: replies.then_some(valued.cooperative_won_halves),
-                draws_total: None,
-                exact: valued.exact,
-                cut: valued.cut,
-            })
-            .collect::<Vec<_>>();
+        let all = (deals.clone(), bag_orders.clone());
+        let valued = (progress.answer_moves_in(places)).map(move |valued| EndgameCandidate {
+            play: kibitzer::JsonPlay::of::<ScorerOf<K>>(&valued.play),
+            win: Some(valued.win_pct),
+            value: (valued.expected_margin).map(|margin| points(margin) - lead),
+            draws: None,
+            deals: Some(deals.clone()),
+            won: Some(Some(valued.win_pct * deals_f64)),
+            bag_orders: Some(bag_orders.clone()),
+            bag_orders_won: Some(Some((valued.win_pct * bag_orders_f64 * 2.0).round() / 2.0)),
+            bag_orders_won_adversarial: replies.then_some(
+                (valued.adversarial_won_halves.as_ref()).map(|halves| halves.as_f64() / 2.0),
+            ),
+            bag_orders_won_cooperative: replies.then_some(
+                (valued.cooperative_won_halves.as_ref()).map(|halves| halves.as_f64() / 2.0),
+            ),
+            bag_orders_won_adversarial_halves: replies.then_some(valued.adversarial_won_halves),
+            bag_orders_won_cooperative_halves: replies.then_some(valued.cooperative_won_halves),
+            draws_total: None,
+            exact: valued.exact,
+            cut: valued.cut,
+        });
+        let (deals, bag_orders) = all;
         let unvalued = (progress.answer_unvalued())
             .skip(unvalued.start)
             .take(unvalued.len());
-        listed.extend(unvalued.map(|play| EndgameCandidate {
+        let unvalued = unvalued.map(move |play| EndgameCandidate {
             play: kibitzer::JsonPlay::of::<ScorerOf<K>>(play),
             win: None,
             value: None,
@@ -6214,42 +6326,37 @@ impl<K: PageKind> Endgame<K> {
             draws_total: None,
             exact: false,
             cut: false,
-        }));
-        if let Some((at, draws, rows)) = draws
-            && let Some(candidate) = at.checked_sub(from).and_then(|at| listed.get_mut(at))
-        {
-            candidate.draws = Some(draws);
-            candidate.draws_total = Some(rows);
-        }
-        listed
+        });
+        (from..)
+            .zip(valued.chain(unvalued))
+            .map(move |(at, mut candidate)| {
+                if let Some((_, draws, rows)) = draws.take_if(|(place, ..)| *place == at) {
+                    candidate.draws = Some(draws);
+                    candidate.draws_total = Some(rows);
+                }
+                candidate
+            })
     }
 
     // the answer as JSON, its candidates listed from the search with tiles in
     // the bag (listed)
-    fn answer_json(
-        &mut self,
-        draws: Option<(usize, Vec<EndgameBagDraw>, usize)>,
-    ) -> Result<String, String> {
+    fn answer_json(&self, draws: Option<DrawsAt>) -> Result<String, String> {
         if self.peg_bag.is_none() {
-            return serde_json::to_string(&self.answer).map_err(err_to_str);
+            return try_json(&self.answer.with(self.answer.candidates.as_deref()));
         }
-        let listed = self.listed(0..usize::MAX, draws);
-        let kept = self.answer.candidates.replace(listed);
-        let json = serde_json::to_string(&self.answer);
-        self.answer.candidates = kept;
-        json.map_err(err_to_str)
+        try_json(&self.answer.with(Some(Listed {
+            endgame: self,
+            places: 0..usize::MAX,
+            draws: draws.into(),
+        })))
     }
 
     // the answer as JSON with only its candidates in the range, and how many
     // there are in all (as answer_json lists them); the one with the draws
     // given comes as drawn when it is not in the range
-    fn answer_page(
-        &mut self,
-        range: [usize; 2],
-        draws: Option<(usize, Vec<EndgameBagDraw>, usize)>,
-    ) -> Result<String, String> {
+    fn answer_page(&self, range: [usize; 2], draws: Option<DrawsAt>) -> Result<String, String> {
         let Some(progress) = &self.peg_bag else {
-            return page_json(&mut self.answer, range);
+            return page_json(&self.answer, range);
         };
         let total = progress.answer_total() + progress.answer_unvalued().count();
         let [from, to] = range.map(|at| at.min(total));
@@ -6262,18 +6369,18 @@ impl<K: PageKind> Endgame<K> {
             let index = draws.0;
             let candidate = self
                 .listed(index..index.saturating_add(1), Some(draws))
-                .pop()?;
+                .next()?;
             Some(EndgameDrawn { index, candidate })
         });
-        let listed = self.listed(places, inside);
-        let kept = self.answer.candidates.replace(listed);
-        let json = serde_json::to_string(&EndgamePage {
-            answer: &self.answer,
+        try_json(&EndgamePage {
+            answer: self.answer.with(Some(Listed {
+                endgame: self,
+                places,
+                draws: inside.into(),
+            })),
             candidates_total: Some(total),
             drawn,
-        });
-        self.answer.candidates = kept;
-        json.map_err(err_to_str)
+        })
     }
 
     // the candidate draws_of names, read as far as the step's solve cannot
@@ -14793,6 +14900,46 @@ mod tests {
             };
             assert_eq!(refused, Err(OUT_OF_MEMORY.to_string()), "{rules}");
         }
+    }
+
+    // an inference's leaves and an endgame's candidates, all and in a range,
+    // refused the room their text takes; asked again, each is as before
+    #[test]
+    fn a_long_answer_refused_its_growth_is_out_of_memory() {
+        let _one = one_infer_test();
+        tiny_lexicon("alloc-infer");
+        let told = page().infer(&infer_request(&format!(
+            r#"{{"rack":[],"board":{},"lexicon":"alloc-infer","leave":"noleave","rules":"CrosswordGame","play":{LATE_CATS},"fuzz":{},"list":{}}}"#,
+            infer_board(),
+            infer::FUZZ,
+            u32::MAX,
+        )));
+        let inference = report(&told.unwrap())["handle"].as_u64().unwrap() as u32;
+        let endgame = endgame_of(
+            "alloc-end",
+            &[S, B, D, F, G, H, I],
+            &[E, S, B, D, F, G, H, I],
+            r#","model":"random_draws""#,
+        )
+        .unwrap();
+        endgame_step(endgame, r#"{"ms":60000}"#);
+        let [every, some] = ["null", "[0,1000]"].map(|range| {
+            endgame_step_request(&format!(r#"{{"ms":0,"candidates_range":{range}}}"#))
+        });
+        let asks: [&dyn Fn() -> Result<String, String>; 3] = [
+            &|| page().infer_part(inference, 0, u32::MAX),
+            &|| page().endgame_step(endgame, &every),
+            &|| page().endgame_step(endgame, &some),
+        ];
+        for (i, ask) in asks.into_iter().enumerate() {
+            let whole = ask().unwrap();
+            assert!(whole.len() > 500, "{i}: {whole}");
+            let refused = refusing_from(whole.len() / 2, ask);
+            assert_eq!(refused, Err(OUT_OF_MEMORY.to_string()), "{i}");
+            assert_eq!(ask().unwrap(), whole, "{i}");
+        }
+        page().infer_free(inference).unwrap();
+        page().endgame_free(endgame).unwrap();
     }
 
     #[test]
