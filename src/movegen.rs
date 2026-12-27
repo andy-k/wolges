@@ -6991,6 +6991,7 @@ const JUMBLED_ONCE_PER_SCORE: u8 = 1;
 const JUMBLED_ONCE_PER_RACK_TILES: u8 = 2;
 const JUMBLED_BEST_PER_RACK_TILES: u8 = 3;
 const JUMBLED_LEFT_OFF: u8 = 4; // every arrangement, Stop looked at
+const JUMBLED_LISTED: u8 = 5; // every arrangement, never in parts
 
 mod jumbled_walk {
     pub trait Sealed {}
@@ -7607,7 +7608,28 @@ fn gen_jumbled_place_moves<
     }
 }
 
-// gen_jumbled_place_moves of a list that stop may leave off
+// gen_jumbled_place_moves of a list of every play
+#[inline]
+fn gen_jumbled_place_moves_listed<
+    'a,
+    const BAG_TERM: bool,
+    CallbackType: FnMut(i8, &[u8], i32, i32) -> i32,
+    N: kwg::Node,
+    L: kwg::Node,
+>(
+    params: &'a mut GenPlaceMovesParams<'a, CallbackType, N, L>,
+    single_tile_plays: bool,
+) {
+    if !params.jumbled.splits.out_of_memory && !stops_walk(params.threshold) {
+        gen_jumbled_place_moves_walk::<BAG_TERM, JUMBLED_LISTED, _, _, _>(
+            params,
+            single_tile_plays,
+            (None, None),
+        );
+    }
+}
+
+// the same, of a list that stop may leave off
 #[inline]
 fn gen_jumbled_place_moves_until<
     'a,
@@ -8761,10 +8783,11 @@ fn gen_jumbled_place_moves_walk<
                         _ => {}
                     }
                     let mut fixed = 0i32;
-                    if WALK != JUMBLED_EVERY_ARRANGEMENT
-                        && WALK != JUMBLED_LEFT_OFF
-                        && !list.is_empty()
-                    {
+                    let every = matches!(
+                        WALK,
+                        JUMBLED_EVERY_ARRANGEMENT | JUMBLED_LEFT_OFF | JUMBLED_LISTED
+                    );
+                    if !every && !list.is_empty() {
                         let mut word_multiplier = 1i32;
                         let mut perpendicular = 0i32;
                         for idx in idx_l..=idx_r {
@@ -8994,7 +9017,7 @@ fn gen_jumbled_place_moves_walk<
                                 continue;
                             }
                         }
-                        if WALK != JUMBLED_EVERY_ARRANGEMENT && WALK != JUMBLED_LEFT_OFF {
+                        if !every {
                             walk_splits::<BAG_TERM, WALK, _, _, _>(&mut env, at, fixed);
                             if stops_walk(env.params.threshold) {
                                 return;
@@ -9116,8 +9139,11 @@ fn gen_place_moves_lean<
                 runs,
             )
         }
-        game_config::GameRules::Jumbled => {
+        game_config::GameRules::Jumbled if LEAVES => {
             gen_jumbled_place_moves::<BAG_TERM, _, _, _>(params, single_tile_plays, None)
+        }
+        game_config::GameRules::Jumbled => {
+            gen_jumbled_place_moves_listed::<BAG_TERM, _, _, _>(params, single_tile_plays)
         }
         game_config::GameRules::Woadwage => gen_woadwage_place_moves::<LEAVES, BAG_TERM, _, _, _>(
             params,
@@ -9408,8 +9434,9 @@ fn gen_jumbled_woadwage_place_moves<
         );
         return;
     }
-    if params.jumbled.walk == JUMBLED_BEST_PER_RACK_TILES
-        || params.jumbled.walk == JUMBLED_ONCE_PER_RACK_TILES
+    if LEAVES
+        && (params.jumbled.walk == JUMBLED_BEST_PER_RACK_TILES
+            || params.jumbled.walk == JUMBLED_ONCE_PER_RACK_TILES)
     {
         // a pool's sheet (the census's, inference's, threats'): a pool's
         // orders are far too many to walk, so its plays of two jumbles pair
