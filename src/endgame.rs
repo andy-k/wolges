@@ -9680,6 +9680,7 @@ where
                 mover_unknown: progress.mover_unknown,
                 challenged_off: progress.challenged_off,
                 shown: &progress.shown,
+                chance_only: false,
             };
             let mut found = PegBagRows::default();
             for (s, split) in (first..).zip(splits) {
@@ -10115,6 +10116,7 @@ where
                 mover_unknown: 0,
                 challenged_off: false,
                 shown: &progress.shown,
+                chance_only: false,
             };
             f(&mut search, position, splits, room, &limits)
         })();
@@ -10408,6 +10410,7 @@ where
                         mover_unknown: *mover_unknown,
                         challenged_off: *challenged_off,
                         shown,
+                        chance_only: false,
                     };
                     let play = &state.moves[i];
                     let order = if beat.is_some() {
@@ -10441,15 +10444,40 @@ where
                         None => None,
                     };
                     let mut shares = None;
-                    match value_root_move(
-                        &mut search,
-                        (splits, &all),
-                        &at,
-                        play,
-                        (score_diff, beat.as_ref(), above),
-                        (order, (&mut shares, *replies_deepen)),
-                        (found, kept),
-                    ) {
+                    // a move the pass before cut is asked its chance alone
+                    // first, all that cuts it again
+                    let last = (state.answered.get(i).and_then(Option::as_ref))
+                        .filter(|last| last.cut && search.model == PegModel::InfoSets);
+                    let cut = match (last, &beat) {
+                        (Some(last), Some(beat)) => {
+                            let (of, chances) = &mut state.chances;
+                            if *of != i {
+                                *of = i;
+                                chances.clear();
+                            }
+                            value_root_cut(
+                                &mut search,
+                                (splits, &all),
+                                &at,
+                                play,
+                                (score_diff, beat, last),
+                                (order, chances),
+                            )
+                        }
+                        _ => Ok(None),
+                    };
+                    match cut.and_then(|cut| match cut {
+                        Some(value) => Ok(value),
+                        None => value_root_move(
+                            &mut search,
+                            (splits, &all),
+                            &at,
+                            play,
+                            (score_diff, beat.as_ref(), above),
+                            (order, (&mut shares, *replies_deepen)),
+                            (found, kept),
+                        ),
+                    }) {
                         Ok(value) => {
                             if let Some(kept) = state.shares.get_mut(i) {
                                 *kept = shares;
@@ -10474,6 +10502,7 @@ where
                                 }
                             }
                             let cut = value.cut;
+                            state.chances.1.clear();
                             state.pass_exact &= value.exact;
                             state.valued[i] = Some(value);
                             state.reached.push(i);
@@ -10942,6 +10971,7 @@ where
                         mover_unknown,
                         challenged_off,
                         shown,
+                        chance_only: false,
                     };
                     let share = work(&mut search, &limits);
                     other_endgames.fetch_add(limits.endgames.get(), Relaxed);
@@ -10973,6 +11003,7 @@ where
                 mover_unknown,
                 challenged_off,
                 shown,
+                chance_only: false,
             };
             let mine = work(&mut search, limits);
             let (mut shares, mut kept, mut pools, mut helpers) =
@@ -12267,6 +12298,55 @@ where
     peg_bag_value(win, marg, &total, search.exact)
 }
 
+// a move's value where its chance to win alone cuts it, as value_root_move
+// would, none where it does not; with the margin its last value had, which
+// ranks it among those cut alike. chances: by its place in the order, each
+// split's chance and whether exact, found so far
+fn value_root_cut<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    search: &mut BagSearch<'_, '_, N, L, LEAN, M>,
+    (splits, all): (&[Split], &BigInt),
+    at: &impl Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()>,
+    play: &movegen::Play,
+    (score_diff, beat, last): (f64, &BigInt, &PegBagValue),
+    (order, chances): (&[usize], &mut Vec<(f64, bool)>),
+) -> error::Returns<Option<PegBagValue>>
+where
+    Arm<LEAN>: ArmPool,
+{
+    let missing = splits.len() - chances.len();
+    search.limits.room(chances, missing)?;
+    let (mut win, mut total, mut won) = (0.0, BigInt::zero(), BigInt::zero());
+    let mut exact = true;
+    for k in 0..splits.len() {
+        let s = order.get(k).copied().unwrap_or(k);
+        let left = all.minus(&total);
+        let mut most = BigInt::product(&left, 2);
+        most.add(&won);
+        if most < *beat {
+            return Ok(Some(PegBagValue {
+                win: (win + left.as_f64()) / all.as_f64(),
+                exact,
+                ..last.clone()
+            }));
+        }
+        let split = &splits[s];
+        if chances.len() == k {
+            let was_exact = std::mem::replace(&mut search.exact, true);
+            search.chance_only = true;
+            let found = value_root_split(search, (split, s), at, play, score_diff, None);
+            search.chance_only = false;
+            chances.push((found?.1, search.exact));
+            search.exact = was_exact;
+        }
+        let (chance, exact_here) = chances[k];
+        exact &= exact_here;
+        won.add(&halves_up(chance, &split.2));
+        win += split.2.as_f64() * chance;
+        total.add(&split.2);
+    }
+    Ok(None)
+}
+
 // a move's value under a reply model (BagSearch::reply_node) over the splits,
 // and its chance to win, from the mover's lead before it: the mean over the
 // orders by their weights, each split's in found; with its share of the orders
@@ -12760,6 +12840,7 @@ struct PegBagState<P> {
     split_order: Vec<usize>,
     split_found: Vec<(f64, f64)>,
     kept_splits: Vec<Vec<Option<RootSplitValue>>>,
+    chances: (usize, Vec<(f64, bool)>), // a move's under way (value_root_cut)
     best_splits: Vec<(f64, f64)>,
     best_splits_of: Option<usize>,
     others: (u64, u64),
@@ -12863,6 +12944,7 @@ impl<P> PegBagState<P> {
             split_order,
             split_found,
             kept_splits,
+            chances,
             best_splits,
             best_splits_of,
             others,
@@ -12886,6 +12968,7 @@ impl<P> PegBagState<P> {
         split_order.clear();
         split_found.clear();
         kept_splits.clear();
+        chances.1.clear();
         best_splits.clear();
         tables.clear();
         lanes.clear();
@@ -15915,7 +15998,8 @@ struct BagValued {
     line_pauses: BagWork<u64, LinePaused>,
     node_pauses: BagWork<(u64, i8), NodePaused>, // by position, depth
     reply_pauses: BagWork<u64, ReplyPaused>,     // by reply_key
-    info_pauses: BagWork<(u64, i8), InfoPaused>, // by info set, depth
+    // by info set, depth, and whether for the chance alone
+    info_pauses: BagWork<(u64, i8, bool), InfoPaused>,
 }
 
 // where a position's moves were valued to when a limit stopped it (node_best):
@@ -16855,6 +16939,7 @@ where
     mover_unknown: usize, // the root mover's (PegBagChoices::mover_unknown)
     challenged_off: bool, // the root's pass (PegBagRoots::Played)
     shown: &'s [u8],      // the tiles the root's play challenged off showed
+    chance_only: bool,    // no margin of an info set is wanted (info_value)
 }
 
 impl<N: kwg::Node, L: kwg::Node, const LEAN: bool, M: movegen::Moves>
@@ -20278,7 +20363,9 @@ where
     // placements, highest score first; a move stops once the splits left
     // cannot lift its chance to the best's (info_move). The chances come
     // first, then the margins of the moves at the best chance alone, a split
-    // whose margin the chance's search left unfound solved whole
+    // whose margin the chance's search left unfound solved whole. Where the
+    // chance alone is wanted (chance_only), the margin may be NAN, and a move
+    // sure to win ends the search
     fn info_value(&mut self, info: &InfoSet) -> error::Returns<(f64, f64)> {
         // read even where the info set has its value, as node does
         if self.heap.is_none() {
@@ -20288,7 +20375,8 @@ where
         let found = self.valued.read(key, |shard| {
             shard.infos.get(key).map(|entry| match entry {
                 &BagEntry::Valued(value, _, exact)
-                    if exact || self.limits.depth.get() != COMPLETE =>
+                    if (exact || self.limits.depth.get() != COMPLETE)
+                        && (self.chance_only || !value.1.is_nan()) =>
                 {
                     Ok((value, exact))
                 }
@@ -20306,15 +20394,17 @@ where
         if self.use_heap(&info.board, info.bag_len, info.exchanges) {
             let bytes = info.board.len() + info.rack.len() + info.unseen.len();
             let need = BagNeed::Info(key, self.key_ply());
-            let BagHeapValue::Info(win, margin) = self.heap_value(need, bytes, |spare| {
+            let chance_only = std::mem::take(&mut self.chance_only);
+            let value = self.heap_value(need, bytes, |spare| {
                 let mut kept = match spare {
                     Some(BagHeapInput::Info(kept)) => kept,
                     _ => InfoSet::default(),
                 };
                 kept.clone_from(info);
                 BagHeapInput::Info(kept)
-            })?
-            else {
+            });
+            self.chance_only = chance_only;
+            let BagHeapValue::Info(win, margin) = value? else {
                 unreachable!("an info set's value");
             };
             return Ok((win, margin));
@@ -20331,7 +20421,7 @@ where
         let was_exact = std::mem::replace(&mut self.exact, true);
         // the moves, and the order they are asked in, in the ply's room
         let mut lists = self.arena.take_lists(self.ply);
-        let at = (key, self.limits.depth.get());
+        let at = (key, self.limits.depth.get(), self.chance_only);
         let (slot, paused) = self.valued.info_pauses.start(&at, self.limits)?;
         let mut reached = InfoReached::START;
         if let Some(paused) = paused {
@@ -20435,7 +20525,9 @@ where
             None
         };
         let num_asked = asked.len();
-        if let (None, [split], COMPLETE) = (help, splits, self.limits.depth.get()) {
+        if let (None, [split], COMPLETE, false) =
+            (help, splits, self.limits.depth.get(), self.chance_only)
+        {
             return self.info_best_of_one(info, (moves, asked), split, reached);
         }
         if let Some(help) = help {
@@ -20482,8 +20574,22 @@ where
                 margins.truncate(at);
                 continue;
             }
+            if self.chance_only {
+                // the first of the best alone, its margins of no use
+                margins.truncate(at);
+                if !valued.is_empty() {
+                    continue;
+                }
+            }
             self.limits.room(valued, 1)?;
             valued.push((i, win));
+            if self.chance_only && win >= 1.0 {
+                break;
+            }
+        }
+        if self.chance_only {
+            let (i, win) = valued[0];
+            return Ok((win, f64::NAN, i));
         }
         if let Some(help) = help {
             help.forward.store(num_asked, Relaxed);
@@ -20608,11 +20714,14 @@ where
         for (other, bag, ways) in splits {
             // a share a hair under the floor is not ruled out, lest a sum's
             // rounding rule out a tie
-            if floor.is_some_and(|floor| (win + left) / total < floor - 1e-9) {
+            if floor.is_some_and(|floor| {
+                let most = (win + left) / total;
+                most < floor - 1e-9 || (self.chance_only && most <= floor)
+            }) {
                 margins.truncate(at);
                 return Ok(None);
             }
-            let (w, m) = if floor.is_some_and(|floor| floor > 0.0) {
+            let (w, m) = if self.chance_only || floor.is_some_and(|floor| floor > 0.0) {
                 self.info_split_chance(info, play, other, bag)?
             } else {
                 let (w, m) = self.info_split(info, play, other, bag)?;
@@ -29279,6 +29388,7 @@ mod tests {
             mover_unknown: 0,
             challenged_off: false,
             shown: &[],
+            chance_only: false,
         };
         let mut board = empty_board();
         put_word(&mut board, 7, 6, &[1, 20]); // AT
