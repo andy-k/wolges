@@ -7090,6 +7090,7 @@ where
         }
         self.work_buffer.deepest = i8::try_from(depth.get()).unwrap_or(COMPLETE);
         let solved = self.run_in_parts(player_idx, limits, part);
+        self.work_buffer.first_stops = false;
         self.work_buffer.deepest = COMPLETE;
         self.work_buffer.resumable = false;
         solved
@@ -7156,6 +7157,9 @@ where
             let max_depth = at.depth;
             self.work_buffer.max_depth = max_depth;
             self.work_buffer.check_limits = max_depth > 1 && limited;
+            // the first pass has a value to find whatever the memory, but the
+            // time may stop its list, to go on with in the next part
+            self.work_buffer.first_stops = max_depth == 1 && limits.time.is_some();
             self.work_buffer.nodes = 0;
             self.work_buffer.look_from = look_from;
             look_from = 1;
