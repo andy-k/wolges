@@ -848,12 +848,39 @@ fn stops_list<'s>(
     time: Option<std::time::Duration>,
     t0: &'s Option<Started>,
     stop: &'s Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-) -> impl Fn() -> bool + 's {
-    move || {
-        limited
-            && ((stop.as_ref()).is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
-                || (time.zip(t0.as_ref())).is_some_and(|(limit, t0)| t0.elapsed() >= limit))
+) -> Option<impl Fn() -> bool + 's> {
+    (limited && time.is_some()).then_some(move || {
+        (stop.as_ref()).is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
+            || (time.zip(t0.as_ref())).is_some_and(|(limit, t0)| t0.elapsed() >= limit)
+    })
+}
+
+// Moves::gen_raw_lanes_until where stop is given, else gen_raw_lanes
+#[inline(always)]
+fn raw_lanes<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    moves: &mut M,
+    run_letter_bits: Option<&[u64]>,
+    (snapshot, rack): (&movegen::BoardSnapshot<'_, N, L>, &[u8]),
+    lanes: (u128, u128),
+    limit: Option<movegen::HeldBytes>,
+    stop: Option<impl Fn() -> bool>,
+) -> error::Returns<movegen::Listed> {
+    if let Some(stop) = stop {
+        return moves.gen_raw_lanes_until::<LEAN, N, L>(
+            run_letter_bits,
+            snapshot,
+            rack,
+            lanes,
+            limit,
+            stop,
+        );
     }
+    let cut = moves.gen_raw_lanes::<LEAN, N, L>(run_letter_bits, snapshot, rack, lanes, limit)?;
+    Ok(if cut {
+        movegen::Listed::Refused
+    } else {
+        movegen::Listed::Whole
+    })
 }
 
 #[inline(always)]
@@ -3270,13 +3297,36 @@ impl BagLimits {
         memory
     }
 
-    // whether to stop a list of moves as it is made, once it may stop
+    // whether the time or the stop flag has passed, once it may stop
     #[inline(always)]
-    fn stops_a_list(&self) -> bool {
+    fn late(&self) -> bool {
         self.may_stop.get()
             && (self.time.is_some_and(|time| self.t0.elapsed() >= time)
                 || (self.stop.as_ref())
                     .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed)))
+    }
+
+    // a rack's placements listed by mg (a play that is none to be passed
+    // over), to be stopped partway where these limits can stop it
+    #[inline(always)]
+    fn placements<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+        &self,
+        mg: &mut M,
+        snapshot: &movegen::BoardSnapshot<'_, N, L>,
+        (rack, made): (&[u8], i16),
+        limit: Option<movegen::HeldBytes>,
+    ) -> error::Returns<movegen::Listed> {
+        if self.may_stop.get() && self.time.is_some() {
+            let stop = || self.late();
+            return mg.gen_raw_placements_until::<LEAN, N, L>(snapshot, rack, made, limit, stop);
+        }
+        let policy = movegen::PassPolicy::OnlyWhenForced;
+        let cut = mg.gen_raw_all::<LEAN, N, L>(snapshot, rack, made, policy, limit)?;
+        Ok(if cut {
+            movegen::Listed::Refused
+        } else {
+            movegen::Listed::Whole
+        })
     }
 
     // a list of moves whole, or why not
@@ -3300,6 +3350,15 @@ impl BagLimits {
             return Err(Box::new(LimitStopped));
         }
         Ok(())
+    }
+}
+
+impl OnOneClock {
+    // whether the time or the stop flag has passed
+    fn late(&self) -> bool {
+        self.time.is_some_and(|time| self.t0.elapsed() >= time)
+            || (self.stop.as_ref())
+                .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
     }
 }
 
@@ -5354,15 +5413,18 @@ where
             &work_buffer.t0,
             &work_buffer.stop_limit,
         );
-        let listed = work_buffer.movegen.gen_raw_lanes_until::<LEAN, _, _>(
+        let snapshot = movegen::BoardSnapshot::new(
+            &work_buffer.board_tiles,
+            &self.game_config,
+            &self.graphs,
+            &self.klv,
+        );
+        let rack =
+            player_of::<TWO_PLAYERS, _>(&work_buffer.racks, &work_buffer.player_racks, player_idx);
+        let listed = raw_lanes::<LEAN, _, _, _>(
+            &mut work_buffer.movegen,
             work_buffer.run_letter_bits.as_deref(),
-            &movegen::BoardSnapshot::new(
-                &work_buffer.board_tiles,
-                &self.game_config,
-                &self.graphs,
-                &self.klv,
-            ),
-            player_of::<TWO_PLAYERS, _>(&work_buffer.racks, &work_buffer.player_racks, player_idx),
+            (&snapshot, rack),
             (rows, cols),
             limit,
             stop,
@@ -6042,15 +6104,16 @@ where
                 memory: limit.clone(),
                 kept: work_buffer.held_kept,
             });
-        let listed = work_buffer.movegen.gen_raw_lanes_until::<LEAN, _, _>(
+        let snapshot = movegen::BoardSnapshot::new(
+            &work_buffer.board_tiles,
+            &self.game_config,
+            &self.graphs,
+            &self.klv,
+        );
+        let listed = raw_lanes::<LEAN, _, _, _>(
+            &mut work_buffer.movegen,
             work_buffer.run_letter_bits.as_deref(),
-            &movegen::BoardSnapshot::new(
-                &work_buffer.board_tiles,
-                &self.game_config,
-                &self.graphs,
-                &self.klv,
-            ),
-            rack,
+            (&snapshot, rack),
             (!0, !0),
             limit,
             stops_list(
@@ -7574,7 +7637,18 @@ where
         }
         let mut cutoff = None;
         let mut first = None;
-        for (i, &ordered) in self.work_buffer.orders[ply].iter().enumerate() {
+        let work_buffer = &self.work_buffer;
+        let stop = stops_list(
+            work_buffer.resumable && work_buffer.check_limits,
+            work_buffer.time_limit,
+            &work_buffer.t0,
+            &work_buffer.stop_limit,
+        );
+        const PART: usize = 1 << 12;
+        let parts = work_buffer.orders[ply].chunks(PART).enumerate();
+        let in_time = parts
+            .take_while(move |&(part, _)| part == 0 || stop.as_ref().is_none_or(|stop| !stop()));
+        for (i, &ordered) in in_time.flat_map(|(part, orders)| (part * PART..).zip(orders)) {
             let found = ordered_play_index(ordered);
             let candidate = &self.work_buffer.lists[ply][found];
             if candidate.plays_out {
@@ -9702,8 +9776,8 @@ where
         let gc = &sub.game_config.clone();
         let graphs = &sub.graphs.clone(); // a share, as sub is lent on
         let may_stop = limits.is_limited();
+        limits.may_stop.set(may_stop);
         if progress.split_lists.left != 0 {
-            limits.may_stop.set(may_stop);
             let laid = progress.lay_splits(limits, &sub.work_buffer.table);
             if let Err(e) = laid {
                 if limits.stopped.get() {
@@ -9757,7 +9831,7 @@ where
         } else {
             threads.max(1)
         };
-        if state.moves.is_empty() {
+        if state.moves.is_empty() && state.beginning.is_none() {
             // the moves are the same whatever the split: they read only the
             // board, the mover's rack, and how many tiles the bag holds (so a
             // part's are made at the whole's first split)
@@ -9819,9 +9893,7 @@ where
                 refill(limits, ranked, n)?;
                 refill(limits, places, n)?;
                 // each move's shares only under a reply model
-                refill(limits, shares, if replies { n } else { 0 })?;
-                shares.resize(if replies { n } else { 0 }, None);
-                Ok(())
+                refill(limits, shares, if replies { n } else { 0 })
             })();
             arena.give_lists(0, lent);
             if let Err(e) = filled {
@@ -9848,19 +9920,19 @@ where
                 }
                 return Err(e);
             }
-            let (moves, mut order, mut valued, answered, reached, ranks) = lists;
+            let (moves, mut order, valued, answered, reached, (ranked, places)) = lists;
             order.extend(0..moves.len());
-            order.sort_unstable_by_key(|&i| {
-                let score = match &moves[i] {
-                    movegen::Play::Place { score, .. } => *score,
-                    _ => equity::Equity::NEG_INFINITY,
-                };
-                (std::cmp::Reverse(score), i)
-            });
-            valued.resize_with(moves.len(), || None);
-            (state.moves, state.order, state.valued) = (moves, order, valued);
-            (state.answered, state.reached) = (answered, reached);
-            (state.ranked, state.places) = ranks;
+            (state.valued, state.answered, state.reached) = (valued, answered, reached);
+            (state.ranked, state.places) = (ranked, places);
+            state.beginning = Some((moves, order, 0));
+        }
+        if let Some((moves, mut order, mut at)) = state.beginning.take() {
+            if !state.begin_on(&moves, (&mut order, &mut at), limits) {
+                limits.stopped.set(true);
+                state.beginning = Some((moves, order, at));
+                return Ok(peg_bag_answer(state, false));
+            }
+            (state.moves, state.order) = (moves, order);
             state.pass_exact = true;
             // a reply model plays each line out at once, unless replies_deepen
             let deepens = limits.estimates && (position.model.reply().is_none() || *replies_deepen);
@@ -12268,6 +12340,9 @@ type RootSplitValue = (f64, f64, bool);
 // them (ArmPool::Lanes)
 #[derive(Default)]
 struct PegBagState<P> {
+    // the moves and their order while the search begins, and how far it is
+    // sorted (begin_on)
+    beginning: Option<(Vec<movegen::Play>, Vec<usize>, usize)>,
     moves: Vec<movegen::Play>,
     order: Vec<usize>,
     next: usize,
@@ -12307,6 +12382,48 @@ const MARK_REACHED: u8 = 4;
 const MARK_TAKEN: u8 = 8;
 
 impl<P> PegBagState<P> {
+    // goes on with the lists a search of these moves begins with, its order
+    // sorted best score first, as far as at says, and a value (under a reply
+    // model, shares) for each: whether all is made, or the time ran out
+    fn begin_on(
+        &mut self,
+        moves: &[movegen::Play],
+        (order, at): (&mut [usize], &mut usize),
+        limits: &BagLimits,
+    ) -> bool {
+        const PART: usize = 1 << 14;
+        let score = |i: usize| match &moves[i] {
+            movegen::Play::Place { score, .. } => *score,
+            _ => equity::Equity::NEG_INFINITY,
+        };
+        let by_score = |&a: &usize, &b: &usize| score(b).cmp(&score(a)).then(a.cmp(&b));
+        let stops = limits.may_stop.get() && limits.time.is_some();
+        if stops && moves.len() > PART {
+            let clock = limits.on_one_clock();
+            if !infer::sort_in_steps(order, by_score, (at, &|| clock.late())) {
+                return false;
+            }
+        } else {
+            order.sort_unstable_by(by_score);
+        }
+        while self.valued.len() < moves.len() {
+            let to = moves.len().min(self.valued.len() + PART);
+            self.valued.resize_with(to, || None);
+            if to != moves.len() && limits.late() {
+                return false;
+            }
+        }
+        // room for the shares is taken only under a reply model
+        while self.shares.len() < moves.len() && self.shares.capacity() != 0 {
+            let to = moves.len().min(self.shares.len() + PART);
+            self.shares.resize(to, None);
+            if to != moves.len() && limits.late() {
+                return false;
+            }
+        }
+        true
+    }
+
     // under a reply model, the share of the orders the move at i wins under a
     // reply model (value_root_reply), from the last time it was valued; else
     // none
@@ -12332,6 +12449,7 @@ impl<P> PegBagState<P> {
     // as Default makes it, for another search, its lists emptied in place
     fn renew(&mut self) {
         let Self {
+            beginning,
             moves,
             order,
             next,
@@ -12363,6 +12481,7 @@ impl<P> PegBagState<P> {
             won,
             cut,
         } = self;
+        *beginning = None;
         moves.clear();
         order.clear();
         valued.clear();
@@ -14720,15 +14839,15 @@ fn moves_of<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     let gc = snapshot.game_config;
     moves.clear();
     if let Some(ref memory) = limits.memory {
-        limits.listed(mg.gen_raw_placements_until::<LEAN, _, _>(
+        let limit = movegen::HeldBytes {
+            memory: memory.clone(),
+            kept: 0,
+        };
+        limits.listed(limits.placements::<LEAN, _, _, _>(
+            mg,
             snapshot,
-            rack,
-            made,
-            Some(movegen::HeldBytes {
-                memory: memory.clone(),
-                kept: 0,
-            }),
-            || limits.stops_a_list(),
+            (rack, made),
+            Some(limit),
         )?)?;
         let places = (mg.plays().iter())
             .filter(|vm| matches!(vm.play, movegen::Play::Place { .. }))
@@ -14760,13 +14879,7 @@ fn moves_of<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     moves.push(movegen::Play::Exchange {
         tiles: [][..].into(),
     });
-    limits.listed(mg.gen_raw_placements_until::<LEAN, _, _>(
-        snapshot,
-        rack,
-        made,
-        None,
-        || limits.stops_a_list(),
-    )?)?;
+    limits.listed(limits.placements::<LEAN, _, _, _>(mg, snapshot, (rack, made), None)?)?;
     moves.extend(
         (mg.plays().iter())
             .filter(|vm| matches!(vm.play, movegen::Play::Place { .. }))
@@ -14840,29 +14953,17 @@ fn root_moves<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
 ) -> error::Returns<()> {
     let mover = pos.mover as usize;
     let (rack, made) = (&pos.racks[mover], pos.exchanges[mover]);
-    let Some(ref memory) = limits.memory else {
-        return moves_of::<LEAN, _, _, M>(
-            mg,
-            &movegen::BoardSnapshot::new(&pos.board, gc, graphs, klv),
-            rack,
-            made,
-            bag_len,
-            (moves, scratch),
-            limits,
-        );
-    };
-    let listed = mg.gen_raw_placements_until::<LEAN, _, _>(
-        &movegen::BoardSnapshot::new(&pos.board, gc, graphs, klv),
-        rack,
-        made,
-        Some(movegen::HeldBytes {
-            memory: memory.clone(),
-            kept: 0,
-        }),
-        || limits.stops_a_list(),
-    )?;
-    let mut plays = std::mem::take(mg.plays_mut());
+    let limit = (limits.memory.as_ref()).map(|memory| movegen::HeldBytes {
+        memory: memory.clone(),
+        kept: 0,
+    });
+    let snapshot = movegen::BoardSnapshot::new(&pos.board, gc, graphs, klv);
+    let listed = limits.placements::<LEAN, _, _, _>(mg, &snapshot, (rack, made), limit)?;
+    if let movegen::Listed::Refused = listed {
+        *mg.plays_mut() = Vec::new();
+    }
     limits.listed(listed)?;
+    let mut plays = std::mem::take(mg.plays_mut());
     let places = (plays.iter())
         .filter(|vm| matches!(vm.play, movegen::Play::Place { .. }))
         .count();
@@ -17065,12 +17166,11 @@ where
             _ => {
                 // in_bag_moves's placements, read from the generator
                 let mover = pos.mover as usize;
-                let listed = self.mg.gen_raw_placements_until::<LEAN, _, _>(
+                let listed = self.limits.placements::<LEAN, _, _, _>(
+                    self.mg,
                     &movegen::BoardSnapshot::new(&pos.board, self.gc, self.graphs, self.klv),
-                    &pos.racks[mover],
-                    pos.exchanges[mover],
+                    (&pos.racks[mover], pos.exchanges[mover]),
                     None,
-                    || self.limits.stops_a_list(),
                 )?;
                 self.limits.listed(listed)?;
                 let plays = self.mg.plays().iter().map(|vm| &vm.play);
@@ -29383,6 +29483,60 @@ mod tests {
         }
     }
 
+    // a search's many first moves, begun by solves of no time, stand in the
+    // order one solve with no limit begins them in, each value to come
+    #[test]
+    fn first_moves_begun_in_steps_are_those_begun_at_once() {
+        for replies in [false, true] {
+            for n in [1, 2, 16384, 16385, 50_000] {
+                let moves = (0..n as u64)
+                    .map(|i| {
+                        if i == 7 {
+                            return movegen::Play::Exchange {
+                                tiles: [][..].into(),
+                            };
+                        }
+                        movegen::Play::Place {
+                            down: false,
+                            lane: 0,
+                            idx: 0,
+                            word: [1u8, 2][..].into(),
+                            score: equity::Equity::new((i * 7919 % 101) as i32 * 1000),
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let begun = |time: Option<std::time::Duration>| {
+                    let mut state = super::PegBagState::<()>::default();
+                    if replies {
+                        state.shares.reserve_exact(n);
+                    }
+                    let (mut order, mut at, mut steps) = ((0..n).collect::<Vec<_>>(), 0, 1);
+                    let limits = super::Limits {
+                        time,
+                        ..super::Limits::NONE
+                    };
+                    loop {
+                        let limits = super::BagLimits::new(&limits, None);
+                        limits.may_stop.set(limits.is_limited());
+                        if state.begin_on(&moves, (&mut order, &mut at), &limits) {
+                            break;
+                        }
+                        steps += 1;
+                        assert!(steps < 100_000, "{n}: no end");
+                    }
+                    assert!(state.valued.len() == n && state.valued.iter().all(Option::is_none));
+                    assert_eq!(state.shares.len(), if replies { n } else { 0 });
+                    (order, steps)
+                };
+                let (order, steps) = begun(Some(std::time::Duration::ZERO));
+                let (whole, once) = begun(None);
+                assert!(order == whole, "{n}");
+                assert_eq!(once, 1);
+                assert_eq!(steps > 1, n > 16384, "{n}: {steps}");
+            }
+        }
+    }
+
     // new_in_steps's splits, laid by solves of no time and of little, are
     // new's and each_split's, whole or in parts, and their deals the same
     #[test]
@@ -29451,6 +29605,7 @@ mod tests {
                     });
                     assert_eq!(laid.is_err(), stepped.split_lists.left != 0);
                     steps += 1;
+                    assert!(steps < 100_000, "no end");
                 }
                 assert!(steps > 1 || !known.is_empty());
                 assert!(stepped.splits == listed, "{known:?} {part:?}");
