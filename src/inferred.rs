@@ -114,6 +114,24 @@ pub fn choose(n: usize, k: usize) -> f64 {
     })
 }
 
+// the chance that a rack holds one or more of each of two tiles (same: of one
+// tile given twice), has saying which it holds already, the rest of it more
+// tiles dealt from n, of which counts are each of the two: 1 less the chance
+// of no a, less the chance of no b, plus the chance of neither
+fn pair_dealt(
+    (a, b): (usize, usize),
+    (n, more): (usize, usize),
+    (has_a, has_b): (bool, bool),
+    same: bool,
+) -> f64 {
+    let without = |has: bool, others: usize| match has {
+        true => 0.0,
+        false => choose(n.saturating_sub(others), more) / choose(n, more),
+    };
+    let either = if same { a } else { a + b };
+    1.0 - without(has_a, a) - without(has_b, b) + without(has_a || has_b, either)
+}
+
 // tiles dealt from left (a count each tile) to a rack till it holds size, each
 // tile left as likely, and the rack put in tile order
 pub(crate) fn deal_to<R: rand::Rng + ?Sized>(
@@ -540,79 +558,58 @@ impl Inferred {
             return_error!("tile: outside the tiles unseen".into());
         }
         let total = unseen.iter().map(|&count| count as usize).sum::<usize>();
-        // the chance a rack of more tiles dealt from left (n tiles) holds tile
-        let dealt = |left: &[u8], n: usize, more: usize, tile: usize| {
-            let others = n.saturating_sub(left[tile] as usize);
-            1.0 - choose(others, more) / choose(n, more)
-        };
-        // the chance it holds both: 1 less the chance of no a, less the chance
-        // of no b, plus the chance of neither
-        let both = |left: &[u8], n: usize, more: usize| {
-            let without = |others: usize| choose(others, more) / choose(n, more);
-            let (la, lb) = (left[a] as usize, left[b] as usize);
-            1.0 - without(n.saturating_sub(la)) - without(n.saturating_sub(lb))
-                + without(n.saturating_sub(if a == b { la } else { la + lb }))
-        };
-        let prior = || both(unseen, total, rack.min(total));
+        let counts = (usize::from(unseen[a]), usize::from(unseen[b]));
+        let leaves = &self.leaves;
         if let Some(racks) = &self.racks {
             if a.max(b) >= racks.pool().len() {
                 return_error!("tile: outside the tiles the racks are of".into());
             }
-            left.clear();
-            left.resize(racks.num_letters(), 0);
-            let mut done = 0;
-            let stopped = racks.each_rack_from(paired.at, left, |_, counts, weight| {
-                paired.weights += weight;
-                if counts[a] > 0 && counts[b] > 0 {
-                    paired.held += weight;
-                }
-                done += 1;
-                !infer::paused_after(done, pause)
+            let stopped = crate::apart(|| {
+                left.clear();
+                left.resize(racks.num_letters(), 0);
+                let mut done = 0;
+                racks.each_rack_from(paired.at, left, |_, counts, weight| {
+                    paired.weights += weight;
+                    if counts[a] > 0 && counts[b] > 0 {
+                        paired.held += weight;
+                    }
+                    done += 1;
+                    !infer::paused_after(done, pause)
+                })
             });
             if let Some(at) = stopped {
                 paired.at = at + 1;
                 return Ok(false);
             }
-            paired.prior = prior();
-            paired.held = if paired.weights > 0.0 {
-                paired.held / paired.weights
-            } else {
-                paired.prior
-            };
-            return Ok(true);
-        }
-        let leaves = &self.leaves;
-        if leaves.is_empty() {
-            paired.prior = prior();
-            paired.held = paired.prior;
-            return Ok(true);
-        }
-        left.clear();
-        left.resize(unseen.len(), 0);
-        while paired.at < leaves.len() {
-            let (leave, weight) = (leaves.leave(paired.at), leaves.weight(paired.at));
-            left.copy_from_slice(unseen);
-            for &tile in leave {
-                match left.get_mut(tile as usize) {
-                    Some(count) => *count = count.saturating_sub(1),
-                    None => return_error!("leave: a tile outside the tiles unseen".into()),
+        } else {
+            while paired.at < leaves.len() {
+                let (leave, weight) = (leaves.leave(paired.at), leaves.weight(paired.at));
+                let (mut has_a, mut has_b) = (false, false);
+                for tile in leave.iter().map(|&tile| usize::from(tile)) {
+                    if tile >= unseen.len() {
+                        return_error!("leave: a tile outside the tiles unseen".into());
+                    }
+                    has_a |= tile == a;
+                    has_b |= tile == b;
+                }
+                let n = total - leave.len().min(total);
+                let more = rack.saturating_sub(leave.len()).min(n);
+                paired.held += weight * pair_dealt(counts, (n, more), (has_a, has_b), a == b);
+                paired.at += 1;
+                if infer::paused_after(paired.at, pause) {
+                    return Ok(false);
                 }
             }
-            let n = total - leave.len().min(total);
-            let more = rack.saturating_sub(leave.len()).min(n);
-            paired.held += weight
-                * match (leave.contains(&(a as u8)), leave.contains(&(b as u8))) {
-                    (true, true) => 1.0,
-                    (true, false) => dealt(left, n, more, b),
-                    (false, true) => dealt(left, n, more, a),
-                    (false, false) => both(left, n, more),
-                };
-            paired.at += 1;
-            if infer::paused_after(paired.at, pause) {
-                return Ok(false);
-            }
         }
-        paired.prior = prior();
+        paired.prior = pair_dealt(counts, (total, rack.min(total)), (false, false), a == b);
+        if self.racks.is_some() {
+            paired.held = match paired.weights > 0.0 {
+                true => paired.held / paired.weights,
+                false => paired.prior,
+            };
+        } else if leaves.is_empty() {
+            paired.held = paired.prior;
+        }
         Ok(true)
     }
 
