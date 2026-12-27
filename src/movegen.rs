@@ -6732,6 +6732,7 @@ const WORK_IN_A_PART: u64 = if cfg!(test) { 1 << 15 } else { 1 << 17 };
 // plays kept and their threshold, then how far they are sorted
 pub struct GenPart {
     from: u64,
+    path: Vec<u32>, // inside that unit, where a part may stop in one
     size: u64,
     paused: bool,
     threshold: equity::Equity,
@@ -6744,6 +6745,7 @@ impl Default for GenPart {
     fn default() -> Self {
         Self {
             from: 0,
+            path: Vec::new(),
             size: 1,
             paused: false,
             threshold: equity::Equity::NEG_INFINITY,
@@ -6756,7 +6758,7 @@ impl Default for GenPart {
 
 impl GenPart {
     pub fn begun(&self) -> bool {
-        self.from != 0 || self.sorting.is_some()
+        self.from != 0 || !self.path.is_empty() || self.sorting.is_some()
     }
 
     // the units the next part goes through
@@ -6775,13 +6777,29 @@ impl GenPart {
         };
     }
 
+    // the unit, and the path inside it, that the last part stopped at
+    pub fn reached(&mut self) -> (u64, Vec<u32>) {
+        (self.from, std::mem::take(&mut self.path))
+    }
+
+    pub fn stop(&mut self, unit: u64, path: Vec<u32>) {
+        (self.from, self.path) = (unit, path);
+    }
+
     // the best max_gen of the plays kept and these
-    pub fn keep(&mut self, max_gen: usize, plays: impl Iterator<Item = ValuedMove>) {
+    pub fn keep(
+        &mut self,
+        max_gen: usize,
+        plays: impl Iterator<Item = ValuedMove>,
+    ) -> Result<(), endgame::Refused> {
+        let more = plays.size_hint().1.unwrap_or(0);
+        endgame::room_in(None, &mut self.kept, more)?;
         self.kept.extend(plays);
         if self.kept.len() > max_gen {
             self.kept.sort_unstable();
             self.kept.truncate(max_gen);
         }
+        Ok(())
     }
 
     // the equity below which a play is not among the best max_gen
