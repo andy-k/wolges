@@ -1594,7 +1594,13 @@ impl<K: PageKind> Page<K> {
         let draws = infer::count_tallies_of_size_in(&unseen, usize::from(k), &mut ways);
         let generate = K::Moves::infers_by_rack()
             || (game_config.supports(game_config::Op::Inference).is_err())
-            || infer::draw_value_generates(&game_config, &vocab, (&kept, &unseen, k), &mut ways);
+            || infer::draw_value_generates(
+                &game_config,
+                &vocab,
+                &kibitzer.board_tiles,
+                (&kept, &unseen, k),
+                &mut ways,
+            );
         let by = if generate {
             ValuedBy::Generation(Box::new(simmer::Drawing::begin()))
         } else {
@@ -9054,12 +9060,16 @@ mod tests {
         // a lexicon and its rules
         const ENGLISH: (&str, &str) = ("tiny-infer-again", "CrosswordGame");
         const JUMBLED: (&str, &str) = ("tiny-infer-again-jumbled", "WordSmog");
+        // the late board, with enough in the bag to exchange
+        let board = late_board(&[
+            S, E, A, T, A, C, E, E, S, T, B, D, F, G, H, I, I, J, D, G, H,
+        ]);
         // every leave inferred, the handle freed
         let ask = |leave: &str, (lexicon, rules): (&str, &str)| {
             let answer = report(
                 &page().infer(&infer_request(&format!(
                     r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"{lexicon}","leave":"{leave}","rules":"{rules}","play":{LATE_CATS},"fuzz":{},"list":{}}}"#,
-                    infer_board(),
+                    board,
                     infer::FUZZ,
                     u32::MAX
                 )))

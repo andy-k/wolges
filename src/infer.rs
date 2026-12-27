@@ -2010,15 +2010,20 @@ impl InferTables {
 // as an inference and a draw's value choose: generated while the racks times
 // the racks (where plays are found by sets of tiles, with the anagram tables
 // or jumbled, times the sets a rack holds if fewer) are no more than the sets
-// of up to a rack's tiles the pool holds
+// of up to a rack's tiles the pool holds, and always on a board that leaves no
+// bag, whose plays keep what the leaves do not say
 #[inline]
 fn generates_each_rack<N: kwg::Node>(
     game_config: &game_config::GameConfig,
     vocab: &movegen::Vocab<N>,
+    board_tiles: &[u8],
     num_racks: usize,
     pool: impl Iterator<Item = u8>,
     ways: &mut Vec<usize>,
 ) -> bool {
+    if bag_size(board_tiles, game_config) <= 0 {
+        return true;
+    }
     let rack_size = u32::from(game_config.rack_size());
     count_tallies_up_to(pool, rack_size as usize, ways);
     let sets = ways
@@ -2105,6 +2110,7 @@ pub fn draw_value_best<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
         || draw_value_generates(
             board_snapshot.game_config,
             board_snapshot.vocab,
+            board_snapshot.board_tiles,
             (kept, bag, k),
             &mut tables.weigh.ways,
         );
@@ -2125,12 +2131,13 @@ pub fn draw_value_best<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
 pub fn draw_value_generates<N: kwg::Node>(
     game_config: &game_config::GameConfig,
     vocab: &movegen::Vocab<N>,
+    board_tiles: &[u8],
     (kept, bag, k): (&[u8], &[u8], u8),
     ways: &mut Vec<usize>,
 ) -> bool {
     let num_racks = count_tallies_of_size_in(bag, usize::from(k), ways);
     let pool = kept.iter().zip(bag).map(|(&kept, &bag)| kept + bag);
-    generates_each_rack(game_config, vocab, num_racks, pool, ways)
+    generates_each_rack(game_config, vocab, board_tiles, num_racks, pool, ways)
 }
 
 // draw_value_best with each rack generated, its tiles written in a rack the
@@ -4059,10 +4066,14 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
     if exchanged.is_none() && placed.iter().map(|&c| c as usize).sum::<usize>() >= bag {
         return Ok(true);
     }
-    let can_exchange = game_config.bag_allows_exchange(bag);
-    if exchanged.is_some() && !can_exchange {
+    if exchanged.is_some() && !game_config.bag_allows_exchange(bag) {
         return Ok(true);
     }
+    // an exchange that was made says that the bag held enough for one,
+    // whatever the board leaves: then the sheet, which is told so, values the
+    // racks, as the generator goes by the board
+    let board_allows = game_config.bag_allows_exchange(bag_size(board_tiles, game_config));
+    let can_exchange = exchanged.is_some() || board_allows;
     if exchanged.is_none() && !weigh_passes && placed.iter().all(|&c| c == 0) {
         return Ok(true);
     }
@@ -4163,13 +4174,15 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
             add(rank, ln_prior, gap, kept);
         }
     };
-    let generates = generates_each_rack(
-        game_config,
-        board_snapshot.vocab,
-        num_racks,
-        pool.iter().copied(),
-        &mut weigh.ways,
-    );
+    let generates = (exchanged.is_none() || board_allows)
+        && generates_each_rack(
+            game_config,
+            board_snapshot.vocab,
+            board_tiles,
+            num_racks,
+            pool.iter().copied(),
+            &mut weigh.ways,
+        );
     if generates && matches!(partway.stage, Stage::Begin | Stage::Weigh) {
         let whole = weigh_racks_by_generation::<LEAN, _, _, M>(
             move_generator,
@@ -4468,6 +4481,7 @@ pub fn each_weighed_rack<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     if !tells {
         return Ok(true);
     }
+    let board_allows = game_config.bag_allows_exchange(bag_size(board_tiles, game_config));
     // the tiles every rack holds, then those left to deal it from
     let required = &mut *kept;
     required.clear();
@@ -4530,7 +4544,7 @@ pub fn each_weighed_rack<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
         if move_generator.out_of_memory() {
             return Err(Box::new(endgame::Refused));
         }
-        let best = (move_generator.plays().first())
+        let mut best = (move_generator.plays().first())
             .ok_or("no move generated")?
             .equity
             .raw();
@@ -4566,6 +4580,15 @@ pub fn each_weighed_rack<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
                         ranks.push(lat.rank_in_lattice(leave));
                     }
                 });
+                // an exchange that was made says that the bag held enough for
+                // one, which the generator, going by the board, may not offer
+                if !board_allows {
+                    for size in 0..rack_size {
+                        each_tally_of_size(rack, cap, 0, size, keep, &mut |leave| {
+                            best = best.max(klv.leave_value_from_tally(leave).raw());
+                        });
+                    }
+                }
                 most
             }
         };
@@ -6328,9 +6351,9 @@ mod tests {
         let num_letters = game_config.alphabet().len() as usize;
         let fuzz = equity_fuzz(FUZZ).unwrap();
         let kernel = |gap: i32| (-f64::from(gap.max(0)) / fuzz).exp();
-        // 83 on the board: unseen are five T, four U, two V, two W, two Y, an
-        // X, and the Z the watcher holds
-        let board1 = board_of(&game_config, 83);
+        // 81 on the board: unseen are an S, six T, four U, two V, two W, two
+        // Y, an X, and the Z the watcher holds
+        let board1 = board_of(&game_config, 81);
         let (t, u, v, y, z) = (20u8, 21u8, 22u8, 25u8, 26u8);
         let first = one_tile(7, y);
         let board2 = board_with(&board1, &[(7 * 15 + 7, y)]);
@@ -8119,6 +8142,111 @@ mod tests {
         }
     }
 
+    // an inference weighs each rack by its generated best, on a board that
+    // leaves a bag too small to exchange with, or none
+    #[test]
+    #[inline]
+    fn an_inference_late_in_a_game_weighs_what_each_rack_would_play() {
+        const FUZZ: f64 = 3.0;
+        let kwg = std::sync::Arc::new(tiny_kwg());
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let klv = valued_klv();
+        let ta = movegen::Play::Place {
+            down: false,
+            lane: 7,
+            idx: 6,
+            word: [20, 0][..].into(),
+            score: equity::Equity::ZERO,
+        };
+        for game_config in [
+            game_config::make_english_game_config(),
+            game_config::make_jumbled_english_game_config(),
+        ] {
+            let rack_size = usize::from(game_config.rack_size());
+            let mut tables = InferTables::new(&game_config, &klv).unwrap();
+            let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
+            for on_board in [82, 84, 86, 87] {
+                let board_tiles = mid_board(&game_config, on_board);
+                let board_snapshot =
+                    movegen::BoardSnapshot::new(&board_tiles, &game_config, &vocab, &klv);
+                let pool = game_config.tiles_off_board(&board_tiles).unwrap();
+                for play in [exchange_of(0), ta.clone()] {
+                    let passed = matches!(play, movegen::Play::Exchange { .. });
+                    let mut placed = vec![0; pool.len()];
+                    let (_, score) = move_tiles_and_value(
+                        &mut play_scorer::PlayScorer::new(),
+                        &board_snapshot,
+                        &play,
+                        &mut placed,
+                    )
+                    .unwrap();
+                    let left = less(&pool, &placed);
+                    let mut drawn = vec![0; pool.len()];
+                    let num_placed = usize::from(!passed);
+                    fill_last(&left, &mut drawn, 0, rack_size - num_placed);
+                    let mut racks = Vec::new();
+                    loop {
+                        let rack = (drawn.iter().zip(&placed))
+                            .map(|(drawn, placed)| drawn + placed)
+                            .collect::<Vec<u8>>();
+                        let ways = (rack.iter().zip(&pool))
+                            .map(|(&held, &unseen)| binom(unseen.into(), held.into()) as f64)
+                            .product::<f64>();
+                        let best = best_generated(
+                            &mut move_generator,
+                            &board_snapshot,
+                            &rack,
+                            &mut Vec::new(),
+                            None,
+                        )
+                        .unwrap()
+                        .unwrap();
+                        let value = f64::from(score + klv.leave_value_from_tally(&drawn).raw())
+                            / f64::from(equity::SCALE);
+                        let gap = (best - value).max(0.0);
+                        racks.push((tables.lat.rank_in_lattice(&drawn), gap, ways));
+                        if !next_tally(&left, &mut drawn) {
+                            break;
+                        }
+                    }
+                    let least = racks
+                        .iter()
+                        .map(|&(_, gap, _)| gap)
+                        .fold(f64::MAX, f64::min);
+                    let mut plain = std::collections::BTreeMap::<u32, f64>::new();
+                    for (kept, gap, ways) in racks {
+                        *plain.entry(kept).or_default() += ways * ((least - gap) / FUZZ).exp();
+                    }
+                    let options = InferOptions {
+                        fuzz: FUZZ,
+                        threads: 1,
+                        weigh_passes: true,
+                    };
+                    let leaves = kept_leaves_packed_lean(
+                        &mut tables,
+                        &mut move_generator,
+                        &board_snapshot,
+                        &[],
+                        &play,
+                        options,
+                    )
+                    .unwrap();
+                    assert_eq!(leaves.len(), plain.len(), "{on_board} {passed}");
+                    let told = leaves.weights.iter().sum::<f64>();
+                    let all = plain.values().sum::<f64>();
+                    for (i, weight) in leaves.weights.iter().enumerate() {
+                        let mut tally = vec![0; pool.len()];
+                        for &tile in leaves.leave(i) {
+                            tally[usize::from(tile)] += 1;
+                        }
+                        let plain = plain[&tables.lat.rank_in_lattice(&tally)] / all;
+                        assert!((weight / told - plain).abs() < 1e-9, "{on_board} {passed}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     #[inline]
     fn an_inference_from_kept_tables_is_one_from_new_tables() {
@@ -8183,6 +8311,7 @@ mod tests {
             if generates_each_rack(
                 &game_config,
                 &crate::movegen::Vocab::bare(&kwg),
+                board_tiles,
                 num_racks,
                 pool.iter().copied(),
                 &mut Vec::new(),
