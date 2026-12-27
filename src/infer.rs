@@ -1384,18 +1384,25 @@ fn infer_sheet_part<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     let game_config = tables.game_config;
     let rack_size = lat.rack_size();
     let pause = part.as_ref().map(|&(_, pause)| pause);
-    if !part
-        .as_mut()
-        .is_some_and(|(part, _)| std::mem::replace(&mut part.made, true))
-    {
-        sheet.clear();
-    }
-    let grown = match can_exchange {
-        true => grow(sheet, lat.len(), 0, pause)?,
-        false => grow(sheet, lat.len(), i32::MIN / 4, pause)?,
-    };
-    if !grown {
-        return Ok(false);
+    if part.is_none() && sheet.len() == lat.len() {
+        match can_exchange {
+            true => sheet.fill(0),
+            false => sheet.fill(i32::MIN / 4),
+        }
+    } else {
+        if !part
+            .as_mut()
+            .is_some_and(|(part, _)| std::mem::replace(&mut part.made, true))
+        {
+            sheet.clear();
+        }
+        let grown = match can_exchange {
+            true => grow(sheet, lat.len(), 0, pause)?,
+            false => grow(sheet, lat.len(), i32::MIN / 4, pause)?,
+        };
+        if !grown {
+            return Ok(false);
+        }
     }
     let spelled = SpellPool {
         unseen_tally: pool,
