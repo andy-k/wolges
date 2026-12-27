@@ -2006,22 +2006,34 @@ impl Builder {
         game_config: &game_config::GameConfig,
         machine_words: &[bites::Bites],
         growth: G,
-        (part, pause): (&mut BuildPart, Option<Pause<'_>>),
+        part: (&mut BuildPart, Option<Pause<'_>>),
     ) -> error::Returns<bool> {
-        match game_config.game_rules() {
-            game_config::GameRules::Classic | game_config::GameRules::Woadwage => self
-                .build_part::<2, _, _>(
-                    &BuildContent::Gaddawg,
-                    &BuildLayout::Wolges,
-                    &BuildOrder::Sorted,
-                    machine_words,
-                    growth,
-                    (part, pause),
-                ),
-            game_config::GameRules::Jumbled | game_config::GameRules::JumbledWoadwage => {
-                self.build_alphagrams_part(machine_words, growth, (part, pause))
+        // kept apart for a page's first call
+        let build = match game_config.game_rules() {
+            game_config::GameRules::Classic | game_config::GameRules::Woadwage => {
+                Self::build_gaddawg_part::<G> as fn(_, _, _, _) -> _
             }
-        }
+            game_config::GameRules::Jumbled | game_config::GameRules::JumbledWoadwage => {
+                Self::build_alphagrams_part::<G> as _
+            }
+        };
+        build(self, machine_words, growth, part)
+    }
+
+    fn build_gaddawg_part<G: Growth>(
+        &mut self,
+        machine_words: &[bites::Bites],
+        growth: G,
+        part: (&mut BuildPart, Option<Pause<'_>>),
+    ) -> error::Returns<bool> {
+        self.build_part::<2, _, _>(
+            &BuildContent::Gaddawg,
+            &BuildLayout::Wolges,
+            &BuildOrder::Sorted,
+            machine_words,
+            growth,
+            part,
+        )
     }
 
     #[inline]
