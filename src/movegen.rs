@@ -6974,12 +6974,6 @@ impl Default for PoolLists {
 }
 
 impl PoolLists {
-    // the multiset a top walk's next window starts from where the last one
-    // left off finding the lists, none when it had them all
-    pub fn stopped_at(&self) -> Option<u64> {
-        self.0.stopped.map(|(at, _)| at)
-    }
-
     // as default makes them, every list's room kept for the next lane
     pub fn clear(&mut self) {
         self.0.clear();
@@ -12818,7 +12812,8 @@ pub struct Steer<'a> {
 }
 
 // how a pool's plays are walked: the best of each multiset, or every play, in
-// a window; or the top most in it, through a square (row, column) if given
+// a window; or the top most in it, through a square (row, column) if given, in
+// steps of about a window's size, from where part says the walk before stopped
 pub enum PoolPass<'f> {
     Best(PoolWindow, u64, &'f mut PoolLists, &'f mut PoolPart), // the budget
     Every(PoolWindow),
@@ -12828,6 +12823,7 @@ pub enum PoolPass<'f> {
         &'f mut PoolLists,
         &'f mut PoolFloor,
         Option<(i8, i8)>,
+        &'f mut PoolPart,
     ),
 }
 
@@ -12993,6 +12989,7 @@ pub trait Moves: Sized + Send + 'static {
                 &mut Default::default(),
                 &mut Default::default(),
                 None,
+                &mut Default::default(),
             ),
             |down, lane, idx, word, score| {
                 if (best.as_ref()).is_none_or(|&(_, _, _, _, most)| score > most) {
@@ -13543,12 +13540,12 @@ impl<G: LaneBits + 'static, const JUMPS: bool, const ANY_SIDE: bool> Moves
             PoolPass::Every(PoolWindow { lanes, window }) => {
                 self.pool_plays_window(board_snapshot, pool, lanes, window, found)
             }
-            PoolPass::Top(window, most, lists, floor, through) => self.pool_plays_top_window(
+            PoolPass::Top(window, most, lists, floor, through, part) => self.pool_plays_top_window(
                 board_snapshot,
                 pool,
                 window,
                 (most, through),
-                (lists, floor),
+                (lists, floor, part),
                 found,
             ),
         }
@@ -15637,7 +15634,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             window,
         }: PoolWindow,
         (most, through): (usize, Option<(i8, i8)>),
-        (lists, floor): (&mut PoolLists, &mut PoolFloor),
+        (lists, floor, part): (&mut PoolLists, &mut PoolFloor, &mut PoolPart),
         mut found: impl FnMut(bool, i8, i8, &[u8], i32),
     ) -> u64 {
         let is_through = |down: bool, lane: i8, idx: i8, word: &[u8]| {
@@ -15719,6 +15716,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         self.working_buffer.jumbled.walk = walk;
         self.working_buffer.jumbled.held = false;
         std::mem::swap(&mut self.working_buffer.jumbled, &mut lists.0);
+        part.0 = lists.0.stopped.take();
         self.working_buffer.jumbled.splits.out_of_memory = lists.0.splits.out_of_memory;
         self.working_buffer.pool.walked = walked;
         self.working_buffer.lane_rows = !G::from(0);
@@ -28354,6 +28352,7 @@ pub(crate) mod tests {
                             (0, 1 << (lane - dim.rows as u32))
                         };
                         let mut lists = PoolLists::default();
+                        let mut part = PoolPart::default();
                         let mut from = 0;
                         loop {
                             let seen = generator.pool_plays_top_window(
@@ -28364,12 +28363,12 @@ pub(crate) mod tests {
                                     window: from..from + 3,
                                 },
                                 (most, None),
-                                (&mut lists, &mut floor),
+                                (&mut lists, &mut floor, &mut part),
                                 |down, lane, idx, word, score| {
                                     windowed.push((down, lane, idx, word.to_vec(), score));
                                 },
                             );
-                            from = lists.stopped_at().unwrap_or(from + 3);
+                            from = part.stopped_at().unwrap_or(from + 3);
                             if from >= seen {
                                 break;
                             }
@@ -28438,6 +28437,7 @@ pub(crate) mod tests {
                         let mut floor = PoolFloor::default();
                         for lanes in [(1 << row, 0), (0, 1 << col)] {
                             let mut lists = PoolLists::default();
+                            let mut part = PoolPart::default();
                             let mut from = 0;
                             loop {
                                 let seen = generator.pool_plays_top_window(
@@ -28448,12 +28448,12 @@ pub(crate) mod tests {
                                         window: from..from + 3,
                                     },
                                     (most, Some((row, col))),
-                                    (&mut lists, &mut floor),
+                                    (&mut lists, &mut floor, &mut part),
                                     |down, lane, idx, word, score| {
                                         top.push((down, lane, idx, word.to_vec(), score));
                                     },
                                 );
-                                from = lists.stopped_at().unwrap_or(from + 3);
+                                from = part.stopped_at().unwrap_or(from + 3);
                                 if from >= seen {
                                     break;
                                 }

@@ -371,7 +371,11 @@ impl ThreatLane {
 
 enum ThreatPass<'f> {
     Lanes(movegen::PoolWindow, &'f mut movegen::PoolPart),
-    Top(movegen::PoolWindow, &'f mut movegen::PoolFloor),
+    Top(
+        movegen::PoolWindow,
+        &'f mut movegen::PoolPart,
+        &'f mut movegen::PoolFloor,
+    ),
     Through(
         usize,
         movegen::PoolWindow,
@@ -1771,9 +1775,9 @@ impl<M: movegen::Moves> Threats<M> {
         };
         let lists = &mut self.lists;
         let pass = match pass {
-            ThreatPass::Through(at, window, _, floor) if twice => {
+            ThreatPass::Through(at, window, part, floor) if twice => {
                 let square = ((at / cols) as i8, (at % cols) as i8);
-                movegen::PoolPass::Top(window, most, lists, floor, Some(square))
+                movegen::PoolPass::Top(window, most, lists, floor, Some(square), part)
             }
             ThreatPass::Through(_, window, part, _) => {
                 let budget = window.window.end - window.window.start;
@@ -1785,8 +1789,8 @@ impl<M: movegen::Moves> Threats<M> {
                 movegen::PoolPass::Best(window, budget, lists, part)
             }
             ThreatPass::Lanes(window, _) => movegen::PoolPass::Every(window),
-            ThreatPass::Top(window, floor) => {
-                movegen::PoolPass::Top(window, most, lists, floor, None)
+            ThreatPass::Top(window, part, floor) => {
+                movegen::PoolPass::Top(window, most, lists, floor, None, part)
             }
         };
         let seen = (self.move_generator).walk_pool(&board_snapshot, &self.pool, pass, found);
@@ -1932,7 +1936,7 @@ impl<M: movegen::Moves> Threats<M> {
             let pass = if walk.lane < self.lanes {
                 ThreatPass::Lanes(window, &mut walk.part)
             } else {
-                ThreatPass::Top(window, &mut walk.floor)
+                ThreatPass::Top(window, &mut walk.part, &mut walk.floor)
             };
             let walked_lane = self.snapshot_walk(tables, pass, &mut top);
             walk.top = top;
@@ -1954,7 +1958,7 @@ impl<M: movegen::Moves> Threats<M> {
             if let Some(deadline) = deadline {
                 walk.size = paced(walk.size, (before, at, deadline));
             }
-            let stopped = walk.part.stopped_at().or(self.lists.stopped_at());
+            let stopped = walk.part.stopped_at();
             if walk.seen <= to && stopped.is_none() {
                 if !self.all_listed && walk.lane < self.lanes {
                     let cols = self.cols;
@@ -2065,7 +2069,14 @@ impl<M: movegen::Moves> Threats<M> {
                 break;
             };
             part.met().take();
-            let stopped = part.stopped_at().or(page.lists.stopped_at());
+            // once as many as asked are found, none worth less than the last
+            // of them is listed
+            if top.heap.len() == top.most
+                && let Some(worst) = top.heap.peek()
+            {
+                floor.raise(worst.score - 1);
+            }
+            let stopped = part.stopped_at();
             if seen <= to && stopped.is_none() {
                 (*lane, *from, *size) = (*lane + 1, 0, 1);
                 page.lists.clear();
