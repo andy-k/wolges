@@ -735,6 +735,31 @@ impl WeighScratch {
 
 pub type Pause<'p> = &'p (dyn Fn() -> bool + Sync);
 
+// the most bytes of items halved in one step
+const HALVED_AT_ONCE: usize = if cfg!(test) { 1 << 10 } else { 1 << 25 };
+
+// how many times items are halved to be sorted, a step a half, until each has
+// few enough of them to sort in one; none where they are too many to halve in
+// a step, which a heap sorts
+fn halvings<T>(items: &[T]) -> Option<u32> {
+    (size_of_val(items) <= HALVED_AT_ONCE).then(|| {
+        items
+            .len()
+            .div_ceil(PAUSE_AFTER)
+            .max(1)
+            .next_power_of_two()
+            .ilog2()
+    })
+}
+
+// the steps sort_in_steps takes
+pub(crate) fn steps_to_sort<T>(items: &[T]) -> usize {
+    match halvings(items) {
+        Some(times) => (2 << times) - 1,
+        None => items.len() / 2 + items.len() - 1,
+    }
+}
+
 // items put in order in place, from the step at on, which moves on: false,
 // once told to pause
 pub(crate) fn sort_in_steps<T>(
@@ -742,8 +767,31 @@ pub(crate) fn sort_in_steps<T>(
     order: impl Fn(&T, &T) -> std::cmp::Ordering,
     (at, pause): (&mut usize, impl Fn() -> bool),
 ) -> bool {
+    let steps = steps_to_sort(items);
+    if let Some(times) = halvings(items) {
+        while *at < steps {
+            // the halves are numbered from 1, those of n being 2n and 2n + 1
+            let halved = (*at + 1).ilog2();
+            let nth = *at + 1 - (1 << halved);
+            let start = |nth: usize, halved: u32| (nth * items.len()) >> halved;
+            let (from, to) = (start(nth, halved), start(nth + 1, halved));
+            let middle = start(2 * nth + 1, halved + 1) - from;
+            let some = &mut items[from..to];
+            match halved < times {
+                true => {
+                    some.select_nth_unstable_by(middle, &order);
+                }
+                false => some.sort_unstable_by(&order),
+            }
+            *at += 1;
+            if *at < steps && pause() {
+                return false;
+            }
+        }
+        return true;
+    }
     let half = items.len() / 2;
-    while *at < half + items.len().saturating_sub(1) {
+    while *at < steps {
         // the heap made from its last parent back, then its greatest let out
         let (mut from, end) = match at.checked_sub(half) {
             None => (half - 1 - *at, items.len()),
@@ -761,7 +809,7 @@ pub(crate) fn sort_in_steps<T>(
             from = child;
         }
         *at += 1;
-        if at.is_multiple_of(PAUSE_AFTER) && pause() {
+        if at.is_multiple_of(PAUSE_AFTER) && *at < steps && pause() {
             return false;
         }
     }
@@ -7917,12 +7965,19 @@ mod tests {
 
     #[test]
     fn a_sort_in_steps_is_a_sort() {
-        for len in 0..100u32 {
+        // by halves, then by a heap
+        for len in (0..100u32).chain([255, 256, 257, 1000]) {
             let mut items = (0..len).map(|i| i * 37 % 41).collect::<Vec<_>>();
             let mut sorted = items.clone();
             sorted.sort_unstable();
             let mut at = 0;
-            while !sort_in_steps(&mut items, u32::cmp, (&mut at, &|| true)) {}
+            let mut parts = 1;
+            while !sort_in_steps(&mut items, u32::cmp, (&mut at, &|| true)) {
+                parts += 1;
+                assert!(parts < 1000, "{len}");
+            }
+            // a list sorted in one step is told so then
+            assert_eq!(parts == 1, len as usize <= PAUSE_AFTER, "{len} {parts}");
             assert_eq!(items, sorted);
         }
     }

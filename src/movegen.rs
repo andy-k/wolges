@@ -6843,7 +6843,7 @@ impl GenPart {
     pub fn walked(&self) -> f64 {
         match self.sorting {
             None => 0.0,
-            Some(at) => 0.5 + at as f64 / (self.kept.len().max(1) as f64 * 3.0),
+            Some(at) => 0.5 + at as f64 / (infer::steps_to_sort(&self.kept) as f64 * 2.0),
         }
     }
 }
