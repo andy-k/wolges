@@ -138,7 +138,7 @@ pub struct SheetPart {
     lanes: usize,
     from: u64,  // of the lane's multisets
     share: f64, // of the lane walked
-    lists: movegen::PoolLists,
+    lists: Option<movegen::PoolLists>,
     part: movegen::PoolPart,
 }
 
@@ -325,7 +325,7 @@ pub fn build_sheet_spell_once<
                     window: part.from..to,
                 },
                 BLANKS_PAUSE_AFTER,
-                (&mut part.lists, &mut part.part),
+                (part.lists.get_or_insert_default(), &mut part.part),
                 &mut found,
             );
             match part.part.stopped_at().or((seen > to).then_some(to)) {
@@ -335,7 +335,9 @@ pub fn build_sheet_spell_once<
                 }
                 None => {
                     part.next();
-                    part.lists.clear();
+                    if let Some(lists) = &mut part.lists {
+                        lists.clear();
+                    }
                 }
             }
             if pause() {
