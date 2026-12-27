@@ -8057,6 +8057,7 @@ where
             let mut stopped = self.work_buffer.take_bound();
             // use the reply's alternatives when there is only one first play.
             let split = TWO_PLAYERS
+                && !cfg!(target_family = "wasm")
                 && self.work_buffer.threads > 1
                 && (root
                     || (ply == 1
