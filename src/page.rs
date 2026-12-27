@@ -2566,14 +2566,15 @@ impl<K: PageKind> InferJob<K> {
             ..
         }) = &self.after
         {
-            let read = (self.before)
-                .go_on_from_leaves(
+            let read = crate::apart(|| {
+                self.before.go_on_from_leaves(
                     &self.held.tables,
                     (&made.leaves, unseen),
                     &mut self.read_after,
                     pause,
                 )
-                .map_err(wolges_err)?;
+            })
+            .map_err(wolges_err)?;
             if !read {
                 return Ok(None);
             }
@@ -2703,7 +2704,7 @@ impl<K: PageKind> Page<K> {
         json
     }
 
-    // infer_new: an inference as infer takes it (ms not read), its racks left
+    // infer_new: an inference as infer takes it (ms not used), its racks left
     // to infer_step; its handle
     pub fn infer_new(&self, req_str: &str) -> Result<u32, String> {
         let req = serde_json::from_str::<InferRequest>(req_str).map_err(err_to_str)?;
@@ -5995,11 +5996,6 @@ impl EndgameGraph {
     }
 }
 
-// what few requests need, kept apart for a page's first call
-fn apart<T>(mut run: impl FnMut() -> T) -> T {
-    std::hint::black_box(&mut run as &mut dyn FnMut() -> T)()
-}
-
 type StepSolver<'a, K> =
     endgame::EndgameSolver<'a, kwg::Node24, kwg::Node24, true, <K as GameKind>::Moves>;
 
@@ -7398,7 +7394,7 @@ impl<K: PageKind> Page<K> {
             endgame.solve(ms, clock, memory, priority)?;
         }
         if let Some(ms) = req.first_moves_ms {
-            apart(|| endgame.value_first_moves(ms, clock, memory, priority))?;
+            crate::apart(|| endgame.value_first_moves(ms, clock, memory, priority))?;
         }
         let no_draws = endgame.peg_bag.is_none();
         if req.brief && (draws_of.is_none() || no_draws) && req.candidates_range.is_none() {
@@ -7453,7 +7449,7 @@ impl<K: PageKind> Page<K> {
             .unwrap_or([0, total])
             .map(|at| at.min(total));
         let to = to.max(from);
-        let draws = apart(|| {
+        let draws = crate::apart(|| {
             let rows = endgame.draws(&play, from..to, clock, memory)?;
             Ok::<_, String>(rows.map(|rows| bag_draws(rows, lead, req.drawn_range)))
         })?;
