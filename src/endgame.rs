@@ -5962,16 +5962,22 @@ where
                 kept: work_buffer.held_kept,
             });
         let kept_from = ply >= 2 && work_buffer.keeps[ply - 2];
-        work_buffer.keeps[ply] = keeps;
+        let mut keeps = keeps;
         // a list not kept from one two plies up starts a chain of them, whose
-        // rack places are all slots of the rack it starts with
+        // rack places are all slots of the rack it starts with, as bits: none
+        // starts with a rack that has more slots than bits
         if keeps && !kept_from {
-            work_buffer.slotted[ply & 1] = RackSlots::of(player_of::<TWO_PLAYERS, _>(
+            let rack = player_of::<TWO_PLAYERS, _>(
                 &work_buffer.racks,
                 &work_buffer.player_racks,
                 player_idx,
-            ));
+            );
+            keeps = rack.len() <= u32::BITS as usize;
+            if keeps {
+                work_buffer.slotted[ply & 1] = RackSlots::of(rack);
+            }
         }
+        work_buffer.keeps[ply] = keeps;
         let (rows, cols) = if kept_from {
             let (rows, cols) = work_buffer.zones[ply - 2];
             let (replied_rows, replied_cols) = work_buffer.zones[ply - 1];
@@ -6367,15 +6373,17 @@ where
         if let known @ Some(_) = work_buffer.stuck.1[holder as usize] {
             return Ok(known);
         }
+        // a set of tiles as bits
         let rack = &work_buffer.racks[holder as usize];
-        let slots = RackSlots::of(rack);
-        let is_stuck = |places: u32| {
-            (0..rack.len())
-                .any(|slot| (slot == 0 || rack[slot - 1] != rack[slot]) && places >> slot & 1 == 0)
-        };
-        let placed = |places: u32, play: &movegen::Play| match play {
-            movegen::Play::Place { word, .. } => places | slots.places::<M::Scorer>(word, false),
-            movegen::Play::Exchange { .. } => places,
+        let is_stuck = |placed: u128| rack.iter().any(|&tile| placed >> tile & 1 == 0);
+        let placed = |placed: u128, play: &movegen::Play| match play {
+            movegen::Play::Place { word, .. } => word
+                .iter()
+                .filter(|&&tile| tile != 0)
+                .fold(placed, |placed, &tile| {
+                    placed | 1 << M::Scorer::held_tile(tile)
+                }),
+            movegen::Play::Exchange { .. } => placed,
         };
         if limited && work_buffer.listed_root == Some((work_buffer.key, holder)) {
             let plays = work_buffer.lists[0].iter().map(|candidate| &candidate.play);
