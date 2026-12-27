@@ -7842,7 +7842,8 @@ fn inspect_dynamic_leaves<K: GameKind, L: kwg::Node>(
     let mut pool = off_board::<K>(&game_config, fen_parser.parse(board_fen)?)?;
     game_config.take_rack(&mut pool, &rack)?;
     let pool_size: usize = pool.iter().map(|&c| c as usize).sum();
-    let (lat, add, full_v) = lattice_leaves(&klv, num_letters, rack_size, threads)?;
+    let lat = census::MultisetLattice::new(num_letters, rack_size)?;
+    let (add, full_v) = lattice_leaves(&klv, &lat, threads)?;
     writeln!(
         std::io::stdout(),
         "rack {rack_str}, {pool_size} {} unseen",
@@ -7852,20 +7853,17 @@ fn inspect_dynamic_leaves<K: GameKind, L: kwg::Node>(
     Ok(())
 }
 
-// the lattice of every multiset up to a full rack, and each one's value in the
-// leaves; the leaves must be a --full table, which values full racks too.
+// each multiset of the lattice with a tile added, and its value in the leaves;
+// the leaves must be a --full table, which values full racks too.
 #[inline]
 fn lattice_leaves<L: kwg::Node>(
     klv: &klv::Klv<L>,
-    num_letters: usize,
-    rack_size: usize,
+    lat: &census::MultisetLattice,
     threads: usize,
-) -> error::Returns<(census::MultisetLattice, census::AddTable, Vec<i32>)> {
-    census::check_letters(num_letters)?;
-    let lat = census::MultisetLattice::new(num_letters, rack_size)?;
-    let full_v = census::full_rack_values(&lat, klv)?;
-    let add = census::AddTable::new_with_threads(&lat, threads, false)?;
-    Ok((lat, add, full_v))
+) -> error::Returns<(census::AddTable, Vec<i32>)> {
+    let full_v = census::full_rack_values(lat, klv)?;
+    let add = census::AddTable::new_with_threads(lat, threads, false)?;
+    Ok((add, full_v))
 }
 
 // every subrack of the rack: its value in the leaves, and its value once the
@@ -8173,8 +8171,12 @@ fn inspect_position<K: GameKind, L: kwg::Node>(
     )?;
 
     let lattice = if rack.is_some() || dynamic_out.is_some() {
-        match lattice_leaves(&klv, num_letters, rack_size, threads) {
-            Ok(lattice) => Some(lattice),
+        match census::MultisetLattice::new(num_letters, rack_size) {
+            Ok(lat) => {
+                let (add, full_v) = lattice_leaves(&klv, &lat, threads)?;
+                Some((lat, add, full_v))
+            }
+            // letters or racks too many to count
             Err(e) if dynamic_out.is_none() => {
                 writeln!(boxed_stdout_or_stderr(), "no dynamic leaves: {e}")?;
                 None
