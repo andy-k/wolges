@@ -4959,13 +4959,11 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
     let mut subrack_maps = (0..num_shards)
         .map(|_| fash::MyHashMap::<bites::Bites, (Cumulate, u64)>::default())
         .collect::<Vec<_>>();
+    let mut leave_map = fash::MyHashMap::<bites::Bites, Cumulate>::default();
     if leave_rows {
         // each row a leave already valued, its own sum and count: nothing to
         // split, nor to smooth
-        subrack_maps[0] = full_rack_map
-            .into_iter()
-            .map(|(k, v)| (k, (v, 0)))
-            .collect();
+        leave_map = full_rack_map;
     } else {
         let word_prob = prob::WordProbability::new(game_config.alphabet());
         let racks = full_rack_map.iter().collect::<Vec<_>>();
@@ -5055,22 +5053,21 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
         let periods = parallelism::run_all(jobs)?;
         tick_periods = move_picker::Periods(periods.into_iter().fold(tick_periods.0, u64::max));
     }
-    let subracks = subrack_maps.iter().map(|m| m.len()).sum::<usize>();
+    let subracks = leave_map.len() + subrack_maps.iter().map(|m| m.len()).sum::<usize>();
     writeln!(
         stdout_or_stderr,
         "{subracks} unique {}",
         text::plural(&subracks, "subrack", "subracks")
     )?;
     // take out subrack_map[""] now before it gets smoothed.
-    let (
-        Cumulate {
-            equity: total_equity,
-            count: row_count,
-        },
-        _,
-    ) = subrack_maps[shard_of(&[])]
-        .remove(&[0u8; 0][..])
-        .ok_or("empty-rack entry should not be missing")?;
+    let Cumulate {
+        equity: total_equity,
+        count: row_count,
+    } = match leave_rows {
+        true => leave_map.remove(&[0u8; 0][..]),
+        false => (subrack_maps[shard_of(&[])].remove(&[0u8; 0][..])).map(|(v, _)| v),
+    }
+    .ok_or("empty-rack entry should not be missing")?;
     if row_count == 0 {
         return Err("no rack was sampled".into());
     }
@@ -5086,14 +5083,17 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
         .collect::<Box<_>>();
     let smoothed = std::sync::atomic::AtomicU64::new(0);
     let periods = {
-        let (subrack_maps, smoothed, shard_of, alphabet_freqs) =
-            (&subrack_maps, &smoothed, &shard_of, &alphabet_freqs);
+        let (leave_map, subrack_maps) = (&leave_map, &subrack_maps);
+        let (smoothed, shard_of, alphabet_freqs) = (&smoothed, &shard_of, &alphabet_freqs);
         parallelism::run_all((ev_maps.iter_mut().enumerate()).map(|(shard, ev_map)| {
             // the first thread says how far it has walked
             let mut tick_periods =
                 (shard == 0 && !quiet).then_some(move_picker::Periods(tick_periods.0));
             move || -> error::Returns<u64> {
-                let subrack = |bytes: &[u8]| subrack_maps[shard_of(bytes)].get(bytes);
+                let subrack = |bytes: &[u8]| match leave_rows {
+                    true => leave_map.get(bytes).map(|v| (v, 0)),
+                    false => (subrack_maps[shard_of(bytes)].get(bytes)).map(|(v, n)| (v, *n)),
+                };
                 let mut alphabet_freqs = alphabet_freqs.clone();
                 let mut rack_tally = vec![0u8; num_letters];
                 let mut exchange_buffer = Vec::with_capacity(leave_size as usize);
@@ -5105,7 +5105,7 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
                         walked += 1;
                         if shard_of(rack_bytes) == shard {
                             let mut new_v = if let Some((v, support)) = subrack(rack_bytes) {
-                                if leave_rows || *support >= smooth_min {
+                                if leave_rows || support >= smooth_min {
                                     v.equity / v.count as f64
                                 } else {
                                     // perform smoothing if there are too few samples.
