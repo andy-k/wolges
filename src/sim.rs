@@ -521,7 +521,7 @@ where
                 fresh: None,
             },
             params.seed.rng(),
-        );
+        )?;
         let mut sim = Self {
             game_state: game_state::GameState::new(game_config),
             engine,

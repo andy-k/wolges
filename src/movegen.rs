@@ -760,7 +760,8 @@ impl<T: Clone, const N: usize> BoardBuf<T> for Squares<T, N> {
 pub trait BoardStore {
     const SQUARES: usize;
     type Of<T: Clone>: BoardBuf<T>;
-    fn filled<T: Clone>(len: usize, value: T) -> Self::Of<T>;
+    // none of them, and room told so, where the allocator refuses them
+    fn filled<T: Clone>(room: &endgame::Room, len: usize, value: T) -> Self::Of<T>;
 
     #[inline(always)]
     fn filled_in<T: Clone>(room: &endgame::Room, len: usize, value: T) -> Self::Of<T> {
@@ -770,15 +771,14 @@ pub trait BoardStore {
             0
         };
         let taken = room.take(bytes);
-        Self::filled(if taken.is_some() { len } else { 0 }, value)
+        Self::filled(room, if taken.is_some() { len } else { 0 }, value)
     }
 }
 
 #[inline(always)]
 fn boxed_in<T: Clone>(room: &endgame::Room, len: usize, value: T) -> Box<[T]> {
     let taken = room.take(len * std::mem::size_of::<T>());
-    let len = if taken.is_some() { len } else { 0 };
-    vec![value; len].into_boxed_slice()
+    BoxStore::filled(room, if taken.is_some() { len } else { 0 }, value)
 }
 
 pub struct BoxStore;
@@ -787,8 +787,13 @@ impl BoardStore for BoxStore {
     const SQUARES: usize = 0;
     type Of<T: Clone> = Box<[T]>;
     #[inline(always)]
-    fn filled<T: Clone>(len: usize, value: T) -> Box<[T]> {
-        vec![value; len].into_boxed_slice()
+    fn filled<T: Clone>(room: &endgame::Room, len: usize, value: T) -> Box<[T]> {
+        let mut squares = Vec::new();
+        match squares.try_reserve_exact(len) {
+            Ok(()) => squares.resize(len, value),
+            Err(_) => room.refuse(),
+        }
+        squares.into_boxed_slice()
     }
 }
 
@@ -798,7 +803,7 @@ impl<const N: usize> BoardStore for InlineStore<N> {
     const SQUARES: usize = N;
     type Of<T: Clone> = Squares<T, N>;
     #[inline(always)]
-    fn filled<T: Clone>(_len: usize, value: T) -> Squares<T, N> {
+    fn filled<T: Clone>(_: &endgame::Room, _len: usize, value: T) -> Squares<T, N> {
         Squares(std::array::from_fn(|_| value.clone()))
     }
 }
@@ -1207,7 +1212,10 @@ impl<G: LaneBits, const BAG_TERM: bool, S: BoardStore> WorkingBuffer<G, BAG_TERM
             bag_term: None,
             num_tiles_on_rack: 0,
             rack_bits: 0,
-            multi_leaves: klv::MultiLeaves::new(),
+            multi_leaves: klv::MultiLeaves::of_letters(MAX_ALPHABET_LEN).unwrap_or_else(|| {
+                room.refuse();
+                klv::MultiLeaves::new()
+            }),
             dynamic_kept: klv::DynamicKept::default(),
             descending_scores: Vec::new(),
             exchange_buffer: Vec::new(),
@@ -1481,6 +1489,7 @@ impl<G: LaneBits, const BAG_TERM: bool, S: BoardStore> WorkingBuffer<G, BAG_TERM
                 .klv
                 .racks()
                 .and_then(|racks| racks.get(&self.rack_tally))
+                .filter(|(leaves, _)| self.multi_leaves.empty_table(leaves.len() / 4))
         } else {
             None
         };
@@ -13908,7 +13917,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
     #[inline(always)]
     pub fn try_new(game_config: &game_config::GameConfig) -> error::Returns<Self> {
         Self::check_board(game_config)?;
-        Ok(Self::new_in(game_config))
+        Ok(Self::new_within(game_config, None).ok_or(endgame::Refused)?)
     }
 
     #[inline(always)]
@@ -13941,15 +13950,12 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         Ok(())
     }
 
-    // try_new's generator, for a game whose board a generator in G has taken
+    // try_new's generator, for a game whose board a generator in G has taken;
+    // a caller that can say there is no room for it asks new_within
     #[inline(always)]
     pub(crate) fn new_in(game_config: &game_config::GameConfig) -> Self {
-        Self {
-            working_buffer: WorkingBuffer::new(game_config, endgame::Room::of(None)),
-            plays: Vec::new(),
-            empty_klvs: klv::EmptyKlvs::default(),
-            left_off: None,
-        }
+        Self::new_within(game_config, None)
+            .unwrap_or_else(|| std::alloc::handle_alloc_error(std::alloc::Layout::new::<Self>()))
     }
 
     #[inline]
