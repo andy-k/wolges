@@ -602,14 +602,7 @@ impl Inferred {
         sorted.sort_unstable();
         let leaves = &self.leaves;
         let mut looking = Looking::begin();
-        for i in 0..leaves.len() {
-            let leave = leaves.leave(i);
-            if leave == sorted.as_slice() {
-                looking.found = Some(leaves.weight(i));
-                break;
-            }
-            looking.sized |= leave.len() == sorted.len();
-        }
+        self.find_in(0..leaves.len(), sorted, &mut looking);
         found_of(&looking, sorted, (unseen, left))
     }
 
@@ -624,32 +617,52 @@ impl Inferred {
     ) -> Option<LeaveFound> {
         let leaves = &self.leaves;
         while looking.at < leaves.len() {
-            let (leave, weight) = (leaves.leave(looking.at), leaves.weight(looking.at));
-            if looking.found.is_none() && leave == sorted {
-                looking.found = Some(weight);
+            let end = match pause {
+                Some(_) => leaves.len().min(looking.at + infer::PAUSE_AFTER),
+                None => leaves.len(),
+            };
+            if looking.found.is_none() {
+                self.find_in(looking.at..end, sorted, looking);
             }
-            looking.sized |= leave.len() == sorted.len();
-            if holds_sorted(leave, sorted) {
-                looking.within += weight;
-            }
-            looking.at += 1;
-            if infer::paused_after(looking.at, pause) {
+            looking.within = self.within_of(looking.at..end, sorted, looking.within);
+            looking.at = end;
+            if infer::paused_after(end, pause) {
                 return None;
             }
         }
         Some(found_of(looking, sorted, (unseen, &mut Vec::new())))
     }
+
+    // the leave of these tiles, sorted, among those at, and whether one of its
+    // size is met before it
+    #[inline(never)]
+    fn find_in(&self, at: std::ops::Range<usize>, sorted: &[u8], looking: &mut Looking) {
+        let mut sized = looking.sized;
+        for (leave, weight) in self.leaves.leaves_in(at) {
+            if leave == sorted {
+                looking.found = Some(weight);
+                break;
+            }
+            sized |= leave.len() == sorted.len();
+        }
+        looking.sized = sized;
+    }
+
+    // the weights of those at that hold these tiles, sorted, added to sum
+    #[inline(never)]
+    fn within_of(&self, at: std::ops::Range<usize>, sorted: &[u8], sum: f64) -> f64 {
+        (self.leaves.leaves_in(at))
+            .filter(|(leave, _)| holds_sorted(leave, sorted))
+            .fold(sum, |sum, (_, weight)| sum + weight)
+    }
+
     // the chance the leave kept holds these tiles, in any order, alone or with
     // others; sorted is scratch
     pub fn within(&self, tiles: &[u8], sorted: &mut Vec<u8>) -> f64 {
         sorted.clear();
         sorted.extend_from_slice(tiles);
         sorted.sort_unstable();
-        let leaves = &self.leaves;
-        (0..leaves.len())
-            .filter(|&i| holds_sorted(leaves.leave(i), sorted))
-            .map(|i| leaves.weight(i))
-            .sum()
+        self.within_of(0..self.leaves.len(), sorted, Looking::begin().within)
     }
 
     // the places of the n likeliest leaves (every one, if there are no more),

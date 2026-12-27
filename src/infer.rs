@@ -2417,6 +2417,23 @@ impl PackedLeaves {
         self.weights[i]
     }
 
+    // the leaves at these places, each with its weight
+    #[inline(always)]
+    pub(crate) fn leaves_in(
+        &self,
+        at: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = (&[u8], f64)> {
+        let mut start = match at.start {
+            0 => 0,
+            first => self.ends[first - 1] as usize,
+        };
+        (self.ends[at.clone()].iter().zip(&self.weights[at])).map(move |(&end, &weight)| {
+            let leave = &self.tiles[start..end as usize];
+            start = end as usize;
+            (leave, weight)
+        })
+    }
+
     // every leave's tiles, one leave after another, and the weights in the
     // same order
     #[inline(always)]
