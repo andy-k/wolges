@@ -2336,12 +2336,8 @@ pub fn record_blank_variants<const FLOORED: bool>(
         let real_avail = (unseen_tally[letter as usize] as usize).min(rack_size);
         let forced = count.saturating_sub(real_avail);
         total_forced += forced;
-        runs[num_runs] = (
-            letter,
-            u8::try_from(start)?,
-            u8::try_from(count)?,
-            u8::try_from(forced)?,
-        );
+        // each at most n, which is at most the lattice's rack size, a u8
+        runs[num_runs] = (letter, start as u8, count as u8, forced as u8);
         num_runs += 1;
     }
     if total_forced > num_blanks_eff {
