@@ -6415,6 +6415,8 @@ struct JumbledMultisets {
     designation: u32, // the current multiset's next blank choice
     stopped: Option<(u64, u32)>, // where a part walk stopped
 
+    work: u64,            // what a generation's part may yet do (next_in_part)
+    part_end: usize,      // the end of the span it walks, in by_size
     look_at: u64,         // the multiset to look whether to ask Stop before
     unasked: u64,         // orders gone through since Stop was asked
     left_at: Option<u64>, // the multiset a list was left off at
@@ -6455,6 +6457,8 @@ impl Clone for JumbledMultisets {
             budget: self.budget,
             designation: self.designation,
             stopped: self.stopped,
+            work: self.work,
+            part_end: self.part_end,
             look_at: self.look_at,
             unasked: self.unasked,
             left_at: self.left_at,
@@ -6484,6 +6488,8 @@ impl Clone for JumbledMultisets {
         self.budget = source.budget;
         self.designation = source.designation;
         self.stopped = source.stopped;
+        self.work = source.work;
+        self.part_end = source.part_end;
         self.look_at = source.look_at;
         self.unasked = source.unasked;
         self.left_at = source.left_at;
@@ -6716,10 +6722,14 @@ struct GenWindow {
     threshold: equity::Equity,
 }
 
+// the most a part of a jumbled game's generation does: a multiset gone
+// through, and each order of the tiles of one filled in
+const WORK_IN_A_PART: u64 = if cfg!(test) { 1 << 15 } else { 1 << 17 };
+
 // how far a generation made in parts is: the units gone through, how many the
 // next part takes (as many, for the next generation, as one that never paused
-// went through), whether it paused, the plays kept and their threshold, then
-// how far they are sorted
+// went through; a jumbled game's ends by its work), whether it paused, the
+// plays kept and their threshold, then how far they are sorted
 pub struct GenPart {
     from: u64,
     size: u64,
@@ -7291,6 +7301,8 @@ impl JumbledMultisets {
             budget: u64::MAX,
             designation: 0,
             stopped: None,
+            work: u64::MAX,
+            part_end: 0,
             look_at: 0,
             unasked: 0,
             left_at: None,
@@ -7345,6 +7357,7 @@ impl JumbledMultisets {
         self.budget = u64::MAX;
         self.designation = 0;
         self.stopped = None;
+        self.work = u64::MAX;
         self.look_at = 0;
         self.unasked = 0;
         self.left_at = None;
@@ -7512,6 +7525,29 @@ impl JumbledMultisets {
         } else {
             self.seen
         }
+    }
+
+    // the next multiset of a span a generation's part walks, put in list, the
+    // one before it now gone through, and filled in or not: as much less work
+    // to do. With none left the window ends before the next
+    #[cold]
+    fn next_in_part(
+        &mut self,
+        list: &mut std::ops::Range<usize>,
+        num_played: u8,
+        filled: bool,
+    ) -> Option<usize> {
+        if list.start == self.part_end {
+            return None;
+        }
+        let orders = (1..=u64::from(num_played)).fold(1, u64::saturating_mul);
+        self.work = (self.work).saturating_sub(if filled { orders } else { 1 });
+        if self.work == 0 {
+            self.window.end = self.seen - (self.part_end - list.start) as u64;
+            return None;
+        }
+        list.end = list.start + 1;
+        list.next()
     }
 
     // where list i lies in by_size
@@ -8723,6 +8759,9 @@ fn gen_jumbled_place_moves_walk<
                             let all = list.len() as u64;
                             jumbled.trim(&mut list);
                             jumbled.seen += all;
+                            jumbled.part_end = list.end;
+                            list.end = list.end.min(list.start + 1);
+                            env.unplaced_ranks = 0;
                         }
                         _ => {}
                     }
@@ -8826,6 +8865,15 @@ fn gen_jumbled_place_moves_walk<
                     }
                     while let Some(which) = match WALK {
                         JUMBLED_LEFT_OFF => list.next().or_else(|| rest.next(&mut list)),
+                        JUMBLED_EVERY_ARRANGEMENT | JUMBLED_ONCE_PER_SCORE => match list.next() {
+                            None if env.params.jumbled.window.end != u64::MAX => {
+                                // one passed over by its bound leaves no ranks
+                                let ranks = std::mem::take(&mut env.unplaced_ranks);
+                                let filled = ranks != 0 || !env.square_bounded;
+                                (env.params.jumbled).next_in_part(&mut list, num_played, filled)
+                            }
+                            which => which,
+                        },
                         _ => list.next(),
                     } {
                         let at = env.params.jumbled.by_size[which];
@@ -15203,12 +15251,14 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
     ) -> error::Returns<bool> {
         let by_multiset = matches!(game_config.game_rules(), game_config::GameRules::Jumbled);
         while part.sorting.is_none() {
-            let window = part.window();
+            let mut window = part.window();
             let w = &mut self.working_buffer;
             std::mem::swap(&mut w.jumbled, &mut part.lists.0);
             w.jumbled.held = !w.jumbled.kept.is_empty();
             if by_multiset {
+                window.end = u64::MAX - 1;
                 w.jumbled.window = window.clone();
+                w.jumbled.work = WORK_IN_A_PART;
             }
             w.window = Some(GenWindow {
                 from: window.start,
@@ -15221,6 +15271,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             part.kept = std::mem::take(&mut self.plays);
             let w = &mut self.working_buffer;
             w.jumbled.window = 0..u64::MAX;
+            w.jumbled.work = u64::MAX;
             w.jumbled.seen = 0;
             w.jumbled.held = false;
             std::mem::swap(&mut w.jumbled, &mut part.lists.0);
@@ -15238,7 +15289,10 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
                 break;
             }
             let paused = pause();
-            part.go_on(paused);
+            match by_multiset {
+                true => part.from = gone.to,
+                false => part.go_on(paused),
+            }
             if paused {
                 return Ok(false);
             }
@@ -16516,6 +16570,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
                 .into_sorted_vec(),
             Some(window) => {
                 window.met = window.met.max(working_buffer.jumbled.seen);
+                window.to = window.to.min(working_buffer.jumbled.window.end);
                 window.threshold = threshold.get();
                 match window.met > window.to {
                     true => selected.kept.into_vec(),
@@ -18568,7 +18623,7 @@ fn kurnia_gen_place_moves_iter_lean<
             if can_accept(equity::Equity::new(equity)) {
                 if let Some(window) = &mut working_buffer.window {
                     let past = if by_multiset {
-                        working_buffer.jumbled.seen > window.to
+                        working_buffer.jumbled.seen > working_buffer.jumbled.window.end
                     } else {
                         window.met += 1;
                         if window.met <= window.from {
