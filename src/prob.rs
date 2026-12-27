@@ -180,7 +180,9 @@ impl WordProbability {
             if target < 0 || avail < 0 || target > avail {
                 return 0;
             }
-            v = v.saturating_mul(self.pascal.binom(avail as usize, target as usize));
+            if target != 0 {
+                v = v.saturating_mul(self.pascal.binom(avail as usize, target as usize));
+            }
         }
         v
     }
