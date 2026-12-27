@@ -361,6 +361,16 @@ impl Alphabet {
         }
     }
 
+    // whether of_board has a label
+    #[inline(always)]
+    pub fn is_of_board(&self, idx: u8) -> bool {
+        let Self::Static(x) = self;
+        match &x.own {
+            Some(own) => own.of_board(idx).is_some(),
+            None => (1..self.len()).contains(&(idx & 0x7f)),
+        }
+    }
+
     #[inline(always)]
     pub fn of_rack(&self, idx: u8) -> Option<&str> {
         if idx >= self.len() {
