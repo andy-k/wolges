@@ -9943,7 +9943,7 @@ fn bot_leaves_for(
     census::check_letters(num_letters)?;
     let lat = census::MultisetLattice::new(num_letters, game_config.rack_size() as usize)?;
     let full_v = census::full_rack_values(&lat, klv)?;
-    let add = census::AddTable::new_with_threads(&lat, threads, false);
+    let add = census::AddTable::new_with_threads(&lat, threads, false)?;
     let made = std::sync::Arc::new((lat, add, full_v));
     *kept = Some((made_for, std::sync::Arc::clone(&made)));
     Ok(made)

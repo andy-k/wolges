@@ -4583,7 +4583,7 @@ fn generate_census_leaves<K: GameKind, N: kwg::Node + Sync + Send>(
     let mut add_table = {
         let t = std::time::Instant::now();
         let letter_passes = scatter || !completion_weights;
-        let at = census::AddTable::new_with_threads(&lat, threads, letter_passes);
+        let at = census::AddTable::new_with_threads(&lat, threads, letter_passes)?;
         writeln!(
             boxed_stdout_or_stderr(),
             "census: add-table {} {} x {num_letters} {} built in {:?}",
@@ -7491,7 +7491,7 @@ fn infer_one_move<K: LeaveKind, N: kwg::Node, L: kwg::Node>(
             threads,
             &mut WeighScratch::new(),
             &mut |rank, ln_prior, gap, _| racks.push((rank, ln_prior, gap)),
-        );
+        )?;
         took
     };
     if racks.is_empty() {
@@ -7864,7 +7864,7 @@ fn lattice_leaves<L: kwg::Node>(
     census::check_letters(num_letters)?;
     let lat = census::MultisetLattice::new(num_letters, rack_size)?;
     let full_v = census::full_rack_values(&lat, klv)?;
-    let add = census::AddTable::new_with_threads(&lat, threads, false);
+    let add = census::AddTable::new_with_threads(&lat, threads, false)?;
     Ok((lat, add, full_v))
 }
 
@@ -9253,7 +9253,7 @@ WCMP_P2_SCORE 402.000000
         let alphabet = game_config.alphabet();
         let rack_size = game_config.rack_size() as usize;
         let lat = census::MultisetLattice::new(alphabet.len() as usize, rack_size).unwrap();
-        let add = census::AddTable::new_with_threads(&lat, 2, true);
+        let add = census::AddTable::new_with_threads(&lat, 2, true).unwrap();
         let bag = (0..alphabet.len())
             .map(|t| alphabet.freq(t))
             .collect::<Vec<_>>();
@@ -9585,7 +9585,7 @@ WCMP_P2_SCORE 402.000000
     #[inline]
     fn dynamic_leaves_of_a_pool_match_each_leave_drawn_alone() {
         let lat = census::MultisetLattice::new(4, 3).unwrap();
-        let add = census::AddTable::new_with_threads(&lat, 1, false);
+        let add = census::AddTable::new_with_threads(&lat, 1, false).unwrap();
         let full_v = (0..lat.len() as i32)
             .map(|i| i * 7919 % 1000 - 500)
             .collect::<Vec<_>>();
@@ -9654,7 +9654,8 @@ WCMP_P2_SCORE 402.000000
             &mut |rank, ln_prior, gap, _| {
                 got.push((lat.tally(rank as usize).unwrap(), ln_prior.exp(), gap))
             },
-        );
+        )
+        .unwrap();
         got.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         got
     }
@@ -10532,7 +10533,7 @@ WCMP_P2_SCORE 402.000000
     #[inline]
     fn rollout_pool_leaves_are_the_pools_dynamic_leaves() {
         let lat = census::MultisetLattice::new(4, 3).unwrap();
-        let add = census::AddTable::new_with_threads(&lat, 1, false);
+        let add = census::AddTable::new_with_threads(&lat, 1, false).unwrap();
         let made = |idx: usize| (idx as i64 * 7919 % 1000 - 500) as f64 * 10.0;
         let (bin, _) = census_klv2_bytes(&lat, &made, 0.0, &|_| true, true).unwrap();
         let klv = klv::kbwg_from_bytes_alloc(bin).unwrap();

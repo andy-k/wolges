@@ -1064,7 +1064,7 @@ impl AddTable {
     }
 
     #[inline(always)]
-    pub fn new(lat: &MultisetLattice, letter_passes: bool) -> Self {
+    pub fn new(lat: &MultisetLattice, letter_passes: bool) -> error::Returns<Self> {
         Self::new_with_threads(lat, crate::parallelism::available(), letter_passes)
     }
 
@@ -1073,7 +1073,7 @@ impl AddTable {
         lat: &MultisetLattice,
         num_threads: usize,
         letter_passes: bool,
-    ) -> Self {
+    ) -> error::Returns<Self> {
         let n = lat.num_letters();
         let rows = lat.full_rack_start();
         let mut add = vec![0u32; rows * n];
@@ -1110,22 +1110,22 @@ impl AddTable {
                 }
             }
         });
-        crate::parallelism::fill_all(fills);
+        crate::parallelism::fill_all(fills)?;
         let by_letter = if letter_passes {
-            Self::letters(&add, n, by_letter_threads)
+            Self::letters(&add, n, by_letter_threads)?
         } else {
             Vec::new()
         };
-        Self {
+        Ok(Self {
             num_letters: n,
             add,
             by_letter,
-        }
+        })
     }
 
     // the ranks of add (n letters a row) letter by letter, on as many threads
     // (a letter each at most)
-    fn letters(add: &[u32], n: usize, num_threads: usize) -> Vec<u32> {
+    fn letters(add: &[u32], n: usize, num_threads: usize) -> error::Returns<Vec<u32>> {
         let rows = add.len() / n;
         let mut by_letter = vec![0u32; rows * n];
         let per_thread = n.div_ceil(num_threads.max(1));
@@ -1140,8 +1140,8 @@ impl AddTable {
                     }
                 }
             });
-        crate::parallelism::fill_all(fills);
-        by_letter
+        crate::parallelism::fill_all(fills)?;
+        Ok(by_letter)
     }
 
     // for idx below the lattice's full_rack_start() and t below its
@@ -2761,7 +2761,7 @@ mod tests {
     #[inline]
     fn dynamic_leave_matches_draw_with_s_added() {
         let lat = MultisetLattice::new(3, 3).unwrap();
-        let add = AddTable::new(&lat, false);
+        let add = AddTable::new(&lat, false).unwrap();
         let pool = [3u8, 2u8, 2u8];
         let mut full_v = vec![UNPLAYABLE.raw(); lat.len()];
         for (idx, slot) in full_v.iter_mut().enumerate() {
@@ -2866,8 +2866,8 @@ mod tests {
             let mut best = vec![UNPLAYABLE.raw(); lat.len()];
             best_equity_table(&lat, &sheet, &leave, &mut best);
             let tables = [
-                AddTable::new(&lat, false),
-                AddTable::new_with_threads(&lat, 3, true),
+                AddTable::new(&lat, false).unwrap(),
+                AddTable::new_with_threads(&lat, 3, true).unwrap(),
             ];
             let mut leave_max = vec![0i32; lat.len()];
             subset_max_transform(&lat, &tables[0], &leave, &mut leave_max);
@@ -2937,7 +2937,7 @@ mod tests {
     #[inline]
     fn apportion_completions_matches_drawing_the_missing_tiles() {
         let lat = MultisetLattice::new(3, 3).unwrap();
-        let add = AddTable::new_with_threads(&lat, 1, false);
+        let add = AddTable::new_with_threads(&lat, 1, false).unwrap();
         let full_start = lat.full_rack_start();
         let leave = vec![0; lat.len()];
         let mut sheet = vec![UNPLAYABLE.raw(); lat.len()];
@@ -3025,8 +3025,8 @@ mod tests {
         let mut best = vec![UNPLAYABLE.raw(); lat.len()];
         best_equity_table(&lat, &sheet, &leave, &mut best);
         let tables = [
-            AddTable::new(&lat, false),
-            AddTable::new_with_threads(&lat, 3, true),
+            AddTable::new(&lat, false).unwrap(),
+            AddTable::new_with_threads(&lat, 3, true).unwrap(),
         ];
         let mut leave_max = vec![0i32; lat.len()];
         subset_max_transform(&lat, &tables[0], &leave, &mut leave_max);
@@ -3108,7 +3108,7 @@ mod tests {
         let mut num_a = vec![0i128; lat.len()];
         let mut den_a = vec![0u64; lat.len()];
         apportion_table(&lat, &best, &unseen, &mut num_a, &mut den_a).unwrap();
-        let add = AddTable::new(&lat, false);
+        let add = AddTable::new(&lat, false).unwrap();
         let lo = lat.full_rack_start();
         let mut maxsheet = vec![0i32; lat.len()];
         let board = ApportionBoard {

@@ -549,7 +549,7 @@ impl PlayerTables {
                 false => Ok(Vec::new()),
             };
             let full_v = [full_v_of(p0, klv0)?, full_v_of(p1, klv1)?];
-            let add = census::AddTable::new_with_threads(&lat, threads, false);
+            let add = census::AddTable::new_with_threads(&lat, threads, false)?;
             Some((lat, add, full_v))
         } else {
             None
