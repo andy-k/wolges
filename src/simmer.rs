@@ -2630,6 +2630,10 @@ where
                 };
                 copy_within(&self.room, &mut held, &next_play);
                 self.searcher.picked.push((held, reply_equity));
+                // given again, this ply searches nothing: the values found for
+                // it are not the next ply's
+                self.searcher.found.clear();
+                self.searcher.read = 0;
             }
             if census.is_some() {
                 let dim = game_config.board_layout().dim();
