@@ -9681,10 +9681,11 @@ where
         self.names[player].clone()
     }
 
-    // the lexicon's name, from its file's name: CSW24 for CSW24.kwg
+    // the lexicon's name, from its file's name: CSW24 for CSW24.kwg (its first
+    // line, as GCG and CGP give it a line)
     fn lexicon_name(&self) -> Option<&str> {
         let (path, _, _) = self.kwg.as_ref()?;
-        path.file_stem()?.to_str()
+        text::lines(path.file_stem()?.to_str()?).next()
     }
 
     // write the words each move of GCG files formed (paths, each a file or a
