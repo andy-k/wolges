@@ -13755,7 +13755,7 @@ impl<G: LaneBits + 'static, const JUMPS: bool, const ANY_SIDE: bool> Moves
         (rows, cols): (u128, u128),
         limit: Option<HeldBytes>,
     ) -> error::Returns<bool> {
-        match (run_letter_bits, limit) {
+        let cut = match (run_letter_bits, limit) {
             (Some(run_letter_bits), None) => {
                 self.gen_moves_raw_lanes_unsorted_by_runs(
                     run_letter_bits,
@@ -13800,7 +13800,9 @@ impl<G: LaneBits + 'static, const JUMPS: bool, const ANY_SIDE: bool> Moves
             (None, Some(limit)) => {
                 self.gen_moves_raw_lanes_unsorted_within(board_snapshot, rack, rows, cols, limit)
             }
-        }
+        }?;
+        // a jumbled walk refused its sets says so here alone
+        Ok(cut || self.working_buffer.jumbled.splits.out_of_memory)
     }
 
     #[inline(always)]
@@ -13855,21 +13857,17 @@ impl<G: LaneBits + 'static, const JUMPS: bool, const ANY_SIDE: bool> Moves
         limit: Option<HeldBytes>,
     ) -> error::Returns<bool> {
         let made = num_exchanges_by_this_player;
-        if let Some(limit) = limit {
-            return self.gen_moves_raw_all_unsorted_held(
-                board_snapshot,
-                rack,
-                made,
-                pass_policy,
-                limit,
-            );
-        }
-        if LEAN {
-            self.gen_moves_raw_all_unsorted_lean(board_snapshot, rack, made, pass_policy)
+        let cut = if let Some(limit) = limit {
+            self.gen_moves_raw_all_unsorted_held(board_snapshot, rack, made, pass_policy, limit)?
         } else {
-            self.gen_moves_raw_all_unsorted(board_snapshot, rack, made, pass_policy)
-        }?;
-        Ok(self.working_buffer.room.refused())
+            if LEAN {
+                self.gen_moves_raw_all_unsorted_lean(board_snapshot, rack, made, pass_policy)
+            } else {
+                self.gen_moves_raw_all_unsorted(board_snapshot, rack, made, pass_policy)
+            }?;
+            self.working_buffer.room.refused()
+        };
+        Ok(cut || self.working_buffer.jumbled.splits.out_of_memory)
     }
 
     #[inline(always)]
@@ -14996,7 +14994,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         w.lane_rows = !G::from(0);
         w.lane_cols = !G::from(0);
         Ok(match w.jumbled.left_at.take() {
-            _ if refused => Listed::Refused,
+            _ if refused || w.jumbled.splits.out_of_memory => Listed::Refused,
             None => Listed::Whole,
             Some(from) => {
                 let mut rack = rack.to_vec();
