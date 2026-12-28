@@ -795,6 +795,7 @@ impl AlphabetReader {
     }
 
     // Recognizes [?A-Z] and [a-z] identically, as well as aliases.
+    // A label that begins with a blank's is a blank and what follows.
     #[inline(always)]
     pub fn new_for_racks(alphabet: &Alphabet) -> Self {
         if let Some(own) = alphabet.spellings() {
@@ -818,15 +819,22 @@ impl AlphabetReader {
                 supported_tiles.push((0, alias.as_bytes().into()));
             }
         }
+        let begins_with_blank = |label: &str| {
+            let blank = alphabet.get(0);
+            std::iter::once(&blank.label)
+                .chain(&blank.alias_labels)
+                .any(|blank| label.starts_with(&**blank))
+        };
         for idx in 1..alphabet_len {
             let tile = alphabet.get(idx);
             supported_tiles.push((idx, tile.label.as_bytes().into()));
             for alias in tile.alias_labels.iter() {
                 supported_tiles.push((idx, alias.as_bytes().into()));
             }
-            supported_tiles.push((idx, tile.blank_label.as_bytes().into()));
-            for alias in tile.alias_blank_labels.iter() {
-                supported_tiles.push((idx, alias.as_bytes().into()));
+            for label in std::iter::once(&tile.blank_label).chain(&tile.alias_blank_labels) {
+                if !begins_with_blank(label) {
+                    supported_tiles.push((idx, label.as_bytes().into()));
+                }
             }
         }
         let supported_tiles = supported_tiles.into_boxed_slice();
