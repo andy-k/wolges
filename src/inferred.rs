@@ -257,6 +257,20 @@ fn found_of(looking: &Looking, sorted: &[u8], (unseen, left): (&[u8], &mut Vec<u
 // leaves looked at between two looks at the time
 const LOOKED_AT_ONCE: usize = if cfg!(test) { 1 << 4 } else { 1 << 16 };
 
+// a loop taken on by step, entered anew each time it would ask whether to
+// pause, for a page's first call: whether it is done
+fn in_parts(
+    pause: Option<infer::Pause<'_>>,
+    mut step: impl FnMut(Option<infer::Pause<'_>>) -> bool,
+) -> bool {
+    while !step(Some(&|| true)) {
+        if pause.is_some_and(|pause| pause()) {
+            return false;
+        }
+    }
+    true
+}
+
 impl Ending {
     // Inferred::of, going on till told to pause: none before it is made
     pub fn make(
@@ -267,7 +281,10 @@ impl Ending {
         tiles: &mut Vec<u8>,
         pause: Option<infer::Pause<'_>>,
     ) -> error::Returns<Option<Inferred>> {
-        if !infer::ExchangeRacks::sum_on(tables, carried, &mut self.sums, pause) {
+        let sums = &mut self.sums;
+        if !in_parts(pause, |pause| {
+            infer::ExchangeRacks::sum_on(tables, carried, sums, pause)
+        }) {
             return Ok(None);
         }
         if !placed_back.is_empty() && !self.normalized {
@@ -281,7 +298,8 @@ impl Ending {
             *leaves = std::mem::take(&mut self.with_back);
         }
         self.normalized = true;
-        if !leaves.normalize_from(&mut self.normalizing, pause) {
+        let normalizing = &mut self.normalizing;
+        if !in_parts(pause, |pause| leaves.normalize_from(normalizing, pause)) {
             return Ok(None);
         }
         let sums = std::mem::take(&mut self.sums);
@@ -337,7 +355,9 @@ impl Ending {
         (chances, left): (&mut Vec<(f64, f64)>, &mut Vec<u8>),
         pause: Option<infer::Pause<'_>>,
     ) -> bool {
-        made.count_chances((unseen, rack), (chances, left), &mut self.counted, pause)
+        in_parts(pause, |pause| {
+            made.count_chances((unseen, rack), (chances, left), &mut self.counted, pause)
+        })
     }
 }
 
@@ -390,6 +410,7 @@ impl Inferred {
         );
     }
 
+    #[inline(never)]
     fn count_chances(
         &self,
         (unseen, rack): (&[u8], usize),
@@ -484,12 +505,30 @@ impl Inferred {
         left: &mut Vec<u8>,
     ) -> error::Returns<(f64, f64)> {
         let mut paired = Paired::default();
-        self.count_pair((unseen, rack), (a, b), left, &mut paired, None)?;
+        self.count_pairs((unseen, rack), (a, b), left, &mut paired, None)?;
         Ok((paired.held, paired.prior))
     }
 
-    // pair_chance, from where paired is till told to pause: whether it is done
+    // pair_chance, from where paired is till told to pause: whether it is
+    // done. Its loop is entered as in_parts has it
     pub fn count_pair(
+        &self,
+        read_for: (&[u8], usize),
+        tiles: (usize, usize),
+        left: &mut Vec<u8>,
+        paired: &mut Paired,
+        pause: Option<infer::Pause<'_>>,
+    ) -> error::Returns<bool> {
+        while !self.count_pairs(read_for, tiles, left, paired, Some(&|| true))? {
+            if pause.is_some_and(|pause| pause()) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    #[inline(never)]
+    fn count_pairs(
         &self,
         (unseen, rack): (&[u8], usize),
         (a, b): (usize, usize),
@@ -514,7 +553,7 @@ impl Inferred {
             1.0 - without(n.saturating_sub(la)) - without(n.saturating_sub(lb))
                 + without(n.saturating_sub(if a == b { la } else { la + lb }))
         };
-        let prior = both(unseen, total, rack.min(total));
+        let prior = || both(unseen, total, rack.min(total));
         if let Some(racks) = &self.racks {
             if a.max(b) >= racks.pool().len() {
                 return_error!("tile: outside the tiles the racks are of".into());
@@ -534,18 +573,18 @@ impl Inferred {
                 paired.at = at + 1;
                 return Ok(false);
             }
-            paired.prior = prior;
+            paired.prior = prior();
             paired.held = if paired.weights > 0.0 {
                 paired.held / paired.weights
             } else {
-                prior
+                paired.prior
             };
             return Ok(true);
         }
-        paired.prior = prior;
         let leaves = &self.leaves;
         if leaves.is_empty() {
-            paired.held = prior;
+            paired.prior = prior();
+            paired.held = paired.prior;
             return Ok(true);
         }
         left.clear();
@@ -573,6 +612,7 @@ impl Inferred {
                 return Ok(false);
             }
         }
+        paired.prior = prior();
         Ok(true)
     }
 
