@@ -8359,6 +8359,7 @@ where
 
     // a move failing low at the first alpha never beats a later alpha, so its
     // bound stands in for its search
+    #[inline(never)] // inlined, its solvers would be on every solve's stack
     fn split_verdicts(&mut self, frame: usize, player_idx: u8, depth: i8) -> error::Returns<()> {
         let mut moves = std::mem::take(&mut self.work_buffer.split_moves);
         let work_buffer = &self.work_buffer;
