@@ -9,6 +9,8 @@ pub struct Interned {
     bytes: Vec<u8>,
     ends: Vec<usize>, // where each string's bytes end
     slots: Vec<u32>,  // a string's number + 1 (0: none), a power of 2 of them
+    was: Vec<u32>,    // the slots before they grew, till all it holds is moved
+    moved: usize,     // how many of its strings are
 }
 
 #[inline(always)]
@@ -27,6 +29,8 @@ impl Interned {
             bytes: Vec::new(),
             ends: Vec::new(),
             slots: Vec::new(),
+            was: Vec::new(),
+            moved: 0,
         }
     }
 
@@ -52,6 +56,7 @@ impl Interned {
         self.bytes.clear();
         self.ends.clear();
         self.slots.fill(0);
+        self.was = Vec::new();
     }
 
     // emptied, with no slots, each list's room let go
@@ -63,15 +68,17 @@ impl Interned {
         self.ends.shrink_to_fit();
         self.slots.clear();
         self.slots.shrink_to_fit();
+        self.was = Vec::new();
     }
 
-    // the slot holding key's number, or the empty one it would take
+    // the slot holding key's number, or the empty one it would take, by its
+    // hash
     #[inline(always)]
-    fn slot(&self, key: &[u8]) -> usize {
-        let mask = self.slots.len() - 1;
-        let mut at = hashed(key) & mask;
+    fn slot(&self, slots: &[u32], key: &[u8], hash: usize) -> usize {
+        let mask = slots.len() - 1;
+        let mut at = hash & mask;
         loop {
-            match self.slots[at] {
+            match slots[at] {
                 0 => return at,
                 n if self.get(n as usize - 1) == key => return at,
                 _ => at = (at + 1) & mask,
@@ -85,10 +92,40 @@ impl Interned {
         if self.slots.is_empty() {
             return None;
         }
-        self.slots[self.slot(key)].checked_sub(1)
+        let hash = hashed(key);
+        (self.slots[self.slot(&self.slots, key, hash)].checked_sub(1))
+            .or_else(|| self.find_unmoved(key, hash))
     }
 
-    // slots for so many strings; none on a refused growth
+    #[inline(always)]
+    fn find_unmoved(&self, key: &[u8], hash: usize) -> Option<u32> {
+        if self.was.is_empty() {
+            return None;
+        }
+        self.was[self.slot(&self.was, key, hash)].checked_sub(1)
+    }
+
+    // the next few strings of the slots before they grew: all of them are
+    // moved long before the slots grow again
+    fn move_some(&mut self) {
+        let mask = self.slots.len() - 1;
+        let held = self.was.len() / 2;
+        let to = held.min(self.moved + 4);
+        for id in self.moved..to {
+            let mut at = hashed(self.get(id)) & mask;
+            while self.slots[at] != 0 {
+                at = (at + 1) & mask;
+            }
+            self.slots[at] = id as u32 + 1;
+        }
+        self.moved = to;
+        if to == held {
+            self.was = Vec::new();
+        }
+    }
+
+    // slots for so many strings, all it holds put in them at once; none on a
+    // refused growth
     fn regrow(&mut self, strings: usize) -> Option<()> {
         let mut slots = Vec::new();
         let len = strings.checked_mul(2)?.checked_next_power_of_two()?;
@@ -102,6 +139,7 @@ impl Interned {
             slots[at] = n;
         }
         self.slots = slots;
+        self.was = Vec::new();
         Some(())
     }
 
@@ -121,15 +159,32 @@ impl Interned {
     // is regrown before it is more than half full
     #[inline]
     pub fn add(&mut self, key: &[u8]) -> Option<(u32, bool)> {
-        if let Some(id) = self.find(key) {
-            return Some((id, false));
+        let hash = hashed(key);
+        let mut free = None;
+        if !self.slots.is_empty() {
+            let at = self.slot(&self.slots, key, hash);
+            let held = self.slots[at].checked_sub(1);
+            if let Some(id) = held.or_else(|| self.find_unmoved(key, hash)) {
+                return Some((id, false));
+            }
+            free = Some(at);
         }
         if 2 * (self.len() + 1) > self.slots.len() {
-            self.regrow(self.len() + 1)?;
+            let mut slots = Vec::new();
+            let len = (2 * (self.len() + 1)).next_power_of_two();
+            slots.try_reserve_exact(len).ok()?;
+            slots.resize(len, 0);
+            self.was = std::mem::replace(&mut self.slots, slots);
+            self.moved = 0;
+            free = None;
+        }
+        if !self.was.is_empty() {
+            self.move_some();
+            free = None;
         }
         self.bytes.try_reserve(key.len()).ok()?;
         self.ends.try_reserve(1).ok()?;
-        let at = self.slot(key);
+        let at = free.unwrap_or_else(|| self.slot(&self.slots, key, hash));
         self.bytes.extend_from_slice(key);
         self.ends.push(self.bytes.len());
         self.slots[at] = self.ends.len() as u32;
@@ -168,5 +223,25 @@ mod tests {
         assert!(interned.is_empty());
         assert_eq!(interned.find(b"cat"), None);
         assert_eq!(interned.add(b"at"), Some((0, true)));
+    }
+
+    // while the slots grow, a string is found whether it is moved yet or not,
+    // room taken on the way or not
+    #[test]
+    fn strings_are_found_while_the_slots_grow() {
+        let mut interned = Interned::new();
+        for round in 0..3 {
+            for n in 0..600u32 {
+                if round == 2 && n % 90 == 70 {
+                    interned.reserve(100, 400).unwrap();
+                }
+                assert_eq!(interned.add(&n.to_le_bytes()), Some((n, true)));
+                for m in 0..600u32 {
+                    let held = (m <= n).then_some(m);
+                    assert_eq!(interned.find(&m.to_le_bytes()), held, "{round} {n}");
+                }
+            }
+            interned.clear();
+        }
     }
 }
