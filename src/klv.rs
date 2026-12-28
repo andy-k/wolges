@@ -394,6 +394,28 @@ fn load_leaves_graph<L: kwg::Node>(
     Ok((kwg, counts))
 }
 
+// how far tally_leaves_from is: the lists it is in, from the graph's first
+// (where each begins, the node it is at there, and the index of the list's
+// first word), the tally of the nodes above, and whether it has just come back
+// up to the last list's node
+pub struct TallyLeaves {
+    begun: bool,
+    back: bool,
+    lists: Vec<(i32, i32, u32)>,
+    tally: Vec<u8>,
+}
+
+impl TallyLeaves {
+    pub fn begin(num_tiles: usize) -> Self {
+        Self {
+            begun: false,
+            back: false,
+            lists: Vec::new(),
+            tally: vec![0u8; num_tiles],
+        }
+    }
+}
+
 impl<L: kwg::Node> Klv<L> {
     pub fn from_bytes_alloc(buf: &[u8]) -> error::Returns<Self> {
         Self::from_reader::<L>(buf.len(), |at, piece| {
@@ -629,6 +651,61 @@ impl<L: kwg::Node> Klv<L> {
         self.for_each_tally_index_up_to(num_tiles, max_len, |tally, idx| {
             f(tally, self.leave(idx).raw())
         });
+    }
+
+    // for_each_tally_leave's leaves in its order, going on from walk, up to
+    // this many more: whether every one is given
+    pub fn tally_leaves_from(
+        &self,
+        walk: &mut TallyLeaves,
+        mut more: usize,
+        mut f: impl FnMut(&[u8], i32),
+    ) -> bool {
+        if !walk.begun {
+            walk.begun = true;
+            let root = self.kwg.node_in_run(0).arc_index();
+            if root != 0 {
+                walk.lists.push((root, root, 0));
+            }
+        }
+        while let Some(&(q, p, base)) = walk.lists.last() {
+            if more == 0 {
+                return false;
+            }
+            let node = self.kwg.node_in_run(p);
+            let tile = usize::from(node.tile());
+            let least = match walk.lists.len().checked_sub(2) {
+                Some(above) => usize::from(self.kwg.node_in_run(walk.lists[above].1).tile()),
+                None => 0,
+            };
+            if !walk.back
+                && tile >= least
+                && tile < walk.tally.len()
+                && !(q..p).any(|e| self.kwg.node_in_run(e).tile() == node.tile())
+            {
+                let idx = base + self.counts[q as usize] - self.counts[p as usize];
+                walk.tally[tile] += 1;
+                if node.accepts() {
+                    more -= 1;
+                    f(&walk.tally, self.leave(idx).raw());
+                }
+                if walk.lists.len() < usize::from(u8::MAX) && node.arc_index() != 0 {
+                    let list = node.arc_index();
+                    (walk.lists).push((list, list, idx + u32::from(node.accepts())));
+                    continue;
+                }
+                walk.tally[tile] -= 1;
+            } else if walk.back {
+                walk.tally[tile] -= 1;
+            }
+            walk.back = node.is_end();
+            if walk.back {
+                walk.lists.pop();
+            } else if let Some(list) = walk.lists.last_mut() {
+                list.1 += 1;
+            }
+        }
+        true
     }
 
     #[inline]
@@ -2814,6 +2891,32 @@ mod tests {
             klv.leave_range(),
             (equity::Equity::new(-2500), equity::Equity::new(12345))
         );
+    }
+
+    // however few it gives at a time
+    #[test]
+    fn tally_leaves_from_gives_what_for_each_tally_leave_does() {
+        for leaves in [
+            &[][..],
+            &[
+                (&[1][..], 3.5),
+                (&[1, 2], -1.25),
+                (&[2], 0.5),
+                (&[2, 2, 3], 7.0),
+            ],
+        ] {
+            let klv = kbwg_from_bytes_alloc(make_klv2(leaves)).unwrap();
+            let mut whole = Vec::new();
+            klv.for_each_tally_leave(4, |tally, value| whole.push((tally.to_vec(), value)));
+            assert_eq!(whole.len(), leaves.len());
+            for more in [1, 2, 1000] {
+                let (mut walk, mut stepped) = (TallyLeaves::begin(4), Vec::new());
+                while !klv.tally_leaves_from(&mut walk, more, |tally, value| {
+                    stepped.push((tally.to_vec(), value));
+                }) {}
+                assert_eq!(stepped, whole);
+            }
+        }
     }
 
     #[test]
