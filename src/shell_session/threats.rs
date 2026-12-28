@@ -565,6 +565,12 @@ fn write_answer<M: movegen::Moves>(
     if answer.out_of_memory {
         writeln!(out, "part of the question did not fit in memory")?;
     }
+    // three decimals, or by rack, where a chance may be far smaller, as many
+    // as show three of its digits
+    let decimals = |percent: f64| match M::infers_by_rack() && percent > 0.0 {
+        true => (2.0 - percent.log10().floor()).max(3.0) as usize,
+        false => 3,
+    };
     let board_snapshot =
         &movegen::BoardSnapshot::new(&held.board, &held.rules, &held.vocab, &held.no_leaves);
     for (rank, play) in answer.plays.iter().enumerate() {
@@ -577,8 +583,9 @@ fn write_answer<M: movegen::Moves>(
         };
         writeln!(
             out,
-            "{:>3}. {:>7.3}% {}",
+            "{:>3}. {:>7.*}% {}",
             rank + 1,
+            decimals(100.0 * play.chance),
             100.0 * play.chance,
             coordinates::shown_text(
                 coordinates::written(place.fmt(board_snapshot)?.to_string()),
