@@ -1,6 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{bag, equity, error, game_config, movegen};
+use super::{bag, equity, error, game_config, movegen, play_scorer};
 use rand::prelude::*;
 
 // each tile taken off the rack as swap_remove would, but moved past the rack's
@@ -203,6 +203,17 @@ impl GameState {
         rng: &mut R,
         play: &movegen::Play,
     ) -> error::Returns<()> {
+        self.play_of::<play_scorer::PlayScorer, R>(game_config, rng, play)
+    }
+
+    // the same, of a game whose placed tiles S reads
+    #[inline(always)]
+    pub fn play_of<S: play_scorer::Scores, R: Rng + ?Sized>(
+        &mut self,
+        game_config: &game_config::GameConfig,
+        rng: &mut R,
+        play: &movegen::Play,
+    ) -> error::Returns<()> {
         let current_player = &mut self.players[self.turn as usize];
         match play {
             movegen::Play::Exchange { tiles } => {
@@ -247,7 +258,7 @@ impl GameState {
                     &mut current_player.rack,
                     word.iter().filter_map(|&tile| {
                         if tile != 0 {
-                            Some(tile & !((tile as i8) >> 7) as u8)
+                            Some(S::held_tile(tile))
                         } else {
                             None
                         }

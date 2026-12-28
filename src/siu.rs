@@ -2287,7 +2287,7 @@ impl Engine {
             .saturating_sub(mine.rack.len())
             .min(bag_size);
         let stop = || is_raised(&self.stop) || times.is_past(times.deadline);
-        let progress = endgame::PegBagProgress::new_until(
+        let progress = endgame::PegBagProgress::new_until::<crate::play_scorer::PlayScorer>(
             &self.game_config,
             endgame::PegBagPosition {
                 mover: state.turn,

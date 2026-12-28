@@ -701,8 +701,14 @@ pub type Flag = std::sync::Arc<std::sync::atomic::AtomicBool>;
 
 // an endgame solver the shell keeps for a lexicon, made at its first use
 type ShellSolver = endgame::EndgameSolver<'static, kwg::Node24, kwg::Node24>;
-type AnySolver<const TWO_PLAYERS: bool> =
-    endgame::EndgameSolver<'static, kwg::Node24, kwg::Node24, false, u128, true, true, TWO_PLAYERS>;
+type AnySolver<const TWO_PLAYERS: bool> = endgame::EndgameSolver<
+    'static,
+    kwg::Node24,
+    kwg::Node24,
+    false,
+    movegen::KurniaMoveGenerator,
+    TWO_PLAYERS,
+>;
 
 type KeptBy<T> = fash::MyHashMap<std::path::PathBuf, T>;
 

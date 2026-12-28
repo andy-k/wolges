@@ -1,10 +1,12 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{
-    bites, endgame, equity, error, game_config, game_state, infer, klv, kwg, movegen, win_pct, zone,
+    bites, endgame, equity, error, game_config, game_state, infer, klv, kwg, movegen, play_scorer,
+    win_pct, zone,
 };
 use crate::move_picker::{PositionalTerm, TermBuffers};
 use endgame::Grow;
+use play_scorer::Scores as _;
 use rand::prelude::*;
 
 // scores and leave values are millipoints; the sigmoid and its weightage are
@@ -446,10 +448,7 @@ impl CopyState for rand_xoshiro::Xoshiro256PlusPlus {
 
 // the other players' lexicon in a rollout, where it is not the mover's, and
 // the move generator kept for it (Simmer::simulate_lean_knowing)
-type Theirs<'v, 'g, N, G, const JUMPS: bool, const ANY_SIDE: bool> = Option<(
-    &'v movegen::Vocab<N>,
-    &'g mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
-)>;
+type Theirs<'v, 'g, N, M> = Option<(&'v movegen::Vocab<N>, &'g mut M)>;
 
 // the lexicons an endgame search in a rollout plays by: the mover's, and the
 // player and lexicon of the other where it is its own
@@ -601,16 +600,12 @@ impl EmptyingSearch {
 // the run letters of the graph it last searched on, where its tables hold
 // none; and whether a search was refused memory since the simmer began within
 // its limit
-struct Searcher<
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
-    const LEAN_ONLY: bool,
-> where
-    endgame::Arm<LEAN_ONLY>: DefaultSlot<G, JUMPS, ANY_SIDE>,
+struct Searcher<M: movegen::Moves, const LEAN_ONLY: bool>
+where
+    endgame::Arm<LEAN_ONLY>: DefaultSlot<M>,
 {
-    kept: <endgame::Arm<LEAN_ONLY> as DefaultSlot<G, JUMPS, ANY_SIDE>>::Slot,
-    kept_lean: Option<KeptFor<G, JUMPS, ANY_SIDE, true>>,
+    kept: <endgame::Arm<LEAN_ONLY> as DefaultSlot<M>>::Slot,
+    kept_lean: Option<KeptFor<M, true>>,
     run_bits: Option<kwg::RunBits>,
     out_of_memory: bool,
     until: Option<(endgame::Clock, std::time::Duration)>,
@@ -621,87 +616,73 @@ struct Searcher<
 }
 
 // a solver kept apart from the tables it was made for (by address)
-type KeptFor<G, const JUMPS: bool, const ANY_SIDE: bool, const LEAN: bool> = (
-    [usize; 3],
-    endgame::KeptSolver<kwg::Node24, G, JUMPS, ANY_SIDE, LEAN>,
-);
+type KeptFor<M, const LEAN: bool> = ([usize; 3], endgame::KeptSolver<kwg::Node24, M, LEAN>);
 
 // where a simmer keeps the default arm's solver, by whether it is LEAN_ONLY
 // (endgame::Arm<LEAN_ONLY>): a slot, or none on a simmer that runs the lean
 // arm alone (the wasm's), so that it holds none of that arm's solver; a search
 // of the default arm there makes its own, as a first search does
-pub trait DefaultSlot<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> {
+pub trait DefaultSlot<M: movegen::Moves> {
     type Slot: Default;
 
-    fn slot(slot: &mut Self::Slot) -> Option<&mut Option<KeptFor<G, JUMPS, ANY_SIDE, false>>>;
+    fn slot(slot: &mut Self::Slot) -> Option<&mut Option<KeptFor<M, false>>>;
 }
 
-impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> DefaultSlot<G, JUMPS, ANY_SIDE>
-    for endgame::Arm<false>
-{
-    type Slot = Option<KeptFor<G, JUMPS, ANY_SIDE, false>>;
+impl<M: movegen::Moves> DefaultSlot<M> for endgame::Arm<false> {
+    type Slot = Option<KeptFor<M, false>>;
 
     #[inline(always)]
-    fn slot(slot: &mut Self::Slot) -> Option<&mut Option<KeptFor<G, JUMPS, ANY_SIDE, false>>> {
+    fn slot(slot: &mut Self::Slot) -> Option<&mut Option<KeptFor<M, false>>> {
         Some(slot)
     }
 }
 
-impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> DefaultSlot<G, JUMPS, ANY_SIDE>
-    for endgame::Arm<true>
-{
+impl<M: movegen::Moves> DefaultSlot<M> for endgame::Arm<true> {
     type Slot = ();
 
     #[inline(always)]
-    fn slot(_: &mut ()) -> Option<&mut Option<KeptFor<G, JUMPS, ANY_SIDE, false>>> {
+    fn slot(_: &mut ()) -> Option<&mut Option<KeptFor<M, false>>> {
         None
     }
 }
 
 // the searcher's kept solver of an arm (endgame::Arm), if it keeps one
-trait KeptSolverOf<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const LEAN: bool>:
-    endgame::ArmPool
-{
+trait KeptSolverOf<M: movegen::Moves, const LEAN: bool>: endgame::ArmPool {
     fn kept<const LEAN_ONLY: bool>(
-        searcher: &mut Searcher<G, JUMPS, ANY_SIDE, LEAN_ONLY>,
-    ) -> Option<&mut Option<KeptFor<G, JUMPS, ANY_SIDE, LEAN>>>
+        searcher: &mut Searcher<M, LEAN_ONLY>,
+    ) -> Option<&mut Option<KeptFor<M, LEAN>>>
     where
         endgame::Arm<LEAN>: endgame::ArmPool,
-        endgame::Arm<LEAN_ONLY>: DefaultSlot<G, JUMPS, ANY_SIDE>;
+        endgame::Arm<LEAN_ONLY>: DefaultSlot<M>;
 }
 
-impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>
-    KeptSolverOf<G, JUMPS, ANY_SIDE, false> for endgame::Arm<false>
-{
+impl<M: movegen::Moves> KeptSolverOf<M, false> for endgame::Arm<false> {
     #[inline(always)]
     fn kept<const LEAN_ONLY: bool>(
-        searcher: &mut Searcher<G, JUMPS, ANY_SIDE, LEAN_ONLY>,
-    ) -> Option<&mut Option<KeptFor<G, JUMPS, ANY_SIDE, false>>>
+        searcher: &mut Searcher<M, LEAN_ONLY>,
+    ) -> Option<&mut Option<KeptFor<M, false>>>
     where
-        endgame::Arm<LEAN_ONLY>: DefaultSlot<G, JUMPS, ANY_SIDE>,
+        endgame::Arm<LEAN_ONLY>: DefaultSlot<M>,
     {
-        <endgame::Arm<LEAN_ONLY> as DefaultSlot<G, JUMPS, ANY_SIDE>>::slot(&mut searcher.kept)
+        <endgame::Arm<LEAN_ONLY> as DefaultSlot<M>>::slot(&mut searcher.kept)
     }
 }
 
-impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>
-    KeptSolverOf<G, JUMPS, ANY_SIDE, true> for endgame::Arm<true>
-{
+impl<M: movegen::Moves> KeptSolverOf<M, true> for endgame::Arm<true> {
     #[inline(always)]
     fn kept<const LEAN_ONLY: bool>(
-        searcher: &mut Searcher<G, JUMPS, ANY_SIDE, LEAN_ONLY>,
-    ) -> Option<&mut Option<KeptFor<G, JUMPS, ANY_SIDE, true>>>
+        searcher: &mut Searcher<M, LEAN_ONLY>,
+    ) -> Option<&mut Option<KeptFor<M, true>>>
     where
-        endgame::Arm<LEAN_ONLY>: DefaultSlot<G, JUMPS, ANY_SIDE>,
+        endgame::Arm<LEAN_ONLY>: DefaultSlot<M>,
     {
         Some(&mut searcher.kept_lean)
     }
 }
 
-impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const LEAN_ONLY: bool>
-    Searcher<G, JUMPS, ANY_SIDE, LEAN_ONLY>
+impl<M: movegen::Moves, const LEAN_ONLY: bool> Searcher<M, LEAN_ONLY>
 where
-    endgame::Arm<LEAN_ONLY>: DefaultSlot<G, JUMPS, ANY_SIDE>,
+    endgame::Arm<LEAN_ONLY>: DefaultSlot<M>,
 {
     // f's answer on the solver kept for these tables, or one made for them,
     // its table emptied first; the solver kept again after, where the searcher
@@ -711,10 +692,10 @@ where
         &mut self,
         (game_config, graphs): (&'a game_config::GameConfig, &'a movegen::Vocab<N>),
         stopped: Option<[u16; 2]>,
-        f: impl FnOnce(&mut endgame::EndgameSolver<'a, N, kwg::Node24, LEAN, G, JUMPS, ANY_SIDE>) -> T,
+        f: impl FnOnce(&mut endgame::EndgameSolver<'a, N, kwg::Node24, LEAN, M>) -> T,
     ) -> error::Returns<T>
     where
-        endgame::Arm<LEAN>: KeptSolverOf<G, JUMPS, ANY_SIDE, LEAN>,
+        endgame::Arm<LEAN>: KeptSolverOf<M, LEAN>,
     {
         let words = graphs.words();
         let run_letters = match graphs.rack_lengths() {
@@ -735,28 +716,28 @@ where
             graphs.tables_addr(),
         ];
         let kept = endgame::Arm::<LEAN>::kept(self).and_then(Option::take);
-        let mut solver: endgame::EndgameSolver<'a, N, kwg::Node24, LEAN, G, JUMPS, ANY_SIDE> =
-            match (kept, stopped) {
-                (Some((was_for, kept)), Some(scoreless)) if was_for == made_for => {
-                    endgame::EndgameSolver::with_kept_stopped(
-                        game_config,
-                        graphs,
-                        run_letters,
-                        kept,
-                        scoreless,
-                    )?
-                }
-                (_, Some(_)) => return Err("a stopped search lost its solver".into()),
-                (Some((was_for, kept)), None) if was_for == made_for => {
-                    endgame::EndgameSolver::with_kept(game_config, graphs, run_letters, kept)?
-                }
-                _ => endgame::EndgameSolver::with_generator(
+        let mut solver: endgame::EndgameSolver<'a, N, kwg::Node24, LEAN, M> = match (kept, stopped)
+        {
+            (Some((was_for, kept)), Some(scoreless)) if was_for == made_for => {
+                endgame::EndgameSolver::with_kept_stopped(
                     game_config,
                     graphs,
                     run_letters,
-                    movegen::KurniaMoveGenerator::new_in(game_config),
-                )?,
-            };
+                    kept,
+                    scoreless,
+                )?
+            }
+            (_, Some(_)) => return Err("a stopped search lost its solver".into()),
+            (Some((was_for, kept)), None) if was_for == made_for => {
+                endgame::EndgameSolver::with_kept(game_config, graphs, run_letters, kept)?
+            }
+            _ => endgame::EndgameSolver::with_generator(
+                game_config,
+                graphs,
+                run_letters,
+                M::new_in(game_config),
+            )?,
+        };
         if stopped.is_none() {
             solver.renew_for_another_solve(None);
         }
@@ -786,7 +767,7 @@ where
         (plies, their): (std::num::NonZeroU8, Option<(u8, &movegen::Vocab<N>)>),
     ) -> error::Returns<Option<equity::Equity>>
     where
-        endgame::Arm<LEAN>: KeptSolverOf<G, JUMPS, ANY_SIDE, LEAN>,
+        endgame::Arm<LEAN>: KeptSolverOf<M, LEAN>,
     {
         if let Some(&value) = self.found.get(self.read) {
             self.read += 1;
@@ -938,12 +919,10 @@ impl RolloutTerm for PositionalTerm {
 // solver of the default arm's endgame searches (DefaultSlot).
 pub struct Simmer<
     R = DefaultRng,
-    G: movegen::LaneBits = u128,
-    const JUMPS: bool = true,
-    const ANY_SIDE: bool = true,
+    M: movegen::Moves = movegen::KurniaMoveGenerator,
     const LEAN_ONLY: bool = false,
 > where
-    endgame::Arm<LEAN_ONLY>: DefaultSlot<G, JUMPS, ANY_SIDE>,
+    endgame::Arm<LEAN_ONLY>: DefaultSlot<M>,
 {
     initial_game_state: game_state::GameState,
     pub initial_score_spread: i32,
@@ -980,11 +959,11 @@ pub struct Simmer<
     exact_rows: Vec<(movegen::Play, bool, Option<std::sync::Arc<ExactRow>>)>,
     deals: DealList, // the last emptying_deals, and its room
     endgame_plies: Option<std::num::NonZeroU8>, // the decision's search plies
-    searcher: Searcher<G, JUMPS, ANY_SIDE, LEAN_ONLY>,
+    searcher: Searcher<M, LEAN_ONLY>,
     search_scratch: (Vec<u8>, Vec<u8>), // a board and a rack after a move
     unseen: Vec<u8>,                    // the tiles a search draws from
 
-    move_generator: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+    move_generator: M,
     start_board: movegen::BoardState, // the generator's state on that board
     rack_tally: Box<[u8]>,
 
@@ -1085,24 +1064,19 @@ impl Simmer {
 
 impl<R: rand::Rng + SeedableRng + CopyState> Simmer<R> {
     pub fn with_rng(game_config: &game_config::GameConfig, rng: R, policy: RolloutPolicy) -> Self {
-        Self::with_rng_and_generator(
-            game_config,
-            rng,
-            movegen::KurniaMoveGenerator::new(game_config),
-            policy,
-        )
+        let move_generator = movegen::KurniaMoveGenerator::new(game_config);
+        Self::with_rng_and_generator(game_config, rng, move_generator, policy)
     }
 }
 
-impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const LEAN_ONLY: bool>
-    Simmer<DefaultRng, G, JUMPS, ANY_SIDE, LEAN_ONLY>
+impl<M: movegen::Moves, const LEAN_ONLY: bool> Simmer<DefaultRng, M, LEAN_ONLY>
 where
-    endgame::Arm<LEAN_ONLY>: DefaultSlot<G, JUMPS, ANY_SIDE>,
+    endgame::Arm<LEAN_ONLY>: DefaultSlot<M>,
 {
     // as new, generating by the caller's move generator (the wasm's, in u32)
     pub fn with_generator(
         game_config: &game_config::GameConfig,
-        move_generator: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+        move_generator: M,
         policy: RolloutPolicy,
     ) -> error::Returns<Self> {
         Ok(Self::with_rng_and_generator(
@@ -1114,20 +1088,15 @@ where
     }
 }
 
-impl<
-    R: rand::Rng + SeedableRng + CopyState,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
-    const LEAN_ONLY: bool,
-> Simmer<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>
+impl<R: rand::Rng + SeedableRng + CopyState, M: movegen::Moves, const LEAN_ONLY: bool>
+    Simmer<R, M, LEAN_ONLY>
 where
-    endgame::Arm<LEAN_ONLY>: DefaultSlot<G, JUMPS, ANY_SIDE>,
+    endgame::Arm<LEAN_ONLY>: DefaultSlot<M>,
 {
     pub fn with_rng_and_generator(
         game_config: &game_config::GameConfig,
         rng: R,
-        move_generator: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+        move_generator: M,
         policy: RolloutPolicy,
     ) -> Self {
         let RolloutPolicy {
@@ -1288,7 +1257,7 @@ where
         let mut clone = Self::with_rng_and_generator(
             game_config,
             R::seed_from_u64(0),
-            movegen::KurniaMoveGenerator::new_in(game_config),
+            M::new_in(game_config),
             RolloutPolicy {
                 positional: None,
                 endgame_search: None,
@@ -1483,9 +1452,9 @@ where
         klv: &klv::Klv<L>,
         census: &mut Option<movegen::LaneCensus>,
     ) -> bool {
-        let Some(anagrams) = graphs.anagrams() else {
+        if graphs.anagrams().is_none() {
             return false;
-        };
+        }
         match game_config.game_rules() {
             game_config::GameRules::Classic => {}
             game_config::GameRules::Jumbled
@@ -1498,7 +1467,7 @@ where
         off_board.extend((0..alphabet.len()).map(|tile| alphabet.freq(tile)));
         for &tile in self.initial_game_state.board_tiles.iter() {
             if tile != 0 {
-                let tile = if tile & 0x80 != 0 { 0 } else { tile };
+                let tile = M::Scorer::held_tile(tile);
                 off_board[tile as usize] = off_board[tile as usize].saturating_sub(1);
             }
         }
@@ -1518,18 +1487,7 @@ where
             graphs,
             klv,
         );
-        match census {
-            Some(census) => {
-                (self.move_generator).lane_census_into(&board_snapshot, anagrams, pool, census)
-            }
-            None => {
-                *census = Some(
-                    self.move_generator
-                        .lane_census(&board_snapshot, anagrams, pool),
-                )
-            }
-        }
-        true
+        (self.move_generator).take_census(&board_snapshot, pool, census)
     }
 
     // the plies and the weight of the chance to win, which reads them
@@ -2153,7 +2111,7 @@ where
         &mut self,
         game_config: &game_config::GameConfig,
         (graphs, theirs): (&'_ movegen::Vocab<N>, &'_ movegen::Vocab<N>),
-        their_generator: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+        their_generator: &mut M,
         klv: &klv::Klv<L>,
         candidate_play: &movegen::Play,
         challenged_off: bool,
@@ -2210,13 +2168,13 @@ where
     fn simulate_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
         &mut self,
         game_config: &game_config::GameConfig,
-        (graphs, mut theirs): (&'_ movegen::Vocab<N>, Theirs<'_, '_, N, G, JUMPS, ANY_SIDE>),
+        (graphs, mut theirs): (&'_ movegen::Vocab<N>, Theirs<'_, '_, N, M>),
         klv: &klv::Klv<L>,
         candidate_play: &movegen::Play,
         challenged_off: bool,
     ) -> error::Returns<bool>
     where
-        endgame::Arm<LEAN>: KeptSolverOf<G, JUMPS, ANY_SIDE, LEAN>,
+        endgame::Arm<LEAN>: KeptSolverOf<M, LEAN>,
     {
         let positional = self.positional.take();
         // whether the other players' generator is the simmer's, to be given
@@ -2256,17 +2214,13 @@ where
     fn roll_out<const LEAN: bool, N: kwg::Node, L: kwg::Node, T: RolloutTerm>(
         &mut self,
         game_config: &game_config::GameConfig,
-        (graphs, mut theirs, swapped): (
-            &'_ movegen::Vocab<N>,
-            Theirs<'_, '_, N, G, JUMPS, ANY_SIDE>,
-            &mut bool,
-        ),
+        (graphs, mut theirs, swapped): (&'_ movegen::Vocab<N>, Theirs<'_, '_, N, M>, &mut bool),
         klv: &klv::Klv<L>,
         (candidate_play, challenged_off): (&movegen::Play, bool),
         term: &T,
     ) -> error::Returns<bool>
     where
-        endgame::Arm<LEAN>: KeptSolverOf<G, JUMPS, ANY_SIDE, LEAN>,
+        endgame::Arm<LEAN>: KeptSolverOf<M, LEAN>,
     {
         self.game_state.clone_from(&self.initial_game_state);
         // a paused rollout gone over again, its searches' values given again
@@ -2424,35 +2378,28 @@ where
                     dynamic_leaves: None,
                 };
                 match census.filter(|_| !T::ANY) {
-                    Some(census) => self.move_generator.gen_moves_unfiltered_lanes_steered(
+                    Some(census) => self.move_generator.gen_best_steered(
                         params,
-                        !0,
-                        !0,
+                        (!0, !0),
                         &movegen::Steer {
                             census,
                             touched_rows: touched.0,
                             touched_cols: touched.1,
                         },
                     )?,
-                    None => {
-                        if LEAN {
-                            self.move_generator.gen_moves_unfiltered_lean(params)?;
-                        } else {
-                            self.move_generator.gen_moves_unfiltered(params)?;
-                        }
-                    }
+                    None => (self.move_generator).gen_best::<LEAN, _, _>(params, None)?,
                 }
                 let (board_after, reach) = &mut self.positional_buffers;
                 term.add_to_plays(
                     game_config,
                     &self.game_state.board_tiles,
-                    &mut self.move_generator.plays,
+                    self.move_generator.plays_mut(),
                     (board_after, reach),
                 )?;
                 copy_within(
                     &self.room,
                     &mut next_play,
-                    &self.move_generator.plays[0].play,
+                    &self.move_generator.plays()[0].play,
                 );
             }
             if census.is_some() {
@@ -2489,7 +2436,7 @@ where
             if ply == 0 && challenged_off {
                 self.game_state.challenged_off(game_config);
             } else {
-                self.game_state.play(game_config, rng, &next_play)?;
+                (self.game_state).play_of::<M::Scorer, _>(game_config, rng, &next_play)?;
                 if ply == 0 && !self.deals.put_back.is_empty() {
                     let after = self.deals.put_back.iter().copied();
                     self.game_state.bag.set_from_iter(after);
@@ -2550,7 +2497,7 @@ where
         plies: std::num::NonZeroU8,
     ) -> error::Returns<bool>
     where
-        endgame::Arm<LEAN>: KeptSolverOf<G, JUMPS, ANY_SIDE, LEAN>,
+        endgame::Arm<LEAN>: KeptSolverOf<M, LEAN>,
     {
         let state = &self.game_state;
         let Some(value) = self.searcher.value::<LEAN, N>(
@@ -2594,7 +2541,7 @@ where
         next_play: &mut movegen::Play,
     ) -> error::Returns<Option<equity::Equity>>
     where
-        endgame::Arm<LEAN>: KeptSolverOf<G, JUMPS, ANY_SIDE, LEAN>,
+        endgame::Arm<LEAN>: KeptSolverOf<M, LEAN>,
     {
         let moves = moves.get();
         let params = &movegen::GenMovesParams {
@@ -2614,19 +2561,15 @@ where
             pass_policy: movegen::PassPolicy::OnlyWhenForced,
             dynamic_leaves: None,
         };
-        if LEAN {
-            self.move_generator.gen_moves_unfiltered_lean(params)?;
-        } else {
-            self.move_generator.gen_moves_unfiltered(params)?;
-        }
+        (self.move_generator).gen_best::<LEAN, _, _>(params, None)?;
         let (board_after, reach) = &mut self.positional_buffers;
         term.add_to_plays(
             game_config,
             &self.game_state.board_tiles,
-            &mut self.move_generator.plays,
+            self.move_generator.plays_mut(),
             (board_after, reach),
         )?;
-        let plays = &self.move_generator.plays;
+        let plays = &self.move_generator.plays();
         let plays = &plays[..plays.len().min(moves)];
         let state = &self.game_state;
         let bag = state.bag.len();
@@ -2664,7 +2607,7 @@ where
                             rack,
                             (word.iter())
                                 .filter(|&&tile| tile != 0)
-                                .map(|&tile| if tile & 0x80 != 0 { 0 } else { tile }),
+                                .map(|&tile| M::Scorer::held_tile(tile)),
                         )?;
                         rack.extend_from_slice(drawn);
                         let mut after: [&[u8]; 2] = [&[], &[]];
@@ -2739,28 +2682,31 @@ where
         } else {
             &mut crate::move_filter::GenMoves::Unfiltered
         };
-        filter.gen_moves_with(
-            &mut self.move_generator,
-            &snapshot,
-            &player.rack,
-            exchanges,
-            usize::MAX,
-            None,
+        self.move_generator.gen_by(
+            filter,
+            &movegen::GenMovesParams {
+                board_snapshot: &snapshot,
+                rack: &player.rack,
+                max_gen: usize::MAX,
+                num_exchanges_by_this_player: exchanges,
+                pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                dynamic_leaves: None,
+            },
         )?;
         let (board_after, reach) = &mut self.positional_buffers;
         term.add_to_plays(
             game_config,
             &self.game_state.board_tiles,
-            &mut self.move_generator.plays,
+            self.move_generator.plays_mut(),
             (board_after, reach),
         )?;
         crate::preempty::pick_generated(
-            &mut self.move_generator.plays,
+            self.move_generator.plays_mut(),
             &snapshot,
             &player.rack,
             self.game_state.bag.len(),
         )?;
-        let picked = &self.move_generator.plays[0];
+        let picked = &self.move_generator.plays()[0];
         if ply == 1 {
             self.reply_equity = Some(picked.equity);
         }
@@ -2815,36 +2761,28 @@ where
             };
             let (rows, cols) = (!self.lane_rows_taken, !self.lane_cols_taken);
             match census {
-                Some(census) => self.move_generator.gen_moves_unfiltered_lanes_steered(
+                Some(census) => self.move_generator.gen_best_steered(
                     params,
-                    rows,
-                    cols,
+                    (rows, cols),
                     &movegen::Steer {
                         census,
                         touched_rows: 0,
                         touched_cols: 0,
                     },
                 )?,
-                None => {
-                    if LEAN {
-                        (self.move_generator)
-                            .gen_moves_unfiltered_lanes_lean(params, rows, cols)?;
-                    } else {
-                        (self.move_generator).gen_moves_unfiltered_lanes(params, rows, cols)?;
-                    }
-                }
+                None => (self.move_generator).gen_best::<LEAN, _, _>(params, Some((rows, cols)))?,
             }
             if !self.start_board.is_of(&self.initial_game_state.board_tiles) {
                 self.move_generator.save_board_state(&mut self.start_board);
             }
-            match self.move_generator.plays[0].play {
+            match self.move_generator.plays()[0].play {
                 movegen::Play::Place { down, lane, .. } => {
                     if down {
                         self.lane_cols_taken |= 1 << lane;
                     } else {
                         self.lane_rows_taken |= 1 << lane;
                     }
-                    let best = &self.move_generator.plays[0];
+                    let best = &self.move_generator.plays()[0];
                     let copy = (self.lane_bests.room_for(&self.room, 1))
                         .then(|| self.room.take(endgame::play_bytes(&best.play)))
                         .flatten();
@@ -2888,18 +2826,14 @@ where
             dynamic_leaves: None,
         };
         match off {
-            Some(i) => (self.move_generator).gen_moves_unfiltered_lanes_from(
+            Some(i) => (self.move_generator).gen_best_from::<LEAN, _, _>(
                 params,
                 (rows, cols),
                 self.lane_bests[i].0.equity,
-                LEAN,
             )?,
-            None if LEAN => {
-                (self.move_generator).gen_moves_unfiltered_lanes_lean(params, rows, cols)?
-            }
-            None => (self.move_generator).gen_moves_unfiltered_lanes(params, rows, cols)?,
+            None => (self.move_generator).gen_best::<LEAN, _, _>(params, Some((rows, cols)))?,
         }
-        let masked = &self.move_generator.plays[0];
+        let masked = &self.move_generator.plays()[0];
         let forced_pass =
             matches!(masked.play, movegen::Play::Exchange { ref tiles } if tiles.is_empty());
         let chosen = match off {
@@ -2964,19 +2898,18 @@ where
             pass_policy: movegen::PassPolicy::OnlyWhenForced,
             dynamic_leaves: None,
         };
-        (self.move_generator).gen_moves_unfiltered_lanes_from(
+        (self.move_generator).gen_best_from::<LEAN, _, _>(
             params,
             (!0, !0),
             equity::Equity::new(floor),
-            LEAN,
         )?;
         term.add_to_plays(
             game_config,
             &self.game_state.board_tiles,
-            &mut self.move_generator.plays,
+            self.move_generator.plays_mut(),
             (board_after, reach),
         )?;
-        let best = &self.move_generator.plays[0];
+        let best = &self.move_generator.plays()[0];
         let mut reply = movegen::ValuedMove {
             equity: best.equity,
             play: movegen::Play::Exchange {
@@ -4603,8 +4536,8 @@ pub(crate) mod tests {
 
     // the move a whole generation keeps for the side to move
     #[inline]
-    fn whole_reply<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>(
-        generator: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+    fn whole_reply<M: movegen::Moves>(
+        generator: &mut M,
         game_config: &game_config::GameConfig,
         kwg: &std::sync::Arc<kwg::Kwg<kwg::Node24>>,
         arm_tables: &std::sync::Arc<anagrams::ArmTables>,
@@ -4612,22 +4545,25 @@ pub(crate) mod tests {
         game_state: &game_state::GameState,
     ) -> movegen::ValuedMove {
         generator
-            .gen_moves_unfiltered(&movegen::GenMovesParams {
-                board_snapshot: &movegen::BoardSnapshot::new(
-                    &game_state.board_tiles,
-                    game_config,
-                    &crate::movegen::Vocab::bare(kwg)
-                        .with_tables(Some(std::sync::Arc::clone(arm_tables))),
-                    klv,
-                ),
-                rack: &game_state.current_player().rack,
-                max_gen: 1,
-                num_exchanges_by_this_player: game_state.current_player().num_exchanges,
-                pass_policy: movegen::PassPolicy::OnlyWhenForced,
-                dynamic_leaves: None,
-            })
+            .gen_best::<false, _, _>(
+                &movegen::GenMovesParams {
+                    board_snapshot: &movegen::BoardSnapshot::new(
+                        &game_state.board_tiles,
+                        game_config,
+                        &crate::movegen::Vocab::bare(kwg)
+                            .with_tables(Some(std::sync::Arc::clone(arm_tables))),
+                        klv,
+                    ),
+                    rack: &game_state.current_player().rack,
+                    max_gen: 1,
+                    num_exchanges_by_this_player: game_state.current_player().num_exchanges,
+                    pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                    dynamic_leaves: None,
+                },
+                None,
+            )
             .unwrap();
-        generator.plays[0].clone()
+        generator.plays()[0].clone()
     }
 
     #[test]
