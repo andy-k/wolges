@@ -13051,6 +13051,15 @@ pub trait Moves: Sized + Send + 'static {
         false
     }
 
+    // whether a sim's rollouts, which go on past its plies while the bag holds
+    // a rack or less, may exchange there: for a game that allows it with fewer
+    // tiles in the bag than a rack. Where only a bag of a rack does, they play
+    // on without
+    #[inline(always)]
+    fn exchanges_past_plies() -> bool {
+        false
+    }
+
     // each multiset's best score into sheet, by its rank in the lattice; how
     // many plays were weighed
     fn fill_sheet<N: kwg::Node, L: kwg::Node>(

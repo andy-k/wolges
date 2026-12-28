@@ -1693,6 +1693,11 @@ where
         self.idle_most = match (num_sim_plies, game_config.num_zeros_to_end()) {
             (usize::MAX, 0) => usize::from(game_config.alphabet().num_tiles()),
             (usize::MAX, zeros) => usize::from(zeros),
+            // on a board that scoreless turns do not yet end, exchanges past
+            // the plies could go on for ever
+            (plies, _) if M::exchanges_past_plies() => {
+                plies.saturating_add(usize::from(game_config.alphabet().num_tiles()))
+            }
             _ => usize::MAX,
         };
         self.num_tiles_that_matter = num_sim_plies.saturating_mul(game_config.rack_size() as usize);
@@ -2608,7 +2613,9 @@ where
                     ),
                     rack: &self.game_state.current_player().rack,
                     max_gen: if T::ANY { usize::MAX } else { 1 },
-                    num_exchanges_by_this_player: if ply > self.num_sim_plies {
+                    num_exchanges_by_this_player: if ply > self.num_sim_plies
+                        && !M::exchanges_past_plies()
+                    {
                         game_config.exchanges_allowed_per_player()
                     } else {
                         self.game_state.current_player().num_exchanges
@@ -2819,7 +2826,8 @@ where
             ),
             rack: &self.game_state.current_player().rack,
             max_gen: if T::ANY { usize::MAX } else { moves },
-            num_exchanges_by_this_player: if ply > self.num_sim_plies {
+            num_exchanges_by_this_player: if ply > self.num_sim_plies && !M::exchanges_past_plies()
+            {
                 game_config.exchanges_allowed_per_player()
             } else {
                 self.game_state.current_player().num_exchanges
@@ -2953,7 +2961,7 @@ where
         let snapshot =
             movegen::BoardSnapshot::new(&self.game_state.board_tiles, game_config, graphs, klv);
         let player = self.game_state.current_player();
-        let exchanges = if ply > self.num_sim_plies {
+        let exchanges = if ply > self.num_sim_plies && !M::exchanges_past_plies() {
             game_config.exchanges_allowed_per_player()
         } else {
             player.num_exchanges
@@ -3113,7 +3121,7 @@ where
             ),
             rack: &self.game_state.players[self.game_state.turn as usize].rack,
             max_gen: 1,
-            num_exchanges_by_this_player: if self.num_sim_plies == 0 {
+            num_exchanges_by_this_player: if self.num_sim_plies == 0 && !M::exchanges_past_plies() {
                 game_config.exchanges_allowed_per_player()
             } else {
                 self.game_state.players[self.game_state.turn as usize].num_exchanges
@@ -3216,7 +3224,7 @@ where
             ),
             rack: &player.rack,
             max_gen: 1,
-            num_exchanges_by_this_player: if self.num_sim_plies == 0 {
+            num_exchanges_by_this_player: if self.num_sim_plies == 0 && !M::exchanges_past_plies() {
                 game_config.exchanges_allowed_per_player()
             } else {
                 player.num_exchanges
@@ -3321,7 +3329,7 @@ where
             ),
             rack: &self.game_state.players[self.game_state.turn as usize].rack,
             max_gen: usize::MAX,
-            num_exchanges_by_this_player: if self.num_sim_plies == 0 {
+            num_exchanges_by_this_player: if self.num_sim_plies == 0 && !M::exchanges_past_plies() {
                 game_config.exchanges_allowed_per_player()
             } else {
                 self.game_state.players[self.game_state.turn as usize].num_exchanges
