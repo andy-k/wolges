@@ -3074,7 +3074,7 @@ pub struct Refused;
 
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the memory limit refused the room")
+        f.write_str("there is no memory left for it")
     }
 }
 
@@ -6108,47 +6108,53 @@ where
                 &work_buffer.stop_limit,
             );
             let plays = &work_buffer.movegen.plays()[weighed..];
-            let parts = plays.chunks(WEIGH_PART).enumerate();
-            let in_time = parts.take_while(|&(part, _)| {
-                stopped = part != 0 && stop.as_ref().is_some_and(|stop| stop());
-                if !stopped {
-                    weighed += WEIGH_PART;
+            // all at once where nothing can stop it
+            let part = if stop.is_some() {
+                WEIGH_PART
+            } else {
+                plays.len().max(1)
+            };
+            for (k, plays) in plays.chunks(part).enumerate() {
+                stopped = k != 0 && stop.as_ref().is_some_and(|stop| stop());
+                if stopped {
+                    break;
                 }
-                !stopped
-            });
-            for valued in in_time.flat_map(|(_, plays)| plays) {
-                if let movegen::Play::Place {
-                    down, lane, word, ..
-                } = &valued.play
-                {
-                    // a move's rack places are a bit a tile it places, so with
-                    // them its tiles are counted without a second pass
-                    let (placed, listed) = match slots {
-                        Some(slots) => {
-                            let uses = slots.places::<M::Scorer>(word, false);
-                            debug_assert_eq!(
-                                uses.count_ones() as usize,
-                                word.iter().filter(|&&t| t != 0).count()
+                weighed += plays.len();
+                for valued in plays {
+                    if let movegen::Play::Place {
+                        down, lane, word, ..
+                    } = &valued.play
+                    {
+                        // a move's rack places are a bit a tile it places, so
+                        // with them its tiles are counted without a second
+                        // pass
+                        let (placed, listed) = match slots {
+                            Some(slots) => {
+                                let uses = slots.places::<M::Scorer>(word, false);
+                                debug_assert_eq!(
+                                    uses.count_ones() as usize,
+                                    word.iter().filter(|&&t| t != 0).count()
+                                );
+                                let listed = push(&valued.play, uses, uses.count_ones() as usize)?;
+                                (uses.count_ones() as u8, listed)
+                            }
+                            None => {
+                                let placed = word.iter().filter(|&&t| t != 0).count();
+                                (placed as u8, push(&valued.play, 0, placed)?)
+                            }
+                        };
+                        if listed && (if *down { keep_cols } else { keep_rows }) >> lane & 1 != 0 {
+                            room_in(None, &mut siblings.moves, 1)?;
+                            siblings.moves.push((valued.play.clone(), placed));
+                        }
+                        #[cfg(debug_assertions)]
+                        if pooled {
+                            PoolCheck::note(
+                                &mut pool_check.from_pool,
+                                &mut pool_check.words,
+                                &valued.play,
                             );
-                            let listed = push(&valued.play, uses, uses.count_ones() as usize)?;
-                            (uses.count_ones() as u8, listed)
                         }
-                        None => {
-                            let placed = word.iter().filter(|&&t| t != 0).count();
-                            (placed as u8, push(&valued.play, 0, placed)?)
-                        }
-                    };
-                    if listed && (if *down { keep_cols } else { keep_rows }) >> lane & 1 != 0 {
-                        room_in(None, &mut siblings.moves, 1)?;
-                        siblings.moves.push((valued.play.clone(), placed));
-                    }
-                    #[cfg(debug_assertions)]
-                    if pooled {
-                        PoolCheck::note(
-                            &mut pool_check.from_pool,
-                            &mut pool_check.words,
-                            &valued.play,
-                        );
                     }
                 }
             }
@@ -6536,9 +6542,9 @@ where
                 max_depth
             };
             self.work_buffer.root_best = self.work_buffer.pass_best;
-            self.work_buffer
-                .name_listed(player_idx, self.work_buffer.root_best);
             if self.work_buffer.in_bag.is_none() {
+                self.work_buffer
+                    .name_listed(player_idx, self.work_buffer.root_best);
                 // the depth's best move, read as a verbose solve reads its
                 // line, for a listener that names passes
                 let best = if self.names_passes && self.progress.is_some() {
@@ -7273,9 +7279,9 @@ where
                 max_depth
             };
             self.work_buffer.root_best = self.work_buffer.pass_best;
-            self.work_buffer
-                .name_listed(player_idx, self.work_buffer.root_best);
             if self.work_buffer.in_bag.is_none() {
+                self.work_buffer
+                    .name_listed(player_idx, self.work_buffer.root_best);
                 let best = if self.names_passes && self.progress.is_some() {
                     self.first_of_pv_rooted(player_idx)?
                 } else {
@@ -7905,38 +7911,42 @@ where
             &work_buffer.stop_limit,
         );
         const PART: usize = 1 << 12;
-        let parts = work_buffer.orders[ply].chunks(PART).enumerate();
-        let in_time = parts
-            .take_while(move |&(part, _)| part == 0 || stop.as_ref().is_none_or(|stop| !stop()));
-        for (i, &ordered) in in_time.flat_map(|(part, orders)| (part * PART..).zip(orders)) {
-            let found = ordered_play_index(ordered);
-            let candidate = &self.work_buffer.lists[ply][found];
-            if candidate.plays_out {
-                continue;
+        for (part, orders) in work_buffer.orders[ply].chunks(PART).enumerate() {
+            if part != 0 && stop.as_ref().is_some_and(|stop| stop()) {
+                break;
             }
-            let child_key = self.placement_key(key, player_idx, &candidate.play, &mut counts);
-            let Some(entry) = self
-                .work_buffer
-                .table
-                .probe(child_key)
-                .filter(|entry| entry.depth >= depth - 1)
-            else {
-                continue;
-            };
-            let value = candidate.valuation.finite_sub(entry.value);
-            if entry.bound != Bound::Lower
-                && value >= beta
-                && cutoff.is_none()
-                && (!frame.root || i == 0)
-            {
-                cutoff = Some((Some(found), value, entry.depth == COMPLETE));
-            }
-            if i == 0
-                && (entry.bound == Bound::Exact || entry.bound == Bound::Lower && value <= alpha)
-            {
-                first = Some((candidate.index, value, entry.depth == COMPLETE));
+            for (i, &ordered) in (part * PART..).zip(orders) {
+                let found = ordered_play_index(ordered);
+                let candidate = &self.work_buffer.lists[ply][found];
+                if candidate.plays_out {
+                    continue;
+                }
+                let child_key = self.placement_key(key, player_idx, &candidate.play, &mut counts);
+                let Some(entry) = self
+                    .work_buffer
+                    .table
+                    .probe(child_key)
+                    .filter(|entry| entry.depth >= depth - 1)
+                else {
+                    continue;
+                };
+                let value = candidate.valuation.finite_sub(entry.value);
+                if entry.bound != Bound::Lower
+                    && value >= beta
+                    && cutoff.is_none()
+                    && (!frame.root || i == 0)
+                {
+                    cutoff = Some((Some(found), value, entry.depth == COMPLETE));
+                }
+                if i == 0
+                    && (entry.bound == Bound::Exact
+                        || entry.bound == Bound::Lower && value <= alpha)
+                {
+                    first = Some((candidate.index, value, entry.depth == COMPLETE));
+                }
             }
         }
+        drop(stop);
         if self.allows_pass(frame.root) && !self.pass_ends_the_line(scoreless.clone()) {
             let forced = self.work_buffer.lists[ply].is_empty();
             let child_depth = depth - i8::from(!forced);
