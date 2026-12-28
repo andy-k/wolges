@@ -967,6 +967,13 @@ struct MultiLeavesDigit {
     place_value: u32,
 }
 
+impl MultiLeavesDigit {
+    const NONE: Self = Self {
+        count: 0,
+        place_value: 0,
+    };
+}
+
 struct LeaveWalk {
     use_klv: bool,
     adjust_leave_value: AdjustLeave,
@@ -1157,12 +1164,12 @@ impl Clone for MultiLeaves {
 }
 
 impl MultiLeaves {
-    // emptied, each list's room let go, as a rack's init fills them again
+    // emptied, each list's room let go, as a rack's init fills them again, but
+    // for the digits', the same few for every rack
     pub(crate) fn shrink(&mut self) {
         self.unique_tiles.clear();
         self.unique_tiles.shrink_to_fit();
-        self.digits.clear();
-        self.digits.shrink_to_fit();
+        self.digits.fill(MultiLeavesDigit::NONE);
         self.num_playeds.clear();
         self.num_playeds.shrink_to_fit();
         self.walked_kept.clear();
@@ -1180,6 +1187,15 @@ impl MultiLeaves {
 
     pub fn new() -> Self {
         Self::with_dense_most(DENSE_LEAVES_MOST)
+    }
+
+    // new's, with the digits of racks tallied by so many letters, which no
+    // init then asks room for; none where there is none
+    pub(crate) fn of_letters(letters: usize) -> Option<Self> {
+        let mut leaves = Self::new();
+        leaves.digits.try_reserve_exact(letters).ok()?;
+        leaves.digits.resize(letters, MultiLeavesDigit::NONE);
+        Some(leaves)
     }
 
     // keeping a rack's leaves as a table only when they number at most
@@ -1444,6 +1460,15 @@ impl MultiLeaves {
         (true, place_value, num_tiles_on_rack)
     }
 
+    // the table emptied: whether there is room for so many leaves
+    #[inline(always)]
+    pub(crate) fn empty_table(&mut self, leaves: usize) -> bool {
+        self.leave_values.clear();
+        self.num_playeds.clear();
+        self.leave_values.try_reserve(leaves).is_ok()
+            && self.num_playeds.try_reserve(leaves).is_ok()
+    }
+
     // the rack's pattern, when its digits came from RACK_PATTERNS
     #[inline(always)]
     fn pattern(&self) -> Option<&'static Pattern> {
@@ -1570,9 +1595,8 @@ impl MultiLeaves {
         self.bag_terms.extend(bag_terms);
         self.adjust.clone_from(&adjust_leave_value);
         let (dense, place_value, num_tiles_on_rack) = self.set_digits(rack_tally, dense_most);
-        self.leave_values.clear();
-        self.num_playeds.clear();
-        if dense {
+        // a table with no room is none, each leave walked when read
+        if self.empty_table(if dense { place_value as usize } else { 0 }) && dense {
             self.leave_values.resize(place_value as usize, 0);
             if let Some((_, values)) = &mut paired {
                 for slot in values.iter_mut() {

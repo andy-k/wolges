@@ -1243,7 +1243,7 @@ impl<M: movegen::Moves> Threats<M> {
             }
             None => {
                 M::check_board(game_config)?;
-                M::new_in(game_config)
+                M::new_within(game_config, None).ok_or(endgame::Refused)?
             }
         };
         // every check passed: the room's buffers are the question's, the

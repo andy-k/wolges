@@ -845,7 +845,7 @@ where
                 game_config,
                 graphs,
                 run_letters,
-                M::new_in(game_config),
+                M::new_within(game_config, None).ok_or(endgame::Refused)?,
             )?,
         };
         if stopped.is_none() {
@@ -1436,7 +1436,7 @@ where
         let mut clone = Self::with_rng_and_generator(
             game_config,
             R::seed_from_u64(0),
-            M::new_in(game_config),
+            M::new_within(game_config, None).ok_or(endgame::Refused)?,
             RolloutPolicy {
                 positional: None,
                 endgame_search: None,

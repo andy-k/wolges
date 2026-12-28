@@ -743,17 +743,9 @@ impl<K: PageKind> CachedRules<K> {
     // a free generator, reset for any word graph (each request may name
     // another), or one made if none is free
     fn lend(&self) -> Result<Lent<'_, K>, String> {
-        let free = self.movegens.lock().map_err(err_to_str)?.pop();
-        let movegen = match free {
-            Some(mut movegen) => {
-                movegen.reset_for_another_kwg();
-                movegen
-            }
-            None => K::Moves::new_in(&self.game_config),
-        };
         Ok(Lent {
             rules: self,
-            movegen: Some(movegen),
+            movegen: Some(self.own_generator()?),
         })
     }
 
@@ -762,14 +754,7 @@ impl<K: PageKind> CachedRules<K> {
     // it sits idle), let go with what takes it: one such grows its generator's
     // buffers as far as it walks, and the rules keep none so grown
     fn own_generator(&self) -> Result<K::Moves, String> {
-        let free = self.movegens.lock().map_err(err_to_str)?.pop();
-        match free {
-            Some(mut movegen) => {
-                movegen.reset_for_another_kwg();
-                Ok(movegen)
-            }
-            None => Ok(K::Moves::new_in(&self.game_config)),
-        }
+        Ok((self.own_generator_within(None)?).ok_or(OUT_OF_MEMORY)?)
     }
 
     // own_generator's, one made within memory (none: no limit): none where it
@@ -782,6 +767,8 @@ impl<K: PageKind> CachedRules<K> {
         match free {
             Some(mut movegen) => {
                 movegen.reset_for_another_kwg();
+                // a refusal of its last request's is not this one's
+                movegen.begin_within(memory);
                 Ok(Some(movegen))
             }
             None => Ok(K::Moves::new_within(&self.game_config, memory)),

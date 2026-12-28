@@ -248,7 +248,7 @@ impl<N: kwg::Node, M: movegen::Moves> Theirs<N, M> {
         slot: &mut Option<Self>,
         game_config: &game_config::GameConfig,
         wanted: Option<&std::sync::Arc<kwg::Kwg<N>>>,
-    ) {
+    ) -> error::Returns<()> {
         match (wanted, slot.as_ref()) {
             (None, _) => *slot = None,
             (Some(wanted), Some(held)) if std::sync::Arc::ptr_eq(wanted, &held.kwg) => {}
@@ -256,10 +256,11 @@ impl<N: kwg::Node, M: movegen::Moves> Theirs<N, M> {
                 *slot = Some(Self {
                     kwg: wanted.clone(),
                     vocab: movegen::Vocab::bare(wanted),
-                    generator: M::new_in(game_config),
+                    generator: M::new_within(game_config, None).ok_or_else(out_of_memory)?,
                 });
             }
         }
+        Ok(())
     }
 }
 
@@ -1763,6 +1764,7 @@ where
             (Some(num_sim_iters), Some(num_sim_plies)),
             run,
             rng,
+            M::new_in(game_config),
         )
     }
 
@@ -1774,8 +1776,15 @@ where
         klv: &std::sync::Arc<klv::Klv<L>>,
         run: OpenRun<'a>,
         rng: R,
-    ) -> Self {
-        Self::made((game_config, vocab, klv), (None, None), run, rng)
+    ) -> error::Returns<Self> {
+        let generator = M::new_within(game_config, None).ok_or_else(out_of_memory)?;
+        Ok(Self::made(
+            (game_config, vocab, klv),
+            (None, None),
+            run,
+            rng,
+            generator,
+        ))
     }
 
     #[inline]
@@ -1788,6 +1797,7 @@ where
         (num_sim_iters, num_sim_plies): (Option<u64>, Option<usize>),
         params: OpenRun<'a>,
         mut rng: R,
+        generator: M,
     ) -> Self {
         let decision_seed = rng.next_u64();
         let mut made = Self {
@@ -1800,7 +1810,7 @@ where
             simmer: simmer::Simmer::with_rng_and_generator(
                 game_config,
                 rng,
-                M::new_in(game_config),
+                generator,
                 simmer::RolloutPolicy {
                     positional: params.positional.as_ref().map(PositionalTerm::copied),
                     endgame_search: params.endgame_search,
@@ -3760,7 +3770,7 @@ where
             &mut their_lexicon,
             &self.game_config,
             self.their_kwg.as_ref(),
-        );
+        )?;
         let mut midway = self.midway.take();
         let result = (|| -> error::Returns<bool> {
             for sim_iter in (start + 1)..=end {
@@ -3923,7 +3933,7 @@ where
             rows,
             theirs,
         } = worker;
-        Theirs::keep(theirs, &self.game_config, self.their_kwg.as_ref());
+        Theirs::keep(theirs, &self.game_config, self.their_kwg.as_ref())?;
         simmer.prepare_as(&self.game_config, &self.simmer)?;
         pristine.clone_from(simmer.prepared_state());
         block_plays.clear();
@@ -4057,7 +4067,7 @@ where
             &mut their_lexicon,
             &self.game_config,
             self.their_kwg.as_ref(),
-        );
+        )?;
         // the candidates' plays that empty the bag valued over every deal here
         // once, which the threads' simmers, prepared as this one, share
         if self.simmer.values_deals() {
@@ -4108,7 +4118,7 @@ where
             let (simmer, _, pristine, held, random) = &mut *kept;
             simmer.prepare_as(&self.game_config, &self.simmer)?;
             pristine.clone_from(simmer.prepared_state());
-            Theirs::keep(held, &self.game_config, self.their_kwg.as_ref());
+            Theirs::keep(held, &self.game_config, self.their_kwg.as_ref())?;
             RandomArm::keep(random, &self.game_config, self.random.as_ref())?;
         }
         let plays = std::sync::Arc::clone(&workers[0].3);
@@ -4337,7 +4347,7 @@ where
                         Some(leaves) => infer::InferTables::sharing(&self.game_config, leaves),
                         None => infer::InferTables::new(&self.game_config, &self.klv)?,
                     },
-                    M::new_in(&self.game_config),
+                    M::new_within(&self.game_config, None).ok_or_else(out_of_memory)?,
                 ))
             }
         };
@@ -4469,8 +4479,12 @@ where
                 // a word too long to be held in its Bites takes its tiles'
                 // bytes
                 let mut refused = false;
-                let pruned = (generator.get_or_insert_with(|| M::new_in(&self.game_config)))
-                    .gen_remaining_words_within(
+                if generator.is_none() {
+                    *generator = M::new_within(&self.game_config, None);
+                }
+                let pruned = match generator {
+                    None => Err(endgame::Refused.into()),
+                    Some(generator) => generator.gen_remaining_words_within(
                         &movegen::BoardSnapshot::new(
                             &game_state.board_tiles,
                             &self.game_config,
@@ -4495,7 +4509,8 @@ where
                                 None => refused = true,
                             }
                         },
-                    );
+                    ),
+                };
                 let refused = match pruned {
                     Ok(()) => refused,
                     Err(e) if e.is::<endgame::Refused>() => true,
@@ -5289,7 +5304,8 @@ where
         if !(lists.iter_mut()).all(|list| {
             let more = want.saturating_sub(list.len());
             endgame::room_in(memory, list, more).is_ok()
-        }) {
+        }) || Theirs::keep(&mut self.theirs, &self.game_config, self.their_kwg.as_ref()).is_err()
+        {
             return (0, Err(out_of_memory()));
         }
         for list in lists {
@@ -5304,7 +5320,6 @@ where
         let late = self.late_graph.as_ref().map(|(late, tables, kad)| {
             movegen::Vocab::with_parts(late, kad.clone(), Some(tables.clone()))
         });
-        Theirs::keep(&mut self.theirs, &self.game_config, self.their_kwg.as_ref());
         let rows_of = RowsOf {
             game_config: &self.game_config,
             graphs: &self.graphs,
