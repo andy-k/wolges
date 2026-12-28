@@ -833,6 +833,7 @@ fn parse_exchanges(value: &str) -> error::Returns<i16> {
 #[inline]
 pub fn write_preset_text(
     (tiles, board): (Source<'_>, Source<'_>),
+    flipped: bool,
     gc: &GameConfig,
     out: &mut impl std::fmt::Write,
 ) -> std::fmt::Result {
@@ -845,12 +846,37 @@ pub fn write_preset_text(
             Source::File(file) => writeln!(out, "{file_key} {}", error::ShellWord(file))?,
         }
     }
+    let coordinates = if flipped { "flipped" } else { "standard" };
+    writeln!(out, "{COORDINATES_KEY} {coordinates}")?;
     for rules_key in RULES_KEYS {
         write!(out, "{} ", rules_key.key)?;
         (rules_key.write)(gc, out)?;
         writeln!(out)?;
     }
     Ok(())
+}
+
+// whether a preset file's text has its coordinates flipped, if it says
+#[inline]
+pub fn preset_file_flipped(text: &str) -> error::Returns<Option<bool>> {
+    for line in text::lines(text) {
+        if let Some((COORDINATES_KEY, value)) = line.trim_end().split_once(' ') {
+            return Ok(Some(flipped_value(value.trim_start())?));
+        }
+    }
+    Ok(None)
+}
+
+#[inline]
+fn flipped_value(value: &str) -> error::Returns<bool> {
+    match value {
+        "standard" => Ok(false),
+        "flipped" => Ok(true),
+        value => return_error!(format!(
+            "{value} is not standard or flipped",
+            value = error::Quoted(&value)
+        )),
+    }
 }
 
 // the tiles and the board a bundled preset is made of, by their names: the
@@ -989,6 +1015,9 @@ pub const TILES_KEY: &str = "tiles";
 pub const TILES_FILE_KEY: &str = "tiles-file";
 pub const BOARD_KEY: &str = "board";
 pub const BOARD_FILE_KEY: &str = "board-file";
+
+// the key of how a preset shows coordinates, standard where it does not say
+pub const COORDINATES_KEY: &str = "coordinates";
 
 // a rules key of a game: a line of a preset file, and the flag of the same
 // name that replaces the preset's value, taking the values the file takes. The
@@ -1291,6 +1320,9 @@ impl GameConfig {
             exchange_tile_limit: 0,
             going_out_doubles: false,
         };
+        if let Some(value) = values.remove(COORDINATES_KEY) {
+            flipped_value(value)?;
+        }
         for rules_key in RULES_KEYS {
             let Some(value) = values.remove(rules_key.key) else {
                 return_error!(format!("{} is missing", rules_key.key));
@@ -1717,7 +1749,7 @@ mod tests {
     #[inline]
     fn preset_text_of(tiles: Source<'_>, board: Source<'_>, gc: &GameConfig) -> String {
         let mut text = String::from("# written by the test\n\n");
-        write_preset_text((tiles, board), gc, &mut text).unwrap();
+        write_preset_text((tiles, board), false, gc, &mut text).unwrap();
         text
     }
 
@@ -1828,7 +1860,7 @@ mod tests {
             let keys = (text.lines())
                 .filter(|line| !line.is_empty() && !line.starts_with('#'))
                 .map(|line| line.split_once(' ').unwrap())
-                .filter(|&(key, _)| key != "tiles" && key != "board")
+                .filter(|&(key, _)| !["tiles", "board", "coordinates"].contains(&key))
                 .collect::<Vec<_>>();
             let mut sorted_keys = keys.iter().map(|&(key, _)| key).collect::<Vec<_>>();
             sorted_keys.sort_unstable();

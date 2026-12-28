@@ -31,15 +31,30 @@ struct Cli {
     threads: Option<i64>,
     #[command(flatten)]
     game: game_args::GameArgs,
+    #[arg(
+        long,
+        value_name = "standard|flipped",
+        value_parser = ["standard", "flipped"],
+        help = "how coordinates are shown and typed, instead of the preset's"
+    )]
+    coordinates: Option<String>,
 }
 
 fn main() -> error::MainReturns {
     let cli: Cli = clap::Parser::parse();
+    let coordinates = match &cli.coordinates {
+        Some(said) => (said == "flipped", true),
+        None => (
+            shell_session::preset_flipped_of(&cli.game)?.unwrap_or(false),
+            false,
+        ),
+    };
     Ok(shell_driver::run_words_shell(shell_driver::ShellOptions {
         quiet: cli.quiet,
         memory: endgame_watch::memory_limit(cli.max_memory)?,
         threads: cli.threads,
         rules: cli.game.make_game_config()?,
         parts: shell_session::preset_parts_of(&cli.game)?,
+        coordinates,
     })?)
 }
