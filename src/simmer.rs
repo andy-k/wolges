@@ -2964,7 +2964,7 @@ where
             } => {
                 let strider = game_config.board_layout().dim().lane(*down, *lane);
                 let board = &self.game_state.board_tiles;
-                let tiles = (*idx..).zip(word.iter()).map(|(i, &tile)| match tile {
+                let tiles = word.iter().zip(*idx..).map(|(&tile, i)| match tile {
                     0 => board[strider.at_in_lane(i)],
                     _ => 0,
                 });
