@@ -1,6 +1,9 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{endgame, equity, error, game_config, inferred, interned, klv, kwg, movegen, opponent};
+use super::{
+    endgame, equity, error, game_config, inferred, interned, klv, kwg, movegen, opponent,
+    play_scorer,
+};
 use rand::RngExt;
 
 // each way to deal more tiles from tally (a count each tile) from tile on,
@@ -212,13 +215,10 @@ impl ThreatTop {
     }
 }
 
-// a play's multiset: the tiles it places in tile order, a blank as 0
-fn threat_key(word: &[u8], key: &mut Vec<u8>) {
+// a play's multiset: the rack tiles it places, in tile order
+fn threat_key<S: play_scorer::Scores>(word: &[u8], key: &mut Vec<u8>) {
     key.clear();
-    key.extend(
-        (word.iter().filter(|&&tile| tile != 0))
-            .map(|&tile| if tile & 0x80 != 0 { 0 } else { tile }),
-    );
+    key.extend((word.iter().filter(|&&tile| tile != 0)).map(|&tile| S::held_tile(tile)));
     key.sort_unstable();
 }
 
@@ -299,20 +299,12 @@ impl ThreatLane {
 }
 
 enum ThreatPass<'f> {
-    Lanes(
-        (u128, u128),
-        std::ops::Range<u64>,
-        &'f mut movegen::PoolPart,
-    ),
+    Lanes(movegen::PoolWindow, &'f mut movegen::PoolPart),
     Through(usize),
-    Top(
-        (u128, u128),
-        std::ops::Range<u64>,
-        &'f mut movegen::PoolFloor,
-    ),
+    Top(movegen::PoolWindow, &'f mut movegen::PoolFloor),
 }
 
-// jumbled: the lanes walked twice, every play then the top count
+// twice: the lanes walked twice, every play then the top count
 struct ThreatWalk {
     lane: usize,
     from: u64,
@@ -580,8 +572,8 @@ pub struct ThreatsQuestion<'q> {
 // grow with what the question walks or deals let go (shrink), so that no
 // holder keeps a large question's memory for good; with the generator a
 // question of these rules walks on
-pub struct ThreatsRoom<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> {
-    pub move_generator: Option<movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>>,
+pub struct ThreatsRoom<M: movegen::Moves> {
+    pub move_generator: Option<M>,
     available_tally: Vec<u8>,
     board_tiles: Vec<u8>,
     deal: ThreatDeal,
@@ -607,11 +599,9 @@ pub struct ThreatsRoom<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: 
     weigher: ThreatWeigher,
 }
 
-impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>
-    ThreatsRoom<G, JUMPS, ANY_SIDE>
-{
+impl<M: movegen::Moves> ThreatsRoom<M> {
     // a room holding nothing, with this generator, if any
-    pub fn new(move_generator: Option<movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>>) -> Self {
+    pub fn new(move_generator: Option<M>) -> Self {
         Self {
             move_generator,
             available_tally: Vec::new(),
@@ -689,7 +679,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>
 // a threats question, every play listed and every rack dealt, weighed a step
 // at a time: the racks counted exactly so far (the likeliest first), their
 // sums and what an answer reads
-pub struct Threats<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> {
+pub struct Threats<M: movegen::Moves> {
     keys: interned::Interned, // each multiset's tiles, by its id
     key: Vec<u8>,             // a walk's scratch: a play's multiset
     best: Vec<i32>,
@@ -717,7 +707,7 @@ pub struct Threats<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool
     cols: usize,
     rack_size: usize,
     opponent_rack: usize,
-    jumbled: bool,
+    twice: bool,            // whether the top plays take a walk of their own
     racks: Vec<(u32, f64)>, // each rack's number in rack_tiles, its chance
     rack_tiles: interned::Interned,
     counted: usize,
@@ -733,7 +723,7 @@ pub struct Threats<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool
     pool: Vec<u8>,
     available_tally: Vec<u8>, // the tiles unseen, as the question read them
     deal: ThreatDeal,
-    move_generator: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+    move_generator: M,
 }
 
 // a step of a question: when the racks stop being counted exactly and drawn
@@ -868,13 +858,13 @@ pub struct ThreatsAnswer<'a> {
     pub squares: ThreatSquares<'a>,
 }
 
-impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, JUMPS, ANY_SIDE> {
+impl<M: movegen::Moves> Threats<M> {
     // the question made in room, every check passed before its buffers are
     // taken (the room is then emptied, its generator taken, or one made); the
     // racks are yet to be made (make_racks)
     pub fn begin(
         game_config: &game_config::GameConfig,
-        room: &mut ThreatsRoom<G, JUMPS, ANY_SIDE>,
+        room: &mut ThreatsRoom<M>,
         question: ThreatsQuestion<'_>,
     ) -> error::Returns<Self> {
         let rack_size = game_config.rack_size() as usize;
@@ -938,7 +928,10 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
                 move_generator.reset_for_another_kwg();
                 move_generator
             }
-            None => movegen::KurniaMoveGenerator::try_new(game_config)?,
+            None => {
+                M::check_board(game_config)?;
+                M::new_in(game_config)
+            }
         };
         // every check passed: the room's buffers are the question's, the
         // others emptied as a new question's are made
@@ -986,10 +979,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
             cols,
             rack_size,
             opponent_rack,
-            jumbled: matches!(
-                game_config.game_rules(),
-                game_config::GameRules::Jumbled | game_config::GameRules::JumbledWoadwage
-            ),
+            twice: M::walks_pool_twice(game_config),
             racks: room.racks,
             rack_tiles: room.rack_tiles,
             counted: 0,
@@ -1018,7 +1008,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
     // begin's, its racks all made; refused, the room is given back
     pub fn new(
         game_config: &game_config::GameConfig,
-        room: &mut ThreatsRoom<G, JUMPS, ANY_SIDE>,
+        room: &mut ThreatsRoom<M>,
         question: ThreatsQuestion<'_>,
     ) -> error::Returns<Self> {
         let mut made = Self::begin(game_config, room, question)?;
@@ -1249,7 +1239,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
 
     // the question let go, its buffers given back as a room (ThreatsRoom),
     // shrunk, with its generator, whose walk's buffers are let go alike
-    pub fn free(mut self) -> ThreatsRoom<G, JUMPS, ANY_SIDE> {
+    pub fn free(mut self) -> ThreatsRoom<M> {
         self.move_generator.shrink_walk_buffers();
         if let Some(walk) = self.walk.take() {
             self.retire_top(walk.top);
@@ -1336,7 +1326,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
     }
 
     fn walk_passes(&self) -> usize {
-        if self.jumbled {
+        if self.twice {
             2 * self.lanes
         } else {
             self.lanes
@@ -1359,9 +1349,9 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
             tables.no_leaves,
         );
         let cols = self.cols;
-        let jumbled = self.jumbled;
+        let twice = self.twice;
         let aggregate = !self.all_listed && matches!(pass, ThreatPass::Lanes(..));
-        let offer = !(jumbled && aggregate);
+        let offer = !(twice && aggregate);
         let keys = &mut self.keys;
         let best = &mut self.best;
         let lane_reach = &mut self.lane;
@@ -1375,7 +1365,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
             if !held {
                 return;
             }
-            threat_key(word, key);
+            threat_key::<M::Scorer>(word, key);
             if best.try_reserve(1).is_err() {
                 held = false;
                 return;
@@ -1411,46 +1401,20 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
                 held = top.offer((down, lane, idx, word), score, id);
             }
         };
-        let seen = match pass {
+        let lists = &mut self.lists;
+        let pass = match pass {
             ThreatPass::Through(at) => {
-                self.move_generator.pool_plays_spans_through_top(
-                    &board_snapshot,
-                    &self.pool,
-                    ((at / cols) as i8, (at % cols) as i8),
-                    most,
-                    found,
-                );
-                0
+                movegen::PoolPass::Through(((at / cols) as i8, (at % cols) as i8), most)
             }
             // a window of n multisets walks at most n blank choices
-            ThreatPass::Lanes(lanes, window, part) if aggregate || !jumbled => {
-                let budget = window.end - window.start;
-                self.move_generator.pool_plays_best_part(
-                    &board_snapshot,
-                    &self.pool,
-                    movegen::PoolWindow { lanes, window },
-                    budget,
-                    (&mut self.lists, part),
-                    found,
-                )
+            ThreatPass::Lanes(window, part) if aggregate || !twice => {
+                let budget = window.window.end - window.window.start;
+                movegen::PoolPass::Best(window, budget, lists, part)
             }
-            ThreatPass::Lanes(lanes, window, _) => self.move_generator.pool_plays_window(
-                &board_snapshot,
-                &self.pool,
-                lanes,
-                window,
-                None,
-                found,
-            ),
-            ThreatPass::Top(lanes, window, floor) => self.move_generator.pool_plays_top_window(
-                &board_snapshot,
-                &self.pool,
-                movegen::PoolWindow { lanes, window },
-                most,
-                (&mut self.lists, floor),
-                found,
-            ),
+            ThreatPass::Lanes(window, _) => movegen::PoolPass::Every(window),
+            ThreatPass::Top(window, floor) => movegen::PoolPass::Top(window, most, lists, floor),
         };
+        let seen = (self.move_generator).walk_pool(&board_snapshot, &self.pool, pass, found);
         (held && !self.move_generator.out_of_memory()).then_some(seen)
     }
 
@@ -1589,10 +1553,14 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
                     spare: Vec::new(),
                 },
             );
+            let window = movegen::PoolWindow {
+                lanes,
+                window: walk.from..to,
+            };
             let pass = if walk.lane < self.lanes {
-                ThreatPass::Lanes(lanes, walk.from..to, &mut walk.part)
+                ThreatPass::Lanes(window, &mut walk.part)
             } else {
-                ThreatPass::Top(lanes, walk.from..to, &mut walk.floor)
+                ThreatPass::Top(window, &mut walk.floor)
             };
             let walked_lane = self.snapshot_walk(tables, pass, &mut top);
             walk.top = top;
@@ -1701,17 +1669,17 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
             Some([row, col]) => return_error!(format!("square: [{row}, {col}] is off the board")),
         };
         let most = count.or(self.count_asked).unwrap_or(usize::MAX);
-        let whole = self.all_listed && !self.jumbled && self.kept.len() as u64 == self.count;
+        let whole = self.all_listed && !self.twice && self.kept.len() as u64 == self.count;
         let walks_most =
             |walk: &Option<ThreatWalk>| walk.as_ref().is_some_and(|walk| walk.top.most >= most);
         if !self.all_listed && self.walk.is_none() {
             self.new_walk(most, 0);
         }
-        if self.all_listed && self.jumbled && self.kept_most < most && !walks_most(&self.walk) {
+        if self.all_listed && self.twice && self.kept_most < most && !walks_most(&self.walk) {
             self.new_walk(most, self.lanes);
         }
         if self.all_listed
-            && !self.jumbled
+            && !self.twice
             && !whole
             && self.kept.len() < most
             && !self.out_of_memory
@@ -1729,7 +1697,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
         let weigh = weigh
             && !stopped()
             && walked_to.is_none_or(|to| deadline.is_none_or(|deadline| to < deadline));
-        let whole = self.all_listed && !self.jumbled && self.kept.len() as u64 == self.count;
+        let whole = self.all_listed && !self.twice && self.kept.len() as u64 == self.count;
         let mut refused = false;
         if self.all_listed {
             let tables = ThreatTables {
@@ -1919,15 +1887,9 @@ pub struct CutBingo<'a> {
     pub seed: crate::streams::Seed<rand::rngs::ChaCha20Rng>,
 }
 
-pub fn cut_bingo<
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
-    N: kwg::Node,
-    L: kwg::Node,
->(
+pub fn cut_bingo<M: movegen::Moves, N: kwg::Node, L: kwg::Node>(
     tables: &ThreatsTables<'_, N, L>,
-    room: &mut ThreatsRoom<G, JUMPS, ANY_SIDE>,
+    room: &mut ThreatsRoom<M>,
     cut: CutBingo<'_>,
     (board, chances): (&mut Vec<u8>, &mut Vec<(f64, usize)>), // work, result
     now: &impl Fn() -> f64,
@@ -2155,7 +2117,7 @@ mod tests {
             opponent: opponent::OpponentRack<'_>,
             count: Option<usize>,
             seed: u64,
-        ) -> error::Returns<Threats<u128, true, true>> {
+        ) -> error::Returns<Threats<movegen::KurniaMoveGenerator>> {
             Threats::new(
                 &self.game_config,
                 &mut ThreatsRoom::new(None),
@@ -2446,7 +2408,7 @@ mod tests {
         let mut threats = asked.threats(nothing_known(), None, 7).unwrap();
         let mut whole = asked.threats(nothing_known(), None, 7).unwrap();
         asked.with_tables(|tables| {
-            let step = |threats: &mut Threats<u128, true, true>,
+            let step = |threats: &mut Threats<movegen::KurniaMoveGenerator>,
                         ms: Option<f64>,
                         count: Option<usize>,
                         square: Option<[usize; 2]>| {
