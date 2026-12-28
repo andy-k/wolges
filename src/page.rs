@@ -6442,12 +6442,7 @@ impl<K: PageKind> Endgame<K> {
                 Some(running) => running,
                 None => &mut self.root_moves,
             };
-            let solved = match self.finished {
-                Some(finished) => {
-                    solver.solve_within_after(self.turn, &limits, finished, root_moves)
-                }
-                None => solver.solve_within(self.turn, &limits, root_moves),
-            };
+            let solved = solver.solve_a_step(self.turn, &limits, self.finished, root_moves);
             let solved = match solved {
                 Ok(solved) => solved,
                 Err(e) => {
