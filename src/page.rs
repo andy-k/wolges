@@ -7,7 +7,7 @@ use super::{
     movegen::{self, Moves as _},
     opponent,
     play_scorer::Scores as _,
-    prune, sim, simmer, stats, streams,
+    prune, sim, simmer, stats, streams, threats,
 };
 use rand::TryRng as _;
 use std::hash::BuildHasher;
@@ -170,6 +170,7 @@ pub struct Page<K: PageKind> {
     infer_tables: std::sync::Mutex<Option<HeldInfer>>,
     draw_values: std::sync::Mutex<DrawValueRoom>,
     inferences: std::sync::Mutex<Inferences>,
+    threats: std::sync::Mutex<ThreatsMade<K>>,
     sims: std::sync::Mutex<Sims<K>>,
     shortlists: std::sync::Mutex<Shortlists<K>>,
 }
@@ -223,6 +224,7 @@ impl<K: PageKind> Page<K> {
                 Vec::new(),
             )),
             inferences: Default::default(),
+            threats: Default::default(),
             sims: Default::default(),
             shortlists: Default::default(),
         })
@@ -417,6 +419,7 @@ struct CachedRules<K: PageKind> {
     analyze_rooms: std::sync::Mutex<Vec<AnalyzeRoom>>,
     play_score_rooms: std::sync::Mutex<Vec<PlayScoreRoom<K>>>,
     answers: std::sync::Mutex<Vec<Vec<u8>>>,
+    threats_rooms: std::sync::Mutex<Vec<ThreatsRoom<K>>>,
 }
 
 impl<K: PageKind> std::ops::Deref for CachedRules<K> {
@@ -436,6 +439,7 @@ impl<K: PageKind> CachedRules<K> {
             analyze_rooms: Default::default(),
             play_score_rooms: Default::default(),
             answers: Default::default(),
+            threats_rooms: Default::default(),
         })
     }
 
@@ -454,6 +458,21 @@ impl<K: PageKind> CachedRules<K> {
             rules: self,
             movegen: Some(movegen),
         })
+    }
+
+    // a generator of its own for what outlives a request (a threats question,
+    // a sim, an endgame), the free one if any (so that no second is made while
+    // it sits idle), let go with what takes it: one such grows its generator's
+    // buffers as far as it walks, and the rules keep none so grown
+    fn own_generator(&self) -> Result<K::Moves, String> {
+        let free = self.movegens.lock().map_err(err_to_str)?.pop();
+        match free {
+            Some(mut movegen) => {
+                movegen.reset_for_another_kwg();
+                Ok(movegen)
+            }
+            None => Ok(K::Moves::new_in(&self.game_config)),
+        }
     }
 
     // a generator lent and taken (Lent::take) given back, free for the next
@@ -595,6 +614,9 @@ impl<K: PageKind> Drop for Lent<'_, K> {
         }
     }
 }
+
+// the buffers a threats question lives in, given back to its rules
+type ThreatsRoom<K> = threats::ThreatsRoom<<K as GameKind>::Moves>;
 
 impl<K: PageKind> Page<K> {
     pub fn analyze(&self, req_str: &str) -> Result<String, String> {
@@ -1486,6 +1508,26 @@ fn try_json_kept<K: PageKind>(
     }
 }
 
+// value as json where a larger answer was refused, written in the room that
+// answer grew (which this one fits) and given as the answer itself, so that
+// writing it grows nothing; the rules keep no buffer till the next answer
+fn json_in_kept_room<K: PageKind>(
+    rules: &CachedRules<K>,
+    value: &impl serde::Serialize,
+) -> Result<String, String> {
+    let mut taken = Taken::<Vec<u8>>::from(&rules.answers)?;
+    let mut writer = TryWriter {
+        list: std::mem::take(&mut *taken),
+        refused: false,
+    };
+    writer.list.clear();
+    match serde_json::to_writer(&mut writer, value) {
+        Ok(()) if writer.refused => Err(OUT_OF_MEMORY.into()),
+        Ok(()) => String::from_utf8(writer.list).map_err(err_to_str),
+        Err(e) => Err(err_to_str(e)),
+    }
+}
+
 const OUT_OF_MEMORY: &str = "out_of_memory";
 
 // a field the request must give, null among the values it may take
@@ -2063,6 +2105,507 @@ impl<K: PageKind> Page<K> {
             kept.into_iter().map(|l| (l.tiles, l.weight)).collect(),
             made,
         ))
+    }
+}
+
+// threats: what the opponent may play next, by score alone (no leave is read).
+// A board, lexicon and rules as analyze takes them; the tiles unseen as unseen
+// (a count each tile) or as the rack of the one who watches, not both; what
+// the opponent holds as sim_new takes it (one of known, kept (or leaves), and
+// inferred; none: a rack's tiles, or all unseen when fewer, dealt from the
+// tiles unseen); count, how many best plays to list (none: all); ms, a time to
+// run, listing included (none: no limit; threats_new ignores it); seed, for
+// the racks drawn when ms runs out; square, [row, col], to list only the plays
+// placing a tile there. The tiles the watcher would draw stay unseen, so a
+// board with a play on it asks after it.
+#[derive(serde::Deserialize)]
+struct ThreatsRequest {
+    rack: Vec<u8>,
+    #[serde(rename = "board")]
+    board_tiles: Vec<Vec<i8>>,
+    lexicon: String,
+    rules: String,
+    #[serde(deserialize_with = "nullable")]
+    unseen: Option<Vec<u8>>,
+    known: Vec<u8>,
+    #[serde(alias = "leaves")]
+    kept: Vec<WeightedLeave>,
+    #[serde(deserialize_with = "nullable")]
+    inferred: Option<u32>,
+    #[serde(deserialize_with = "nullable")]
+    count: Option<usize>,
+    #[serde(deserialize_with = "nullable")]
+    ms: Option<f64>,
+    #[serde(deserialize_with = "nullable")]
+    seed: Option<u64>,
+    #[serde(deserialize_with = "nullable")]
+    square: Option<[usize; 2]>,
+}
+
+// a play the opponent may make as analyze gives one (its score in points).
+// tiles: the tiles it places in tile order (0 for a blank). chance: the chance
+// the opponent's rack holds them.
+#[derive(serde::Serialize)]
+struct ThreatPlay<'a> {
+    #[serde(flatten)]
+    play: kibitzer::JsonPlayRef<'a>,
+    tiles: &'a [u8],
+    chance: f64,
+}
+
+// an empty square. best: the best score in points of a play placing a tile on
+// it (0 if none does). chance: the chance the opponent holds a play that does
+// and scores that much. expected: the expected score in points of the
+// opponent's best play placing a tile on it (a rack with none scores 0).
+// reach: the chance the opponent holds any play placing a tile on it.
+#[derive(serde::Serialize)]
+struct ThreatSquare {
+    best: i32,
+    chance: f64,
+    expected: f64,
+    reach: f64,
+}
+
+// what the opponent may play, by its rack's chance of holding the tiles.
+// exact: false when ms ran out before every rack was counted, every chance and
+// expected score then the likeliest racks' exact sums plus an unbiased
+// estimate of the rest's from racks drawn among them. plays: the best first
+// (those alike in score in placement order).
+#[derive(serde::Serialize)]
+struct ThreatsAnswer<P, S> {
+    racks: usize,       // how many distinct racks it may hold
+    count: u64,         // how many plays it may make of the tiles unseen
+    expected_best: f64, // its best play's expected score (0 with no play)
+    bingo: Option<f64>, // a whole rack's play's chance (null: a short rack)
+    covered: f64,       // the chance the racks counted exactly hold
+    samples: usize,     // how many racks were drawn
+    list_ms: f64,       // listing every play's time, which ms cannot cut
+    exact: bool,
+    walked: f64,
+    plays: P,
+    squares: S, // row by row; null where a tile is
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    out_of_memory: bool,
+}
+
+// a question's answer as threats answers it
+fn threats_answer<'a, 'b>(
+    answer: &'a threats::ThreatsAnswer<'b>,
+    (rows, cols): (usize, usize),
+) -> ThreatsAnswer<ThreatPlaysJson<'a, 'b>, ThreatSquaresJson<'a, 'b>> {
+    ThreatsAnswer {
+        racks: answer.racks,
+        count: answer.count,
+        expected_best: answer.expected_best,
+        bingo: answer.bingo,
+        covered: answer.covered,
+        samples: answer.samples,
+        list_ms: answer.list_ms,
+        exact: answer.exact,
+        walked: answer.walked,
+        plays: ThreatPlaysJson(&answer.plays),
+        squares: ThreatSquaresJson {
+            squares: &answer.squares,
+            rows,
+            cols,
+        },
+        out_of_memory: answer.out_of_memory,
+    }
+}
+
+struct ThreatPlaysJson<'a, 'b>(&'a threats::ThreatPlays<'b>);
+
+impl serde::Serialize for ThreatPlaysJson<'_, '_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(|play| ThreatPlay {
+            tiles: play.tiles,
+            chance: play.chance,
+            play: kibitzer::JsonPlayRef::Play {
+                down: play.down,
+                lane: play.lane,
+                idx: play.idx,
+                word: play.word,
+                score: play.score,
+            },
+        }))
+    }
+}
+
+// a board's squares row by row as ThreatSquare writes each, null where a tile
+// is
+struct ThreatSquaresJson<'a, 'b> {
+    squares: &'a threats::ThreatSquares<'b>,
+    rows: usize,
+    cols: usize,
+}
+
+impl serde::Serialize for ThreatSquaresJson<'_, '_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq((0..self.rows).map(|row| ThreatRow {
+            squares: self.squares,
+            from: row * self.cols,
+            cols: self.cols,
+        }))
+    }
+}
+
+// a row of ThreatSquaresJson, its first square's place on the board at from
+struct ThreatRow<'a, 'b> {
+    squares: &'a threats::ThreatSquares<'b>,
+    from: usize,
+    cols: usize,
+}
+
+impl serde::Serialize for ThreatRow<'_, '_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq((self.from..self.from + self.cols).map(|at| {
+            self.squares.get(at).map(|square| ThreatSquare {
+                best: square.best,
+                chance: square.chance,
+                expected: square.expected,
+                reach: square.reach,
+            })
+        }))
+    }
+}
+
+// a threats question made and held, with the lexicon it walks on; let go, it
+// gives its rules its room (ThreatsRoom) and its generator
+struct Threats<K: PageKind> {
+    question: Option<threats::Threats<K::Moves>>,
+    kwg: std::sync::Arc<CachedKwg>,
+    game_config: std::sync::Arc<CachedRules<K>>,
+    every_rules: std::sync::Arc<Cache<CachedRules<K>>>,
+}
+
+impl<K: PageKind> Drop for Threats<K> {
+    fn drop(&mut self) {
+        if let Some(question) = self.question.take() {
+            keep_threats_room(&self.every_rules, &self.game_config, question.free());
+        }
+    }
+}
+
+// the threats made, by handle; a handle is never used twice
+type ThreatsMade<K> = Made<Threats<K>>;
+
+impl<K: PageKind> ThreatsMade<K> {
+    fn insert(&mut self, threats: Threats<K>) -> Result<u32, String> {
+        let handle = self.made.checked_add(1).ok_or("too many threats made")?;
+        self.live.try_reserve(1).map_err(|_| OUT_OF_MEMORY)?;
+        self.made = handle;
+        self.live.insert(handle, threats);
+        Ok(handle)
+    }
+}
+
+fn no_threats(handle: u32) -> String {
+    format!("threats {handle}: none such, or freed")
+}
+
+impl<K: PageKind> Page<K> {
+    // what threats is asked, every play listed (ms not read)
+    fn threats_made(&self, req: ThreatsRequest) -> Result<Threats<K>, String> {
+        let kwg = (self
+            .kwgs
+            .read()
+            .map_err(err_to_str)?
+            .get(&req.lexicon)
+            .cloned())
+        .ok_or("missing kwg")?;
+        let game_config = (self
+            .rules
+            .read()
+            .map_err(err_to_str)?
+            .get(&req.rules)
+            .cloned())
+        .ok_or("missing game_config")?;
+        self.threats_with(req, kwg, game_config)
+    }
+
+    // the one threats room kept across every rules, its own rules' if they
+    // keep it, else another's, whose generator (of those rules) is let go; a
+    // new one if none is kept
+    fn threats_room(&self, rules: &CachedRules<K>) -> Result<ThreatsRoom<K>, String> {
+        if let Some(room) = rules.threats_rooms.lock().map_err(err_to_str)?.pop() {
+            return Ok(room);
+        }
+        for other in self.rules.read().map_err(err_to_str)?.values() {
+            if let Some(mut room) = other.threats_rooms.lock().map_err(err_to_str)?.pop() {
+                room.move_generator = None;
+                return Ok(room);
+            }
+        }
+        Ok(threats::ThreatsRoom::new(None))
+    }
+}
+
+// a threats room given back to its rules, kept there only when they keep none,
+// and any other rules' room let go, so that one room is kept across every
+// rules
+fn keep_threats_room<K: PageKind>(
+    every: &Cache<CachedRules<K>>,
+    rules: &std::sync::Arc<CachedRules<K>>,
+    room: ThreatsRoom<K>,
+) {
+    if let Ok(all) = every.read() {
+        for other in all.values() {
+            if !std::sync::Arc::ptr_eq(other, rules)
+                && let Ok(mut rooms) = other.threats_rooms.lock()
+            {
+                rooms.clear();
+            }
+        }
+    }
+    keep_room(&rules.threats_rooms, room);
+}
+
+impl<K: PageKind> Page<K> {
+    // threats_made's question, of these tables
+    fn threats_with(
+        &self,
+        req: ThreatsRequest,
+        kwg: std::sync::Arc<CachedKwg>,
+        game_config: std::sync::Arc<CachedRules<K>>,
+    ) -> Result<Threats<K>, String> {
+        if !kwg.fits_alphabet(game_config.alphabet().len()) {
+            return Err(format!(
+                "lexicon: has tiles the {} rules do not have",
+                error::Quoted(&req.rules)
+            ));
+        }
+        let rack_size = game_config.rack_size() as usize;
+        if req.rack.len() > rack_size {
+            return Err(format!(
+                "rack: max {rack_size} tiles, found {} tiles",
+                req.rack.len()
+            ));
+        }
+        let mut room = self.threats_room(&game_config)?;
+        let mut kibitzer = kibitzer::Kibitzer::new();
+        let made = self.threats_in_room(req, kwg, game_config.clone(), &mut kibitzer, &mut room);
+        if made.is_err() {
+            // a question refused gives back the room it took, cut as one let
+            // go
+            room.shrink();
+            keep_threats_room(&self.rules, &game_config, room);
+        }
+        made
+    }
+
+    // threats_made's question, made in the room it took, whose buffers it only
+    // borrows till every check has passed
+    fn threats_in_room(
+        &self,
+        req: ThreatsRequest,
+        kwg: std::sync::Arc<CachedKwg>,
+        game_config: std::sync::Arc<CachedRules<K>>,
+        kibitzer: &mut kibitzer::Kibitzer,
+        room: &mut ThreatsRoom<K>,
+    ) -> Result<Threats<K>, String> {
+        let alphabet_len = game_config.alphabet().len() as usize;
+        let dim = game_config.board_layout().dim();
+        let squares = dim.rows as usize * dim.cols as usize;
+        kibitzer.available_tally.clear();
+        kibitzer.board_tiles.clear();
+        if kibitzer
+            .available_tally
+            .try_reserve_exact(alphabet_len)
+            .is_err()
+            || kibitzer.board_tiles.try_reserve_exact(squares).is_err()
+        {
+            return Err(OUT_OF_MEMORY.into());
+        }
+        kibitzer
+            .prepare(&game_config, &req.rack, &req.board_tiles)
+            .map_err(wolges_err)?;
+        if let Some(unseen) = req.unseen {
+            if !req.rack.is_empty() {
+                return Err("rack, unseen: give one or the other".into());
+            }
+            if unseen.len() != alphabet_len {
+                return Err(format!(
+                    "unseen: a count each of {alphabet_len} tiles, found {} counts",
+                    unseen.len()
+                ));
+            }
+            kibitzer.available_tally = unseen;
+        }
+        if room.move_generator.is_none() {
+            room.move_generator = Some(game_config.own_generator()?);
+        }
+        let seed = req.seed.map_or_else(random_seed, Ok)?;
+        let (known, kept, inferred) = self.opponent_rack_of((req.known, req.kept, req.inferred))?;
+        let question = threats::Threats::begin(
+            &game_config,
+            room,
+            threats::ThreatsQuestion {
+                board_tiles: &kibitzer.board_tiles,
+                unseen: &kibitzer.available_tally,
+                opponent: opponent::OpponentRack {
+                    known,
+                    kept,
+                    inferred: inferred
+                        .as_ref()
+                        .map(|(handle, made)| (Some(*handle), made)),
+                },
+                count: req.count,
+                seed: streams::Seed::Short(seed),
+            },
+        )
+        .map_err(wolges_err)?;
+        Ok(Threats {
+            every_rules: self.rules.clone(),
+            question: Some(question),
+            kwg,
+            game_config,
+        })
+    }
+}
+
+impl<K: PageKind> Threats<K> {
+    // what the question is asked, with the tables it walks on
+    fn answered<T>(
+        &mut self,
+        ask: impl FnOnce(
+            &mut threats::Threats<K::Moves>,
+            &threats::ThreatsTables<'_, kwg::Node24, kwg::Node24>,
+        ) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let vocab = movegen::Vocab::bare(&self.kwg.kwg);
+        let tables = threats::ThreatsTables {
+            game_config: &self.game_config,
+            vocab: &vocab,
+            no_leaves: &self.game_config.no_leaves,
+        };
+        let question = self.question.as_mut().ok_or("threats: none such")?;
+        ask(question, &tables)
+    }
+
+    // the racks made, then the question answered in one go as once does
+    fn once(
+        &mut self,
+        (deadline, square): (Option<f64>, Option<[usize; 2]>),
+        now: &impl Fn() -> f64,
+    ) -> Result<String, String> {
+        let rules = self.game_config.clone();
+        self.answered(|question, tables| {
+            question.make_racks(None, now).map_err(wolges_err)?;
+            let answer = (question.once(tables, (deadline, square), now)).map_err(wolges_err)?;
+            threats_json(&rules, answer)
+        })
+    }
+
+    // the question stepped as threats_step asks
+    fn step(
+        &mut self,
+        step: threats::ThreatsStep<'_>,
+        now: &impl Fn() -> f64,
+    ) -> Result<String, String> {
+        let rules = self.game_config.clone();
+        self.answered(|question, tables| {
+            let answer =
+                (question.step(tables, step, now, &mut |_, _| Ok(()))).map_err(wolges_err)?;
+            threats_json(&rules, answer)
+        })
+    }
+}
+
+// an answer as json, written within the room kept for answers; where there is
+// none for its plays, without them and out of memory
+fn threats_json<K: PageKind>(
+    rules: &CachedRules<K>,
+    mut answer: threats::ThreatsAnswer<'_>,
+) -> Result<String, String> {
+    let dim = rules.board_layout().dim();
+    let size = (dim.rows as usize, dim.cols as usize);
+    match try_json_kept(rules, &threats_answer(&answer, size))? {
+        Some(json) => Ok(json),
+        None => {
+            answer.plays.clear();
+            answer.out_of_memory = true;
+            json_in_kept_room(rules, &threats_answer(&answer, size))
+        }
+    }
+}
+
+// a time to run, as a request's ms gives it: a deadline from now
+fn threats_deadline(ms: Option<f64>, now: &impl Fn() -> f64) -> Result<Option<f64>, String> {
+    match ms {
+        Some(ms) if ms >= 0.0 && ms.is_finite() => Ok(Some(now() + ms)),
+        Some(ms) => Err(format!("ms: {ms} is not a time to run")),
+        None => Ok(None),
+    }
+}
+
+impl<K: PageKind> Page<K> {
+    // threats in one call: listing every play counts against ms, the racks
+    // counted exactly in half of what is left and drawn in the rest
+    pub fn threats(&self, req_str: &str) -> Result<String, String> {
+        let now = self.host.now;
+        let req = serde_json::from_str::<ThreatsRequest>(req_str).map_err(err_to_str)?;
+        let deadline = threats_deadline(req.ms, &now)?;
+        let square = req.square;
+        let mut threats = self.threats_made(req)?;
+        threats.once((deadline, square), &now)
+    }
+
+    // threats_new: a threats question as threats takes it (ms not read), every
+    // play listed now, its racks left to threats_step; its handle
+    pub fn threats_new(&self, req_str: &str) -> Result<u32, String> {
+        let req = serde_json::from_str::<ThreatsRequest>(req_str).map_err(err_to_str)?;
+        let threats = self.threats_made(req)?;
+        self.threats.lock().map_err(err_to_str)?.insert(threats)
+    }
+}
+
+// threats_step: ms, a time to run (none: every rack counted; 0: nothing more
+// weighed, the answer from what was). The racks not yet counted counted
+// exactly in the first half of it, then racks drawn from those left in the
+// rest; the answer as threats gives it, exact once every rack is counted, its
+// plays those through square ([row, col]) if given, count of them if given
+// (else as many as threats_new was asked for)
+#[derive(serde::Deserialize)]
+struct ThreatsStepRequest {
+    #[serde(deserialize_with = "nullable")]
+    ms: Option<f64>,
+    #[serde(deserialize_with = "nullable")]
+    count: Option<usize>,
+    #[serde(deserialize_with = "nullable")]
+    square: Option<[usize; 2]>,
+}
+
+impl<K: PageKind> Page<K> {
+    pub fn threats_step(&self, handle: u32, req_str: &str) -> Result<String, String> {
+        let now = self.host.now;
+        let req = serde_json::from_str::<ThreatsStepRequest>(req_str).map_err(err_to_str)?;
+        let deadline = threats_deadline(req.ms, &now)?;
+        let half = (req.ms.zip(deadline)).map(|(ms, deadline)| deadline - ms / 2.0);
+        let weigh = req.ms != Some(0.0);
+        let mut made = self.threats.lock().map_err(err_to_str)?;
+        let threats = (made.live.get_mut(&handle)).ok_or_else(|| no_threats(handle))?;
+        threats.step(
+            threats::ThreatsStep {
+                half,
+                draws: false,
+                deadline,
+                stop: None,
+                every: None,
+                weigh,
+                count: req.count,
+                square: req.square,
+            },
+            &now,
+        )
+    }
+
+    // a threats question let go, with the plays and racks it holds
+    pub fn threats_free(&self, handle: u32) -> Result<(), String> {
+        let mut made = self.threats.lock().map_err(err_to_str)?;
+        made.live
+            .remove(&handle)
+            .map(|_| ())
+            .ok_or_else(|| no_threats(handle))
     }
 }
 
@@ -3795,6 +4338,23 @@ mod tests {
         )
     }
 
+    fn threats_request(given: &str) -> String {
+        sent(
+            serde_json::json!({
+                "rack": [], "unseen": null, "known": [], "kept": [], "inferred": null,
+                "count": null, "ms": null, "seed": null, "square": null,
+            }),
+            given,
+        )
+    }
+
+    fn threats_step_request(given: &str) -> String {
+        sent(
+            serde_json::json!({"ms": null, "count": null, "square": null}),
+            given,
+        )
+    }
+
     // a play as a sim play: no bonus, not challenged off
     fn sim_play(play: &str) -> String {
         sent(
@@ -5031,6 +5591,119 @@ mod tests {
         )))
         .unwrap_err();
         assert!(err.contains("is not all among the tiles unseen"), "{err}");
+        page().infer_free(again).unwrap();
+    }
+
+    // an exchange's inference holds the racks its mover may hold now, each
+    // whole (the draw came before the tiles thrown back went in): a sim given
+    // its handle deals the opponent one of them each iteration, nothing dealt
+    // from the tiles unseen; infer's tiles are those racks' chances; exported
+    // and imported they deal the same, and bytes that do not add up are
+    // refused; with a known tile, only racks holding it are dealt; threats
+    // weigh each of them whole
+    #[test]
+    fn an_exchanges_inference_deals_its_mover_whole_racks() {
+        const B: u8 = 2;
+        const D: u8 = 4;
+        const F: u8 = 6;
+        const G: u8 = 7;
+        let _one = one_infer_test();
+        tiny_lexicon("tiny-infer-exchange");
+        let rack = [S, E, A, T];
+        let others = [B, B, D, D, D, F, F, G, G, G, E, E, S, S, T, T];
+        let racks = rack.iter().chain(&others).copied().collect::<Vec<_>>();
+        let board = late_board(&racks);
+        let exchange = r#"{"action":"exchange","tiles":[0,0,0]}"#;
+        let answer = report(
+            &page().infer(&infer_request(&format!(
+                r#"{{"rack":{rack:?},"board":{board},"lexicon":"tiny-infer-exchange","leave":"noleave","rules":"CrosswordGame","play":{exchange},"fuzz":{}}}"#,
+                infer::FUZZ
+            )))
+            .unwrap(),
+        );
+        let handle = answer["handle"].as_u64().unwrap() as u32;
+        let inferred = page().inferences.lock().unwrap().live[&handle].clone();
+        let whole = inferred.racks.clone().unwrap();
+        let tiles_of = |counts: &[u8]| {
+            (0u8..)
+                .zip(counts)
+                .flat_map(|(tile, &count)| std::iter::repeat_n(tile, count as usize))
+                .collect::<Vec<_>>()
+        };
+        let mut held_racks = std::collections::HashSet::new();
+        let mut held = vec![0.0; whole.num_letters()];
+        let mut total = 0.0;
+        whole.each_rack(|_, counts, weight| {
+            held_racks.insert(tiles_of(counts));
+            total += weight;
+            for (held, &count) in held.iter_mut().zip(counts) {
+                if count > 0 {
+                    *held += weight;
+                }
+            }
+        });
+        assert!(held_racks.len() > 1);
+        for (tile, held) in held.iter().enumerate() {
+            assert_near(&answer["tiles"][tile]["held"], held / total);
+        }
+        let sim_with = |more: &str| {
+            page().sim_new(&sim_new_request(&format!(
+                r#"{{"rack":{rack:?},"board":{board},"lexicon":"tiny-infer-exchange","leave":"noleave","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"seed":7,"plies":2{more}}}"#
+            )))
+            .unwrap()
+        };
+        let from_handle = sim_with(&format!(r#","inferred":{handle}"#));
+        let racks_dealt = rolled(from_handle, 40);
+        let none = sim_with("");
+        assert_ne!(rolled(none, 40), racks_dealt);
+        page().sim_free(none).unwrap();
+        // exported and imported: the same racks, the same deal
+        let bytes = page().infer_export(handle).unwrap();
+        let again = page().infer_import(&bytes).unwrap();
+        let imported = page().inferences.lock().unwrap().live[&again]
+            .racks
+            .clone()
+            .unwrap();
+        assert_eq!(
+            imported
+                .weights()
+                .iter()
+                .map(|w| w.to_bits())
+                .collect::<Vec<_>>(),
+            whole
+                .weights()
+                .iter()
+                .map(|w| w.to_bits())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(imported.pool(), whole.pool());
+        let from_import = sim_with(&format!(r#","inferred":{again}"#));
+        assert_eq!(rolled(from_import, 40), racks_dealt);
+        let mut cut = bytes.clone();
+        cut.pop();
+        let tagged = (bytes.len() - whole.weights().len() * 8 - 7 - whole.pool().len())..;
+        let mut other_tag = bytes.clone();
+        other_tag[tagged.start] = 2;
+        for bad in [cut, other_tag] {
+            let err = page().infer_import(&bad).unwrap_err();
+            assert!(err.contains("do not add up"), "{err}");
+        }
+        // a known tile: only the racks holding it are dealt
+        let known = sim_with(&format!(r#","known":[{B}],"inferred":{handle}"#));
+        assert_ne!(rolled(known, 40), racks_dealt);
+        // threats weigh each rack whole: as many racks as the inference holds
+        let threats = serde_json::from_str::<serde_json::Value>(
+            &page().threats(&threats_request(&format!(
+                    r#"{{"rack":{rack:?},"board":{board},"lexicon":"tiny-infer-exchange","rules":"CrosswordGame","inferred":{handle}}}"#
+                )))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(threats["racks"], held_racks.len());
+        for sim in [from_handle, from_import, known] {
+            page().sim_free(sim).unwrap();
+        }
+        page().infer_free(handle).unwrap();
         page().infer_free(again).unwrap();
     }
 
@@ -6528,6 +7201,447 @@ mod tests {
     const I: u8 = 9;
     const J: u8 = 10;
 
+    // a board as json for threats: CAT across row 11 from column 6. Every
+    // other tile not unseen and not on the watcher's rack lies in a block from
+    // the top left row by row. Its first row and first column hold tiles no
+    // word has. So no play touches it.
+    fn threats_board(unseen: &[u8], rack: &[u8]) -> String {
+        let rules = page().rules.read().unwrap();
+        let alphabet = rules["CrosswordGame"].alphabet();
+        let mut left = (0..alphabet.len())
+            .map(|tile| alphabet.freq(tile))
+            .collect::<Vec<_>>();
+        for &tile in unseen.iter().chain(rack).chain(&[C, A, T]) {
+            left[tile as usize] -= 1;
+        }
+        assert_eq!(left[0], 0, "a blank goes unseen or on the rack");
+        let (mut junk, mut others) = (Vec::new(), Vec::new());
+        for tile in 1..alphabet.len() {
+            for _ in 0..left[tile as usize] {
+                if [A, C, E, S, T].contains(&tile) {
+                    others.push(tile);
+                } else {
+                    junk.push(tile);
+                }
+            }
+        }
+        let mut board = vec![vec![0i8; 15]; 15];
+        let block = junk.len() + others.len();
+        assert!(block / 15 < 10, "the block stays clear of CAT");
+        for at in 0..block {
+            let (row, col) = (at / 15, at % 15);
+            board[row][col] = if row == 0 || col == 0 {
+                junk.pop()
+            } else {
+                others.pop().or_else(|| junk.pop())
+            }
+            .unwrap() as i8;
+        }
+        board[11][6] = C as i8;
+        board[11][7] = A as i8;
+        board[11][8] = T as i8;
+        serde_json::to_string(&board).unwrap()
+    }
+
+    // a threats answer to a request on threats_board, parsed
+    fn threats_of(unseen: &[u8], rack: &[u8], more: &str) -> serde_json::Value {
+        tiny_lexicon("tiny-threats");
+        let req = threats_request(&format!(
+            r#"{{"rack":{},"board":{},"lexicon":"tiny-threats","rules":"CrosswordGame"{more}}}"#,
+            serde_json::to_string(rack).unwrap(),
+            threats_board(unseen, rack),
+        ));
+        serde_json::from_str(&page().threats(&req).unwrap()).unwrap()
+    }
+
+    fn assert_near(found: &serde_json::Value, want: f64) {
+        let found = found.as_f64().unwrap();
+        assert!((found - want).abs() < 1e-12, "{found} is not {want}");
+    }
+
+    // each square some play places a tile on, as (row, col, square), row by
+    // row; every square a tile is on is null, every other one not
+    fn threat_squares(answer: &serde_json::Value) -> Vec<(i64, i64, serde_json::Value)> {
+        let rows = answer["squares"].as_array().unwrap();
+        assert_eq!(rows.len(), 15);
+        let mut reached = Vec::new();
+        for (row, squares) in (0..).zip(rows) {
+            let squares = squares.as_array().unwrap();
+            assert_eq!(squares.len(), 15);
+            for (col, square) in (0..).zip(squares) {
+                if square.is_null() {
+                    continue;
+                }
+                if square["best"] == 0 {
+                    assert_eq!(square["chance"], 0.0);
+                    assert_eq!(square["expected"], 0.0);
+                    assert_eq!(square["reach"], 0.0);
+                } else {
+                    // a rack holding the best play there holds a play there
+                    let (chance, reach) = (square["chance"].as_f64(), square["reach"].as_f64());
+                    assert!(reach.unwrap() >= chance.unwrap() - 1e-12, "{square}");
+                    reached.push((row, col, square.clone()));
+                }
+            }
+        }
+        reached
+    }
+
+    // each play, as (down, lane, idx, word, tiles)
+    fn threat_plays(answer: &serde_json::Value) -> Vec<serde_json::Value> {
+        (answer["plays"].as_array().unwrap().iter())
+            .map(|play| {
+                serde_json::json!([
+                    play["down"],
+                    play["lane"],
+                    play["idx"],
+                    play["word"],
+                    play["tiles"]
+                ])
+            })
+            .collect()
+    }
+
+    // unseen: two S and seven tiles no word has. A rack of 7 of them is one of
+    // C(9, 7) = 36 ways. There are 29 racks: 1 with no S, 7 with one S, and 21
+    // with two. Only the one with no S (all seven others) holds no play: each
+    // play places one S (cats, scat, as down). So each play, each square some
+    // play places a tile on, and the best play are held 35 times in 36.
+    #[test]
+    fn threats_deal_the_opponent_a_rack_from_the_tiles_unseen() {
+        let unseen = [S, S, B, D, F, G, H, I, J];
+        let rack = [0, 0, I, I, I, I, I];
+        let all = threats_of(&unseen, &rack, "");
+        assert_eq!(all["racks"], 29);
+        assert_eq!(all["count"], 3);
+        let mut plays = threat_plays(&all);
+        plays.sort_by_key(|play| play.to_string());
+        let mut want = vec![
+            serde_json::json!([false, 11, 6, [0, 0, 0, S], [S]]),
+            serde_json::json!([false, 11, 5, [S, 0, 0, 0], [S]]),
+            serde_json::json!([true, 7, 11, [0, S], [S]]),
+        ];
+        want.sort_by_key(|play| play.to_string());
+        assert_eq!(plays, want);
+        let listed = all["plays"].as_array().unwrap();
+        for play in listed {
+            assert_near(&play["chance"], 35.0 / 36.0);
+        }
+        let top = listed[0]["score"].as_i64().unwrap();
+        assert!(
+            listed
+                .iter()
+                .all(|play| play["score"].as_i64().unwrap() <= top)
+        );
+        assert_near(&all["expected_best"], 35.0 / 36.0 * top as f64);
+        assert_eq!(all["bingo"], 0.0);
+        assert_eq!(all["exact"], true);
+        assert_eq!(all["covered"], 1.0);
+        assert_eq!(all["samples"], 0);
+        assert!(all["squares"][11][6].is_null());
+        let squares = threat_squares(&all);
+        assert_eq!(squares.len(), 3);
+        for (row, col, square) in &squares {
+            assert_near(&square["chance"], 35.0 / 36.0);
+            let best = square["best"].as_f64().unwrap();
+            assert_near(&square["expected"], 35.0 / 36.0 * best);
+            assert_near(&square["reach"], 35.0 / 36.0);
+            let (row, col) = (Some(*row), Some(*col));
+            let placing = listed.iter().find(|play| {
+                let (lane, idx) = (play["lane"].as_i64(), play["idx"].as_i64());
+                let word = play["word"].as_array().unwrap();
+                let at = word.iter().position(|tile| tile != 0).unwrap() as i64;
+                if play["down"] == true {
+                    (lane, idx.map(|idx| idx + at)) == (col, row)
+                } else {
+                    (lane, idx.map(|idx| idx + at)) == (row, col)
+                }
+            });
+            assert_eq!(square["best"], placing.unwrap()["score"]);
+        }
+        // the best two of them, the best first
+        let two = threats_of(&unseen, &rack, r#","count":2"#);
+        assert_eq!(two["count"], 3);
+        assert_eq!(two["plays"].as_array().unwrap()[..], listed[..2]);
+    }
+
+    // the opponent kept an S or a B, alike. With the S it holds every play.
+    // With the B its other six are 6 of the 8 left (two S among them): none is
+    // an S once in C(8, 6) = 28 ways. So each play is held 1/2 + 1/2 * 27/28 =
+    // 55/56 of the time. There are 29 racks: 28 with the S kept, and the one
+    // with the B but no S.
+    #[test]
+    fn threats_weigh_the_leaves_the_opponent_may_have_kept() {
+        let kept =
+            format!(r#","kept":[{{"tiles":[{S}],"weight":1}},{{"tiles":[{B}],"weight":1}}]"#);
+        let answer = threats_of(&[S, S, B, D, F, G, H, I, J], &[0, 0, I, I, I, I, I], &kept);
+        assert_eq!(answer["racks"], 29);
+        for play in answer["plays"].as_array().unwrap() {
+            assert_near(&play["chance"], 55.0 / 56.0);
+        }
+        for (_, _, square) in threat_squares(&answer) {
+            assert_near(&square["chance"], 55.0 / 56.0);
+        }
+        // the same leaves as leaves
+        let rack = [0, 0, I, I, I, I, I];
+        let mut request = report(&threats_request(&format!(
+            r#"{{"rack":{},"board":{},"lexicon":"tiny-threats","rules":"CrosswordGame"{kept}}}"#,
+            serde_json::to_string(&rack).unwrap(),
+            threats_board(&[S, S, B, D, F, G, H, I, J], &rack),
+        )));
+        let held = request.as_object_mut().unwrap().remove("kept").unwrap();
+        request["leaves"] = held;
+        let again = report(&page().threats(&request.to_string()).unwrap());
+        assert_eq!(again, answer);
+    }
+
+    // fewer tiles unseen than a rack holds: the opponent holds them all, so
+    // every play of them is certain, a blank's as any letter as well as the S
+    // as itself (cats with the S, or with the blank as an S)
+    #[test]
+    fn threats_give_the_opponent_every_tile_unseen_when_too_few_are_left() {
+        let answer = threats_of(&[0, S, B], &[0, I, I, I, I, I, I], "");
+        assert_eq!(answer["racks"], 1);
+        let listed = answer["plays"].as_array().unwrap();
+        assert_eq!(answer["count"], listed.len());
+        for play in listed {
+            assert_eq!(play["chance"], 1.0);
+        }
+        for (_, _, square) in threat_squares(&answer) {
+            assert_eq!(square["chance"], 1.0);
+            assert_eq!(square["expected"], square["best"].as_f64().unwrap());
+        }
+        assert_eq!(
+            answer["expected_best"],
+            listed[0]["score"].as_f64().unwrap()
+        );
+        assert!(answer["bingo"].is_null(), "three tiles, not a rack's");
+        let plays = threat_plays(&answer);
+        let blank_s = -(S as i8);
+        for want in [
+            serde_json::json!([false, 11, 6, [0, 0, 0, S], [S]]),
+            serde_json::json!([false, 11, 6, [0, 0, 0, blank_s], [0]]),
+        ] {
+            assert!(plays.contains(&want), "{want}");
+        }
+    }
+
+    // the tiles unseen as counts, the rack then empty: the same answer as the
+    // rack gives. Not both.
+    #[test]
+    fn threats_take_the_tiles_unseen_as_counts() {
+        let unseen = [S, S, B, D, F, G, H, I, J];
+        let rack = [0, 0, I, I, I, I, I];
+        let want = threats_of(&unseen, &rack, "");
+        let mut counts = vec![0u8; 27];
+        for tile in unseen {
+            counts[tile as usize] += 1;
+        }
+        let board = threats_board(&unseen, &rack);
+        let req = |rack: &str| {
+            threats_request(&format!(
+                r#"{{"rack":{rack},"board":{board},"lexicon":"tiny-threats","rules":"CrosswordGame","unseen":{}}}"#,
+                serde_json::to_string(&counts).unwrap(),
+            ))
+        };
+        let found = page().threats(&req("[]")).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&found).unwrap(),
+            want
+        );
+        assert_eq!(
+            page().threats(&req("[9]")).unwrap_err(),
+            "rack, unseen: give one or the other"
+        );
+    }
+
+    // ms run out (a clock moving a whole ms each read, read after each rack):
+    // the half of 34 ms left after the listing is gone once 16 racks are
+    // counted, the likeliest first: the 7 with one S (2 ways in 36 each), then
+    // of those dealt 1 way,
+    // in tile order, the one with no S and 8 with two. They hold 23/36 of the
+    // chance and the plays 22/36 of it. Then 16 racks are drawn from the 13
+    // left, each with two S, so each play's chance is estimated at 22/36 plus
+    // the 13/36 left: 35/36, as an unbiased estimate must be here. The same
+    // seed draws the same racks.
+    #[test]
+    fn threats_count_the_likeliest_racks_then_draw_from_the_rest() {
+        let unseen = [S, S, B, D, F, G, H, I, J];
+        let rack = [0, 0, I, I, I, I, I];
+        tiny_lexicon("tiny-threats");
+        let req = threats_request(&format!(
+            r#"{{"rack":{},"board":{},"lexicon":"tiny-threats","rules":"CrosswordGame","ms":34,"seed":7}}"#,
+            serde_json::to_string(&rack).unwrap(),
+            threats_board(&unseen, &rack),
+        ));
+        let ask = || {
+            let answer = timed(|| page().threats(&req)).unwrap();
+            assert_eq!(
+                NOW.get()[0],
+                35.0,
+                "read when asked, listing, listed, then after each rack counted and drawn"
+            );
+            serde_json::from_str::<serde_json::Value>(&answer).unwrap()
+        };
+        let answer = ask();
+        assert_eq!(answer["exact"], false);
+        assert_eq!(answer["list_ms"], 1.0);
+        assert_near(&answer["covered"], 23.0 / 36.0);
+        assert_eq!(answer["samples"], 16);
+        assert_eq!(answer["racks"], 29);
+        for play in answer["plays"].as_array().unwrap() {
+            assert_near(&play["chance"], 35.0 / 36.0);
+        }
+        for (_, _, square) in threat_squares(&answer) {
+            assert_near(&square["chance"], 35.0 / 36.0);
+        }
+        assert_eq!(ask(), answer);
+    }
+
+    // an inference holding no leaves (infer's answer once the bag is empty)
+    // deals the opponent the whole rack, as no kept leaves do
+    #[test]
+    fn threats_given_an_inference_holding_no_leaves_deal_the_whole_rack() {
+        let _one = one_infer_test();
+        tiny_lexicon("tiny-infer-late");
+        let (rack, others) = ([S, E, A, T], [A, T, E]);
+        let racks = rack.iter().chain(&others).copied().collect::<Vec<_>>();
+        let inference = report(
+            &page().infer(&infer_request(&format!(
+                r#"{{"rack":{rack:?},"board":{},"lexicon":"tiny-infer-late","leave":"noleave","rules":"CrosswordGame","play":{PASS},"fuzz":{},"list":{}}}"#,
+                late_board(&racks),
+                infer::FUZZ,
+                u32::MAX
+            )))
+            .unwrap(),
+        );
+        assert_eq!(inference["count"], 0);
+        let handle = inference["handle"].as_u64().unwrap() as u32;
+        let (unseen, rack) = ([S, S, B, D, F, G, H, I, J], [0, 0, I, I, I, I, I]);
+        let answer = threats_of(&unseen, &rack, &format!(r#","inferred":{handle}"#));
+        assert_eq!(answer["racks"], 29);
+        assert_eq!(answer, threats_of(&unseen, &rack, ""));
+        page().infer_free(handle).unwrap();
+    }
+
+    // the opponent known to hold an S: every rack holds one, so every play is
+    // certain
+    #[test]
+    fn threats_deal_around_the_tiles_the_opponent_is_known_to_hold() {
+        let unseen = [S, S, B, D, F, G, H, I, J];
+        let rack = [0, 0, I, I, I, I, I];
+        let answer = threats_of(&unseen, &rack, &format!(r#","known":[{S}]"#));
+        assert_eq!(answer["racks"], 28);
+        for play in answer["plays"].as_array().unwrap() {
+            assert_near(&play["chance"], 1.0);
+        }
+    }
+
+    // threats a step at a time: a step of 32 ms (each read moving the clock 1
+    // ms on, read after each rack) counts 16 racks, the likeliest, and draws
+    // 16 from the rest, as threats with ms does; a step with no ms
+    // counts the rest, the answer then exact and as threats gives it. Freed
+    // once only, and no step after.
+    #[test]
+    fn threats_step_count_every_rack_in_the_end() {
+        let unseen = [S, S, B, D, F, G, H, I, J];
+        let rack = [0, 0, I, I, I, I, I];
+        tiny_lexicon("tiny-threats");
+        let req = threats_request(&format!(
+            r#"{{"rack":{},"board":{},"lexicon":"tiny-threats","rules":"CrosswordGame","seed":7}}"#,
+            serde_json::to_string(&rack).unwrap(),
+            threats_board(&unseen, &rack),
+        ));
+        let handle = page().threats_new(&req).unwrap();
+        let step = |ms: &str| {
+            let answer = timed(|| {
+                page().threats_step(handle, &threats_step_request(&format!(r#"{{{ms}}}"#)))
+            })
+            .unwrap();
+            serde_json::from_str::<serde_json::Value>(&answer).unwrap()
+        };
+        while step(r#""ms":1"#)["walked"] != 1.0 {}
+        let first = step(r#""ms":32"#);
+        assert_eq!(first["exact"], false);
+        assert_near(&first["covered"], 23.0 / 36.0);
+        assert_eq!(first["samples"], 16);
+        for play in first["plays"].as_array().unwrap() {
+            assert_near(&play["chance"], 35.0 / 36.0);
+        }
+        let mut last = step("");
+        assert_eq!(last["exact"], true);
+        assert_eq!(last["covered"], 1.0);
+        assert_eq!(last["samples"], 0);
+        let mut all = threats_of(&unseen, &rack, "");
+        for answer in [&mut last, &mut all] {
+            answer.as_object_mut().unwrap().remove("list_ms");
+            for play in answer["plays"].as_array_mut().unwrap() {
+                let chance = play["chance"].as_f64().unwrap();
+                play["chance"] = serde_json::json!((chance * 1e9).round());
+            }
+        }
+        assert_eq!(last, all);
+        assert_eq!(page().threats_free(handle), Ok(()));
+        let gone = format!("threats {handle}: none such, or freed");
+        assert_eq!(page().threats_free(handle), Err(gone.clone()));
+        assert_eq!(
+            timed(|| page().threats_step(handle, &threats_step_request("{}"))),
+            Err(gone)
+        );
+    }
+
+    // a step of no time weighs nothing: before any weighing every chance is 0.
+    // Once every rack is weighed, a step of no time lists the plays through a
+    // square (S on (11, 9) is cats's alone), as many as asked; a square off
+    // the board is refused
+    #[test]
+    fn threats_step_list_the_plays_through_a_square() {
+        let unseen = [S, S, B, D, F, G, H, I, J];
+        let rack = [0, 0, I, I, I, I, I];
+        tiny_lexicon("tiny-threats");
+        let req = threats_request(&format!(
+            r#"{{"rack":{},"board":{},"lexicon":"tiny-threats","rules":"CrosswordGame"}}"#,
+            serde_json::to_string(&rack).unwrap(),
+            threats_board(&unseen, &rack),
+        ));
+        let handle = page().threats_new(&req).unwrap();
+        let step = |more: &str| {
+            let answer = page()
+                .threats_step(handle, &threats_step_request(&format!("{{{more}}}")))
+                .unwrap();
+            serde_json::from_str::<serde_json::Value>(&answer).unwrap()
+        };
+        let none = step(r#""ms":0"#);
+        assert_eq!(none["exact"], false);
+        assert_eq!(none["covered"], 0.0);
+        assert_eq!(none["samples"], 0);
+        let all = step("");
+        assert_eq!(all["exact"], true);
+        let plays = all["plays"].as_array().unwrap();
+        assert_eq!(plays.len(), 3);
+        let through = step(r#""ms":0,"square":[11,9]"#);
+        assert_eq!(through["exact"], true);
+        assert_eq!(through["squares"], all["squares"]);
+        let listed = through["plays"].as_array().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["word"], serde_json::json!([0, 0, 0, S]));
+        let two = step(r#""ms":0,"count":2"#);
+        assert_eq!(two["plays"].as_array().unwrap()[..], plays[..2]);
+        assert!(
+            step(r#""ms":0,"square":[0,0]"#)["plays"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            page()
+                .threats_step(handle, &threats_step_request(r#"{"ms":0,"square":[15,0]}"#))
+                .unwrap_err(),
+            "square: [15, 0] is off the board"
+        );
+        page().threats_free(handle).unwrap();
+    }
+
     // f run with this thread's room set so that its growth past bytes is
     // refused; every other thread allocates as before
     fn refusing_from<T>(bytes: usize, f: impl FnOnce() -> T) -> T {
@@ -6593,6 +7707,158 @@ mod tests {
             .write()
             .unwrap()
             .insert(name.into(), CachedKwg::new(graph).into());
+    }
+
+    fn many_threats() -> String {
+        many_lexicon("alloc-threats", false);
+        let mut unseen = [0u8; 27];
+        for tile in [A, C, E, S, T] {
+            unseen[tile as usize] = 3;
+        }
+        threats_request(&format!(
+            r#"{{"rack":[],"board":{},"lexicon":"alloc-threats","rules":"CrosswordGame","unseen":{}}}"#,
+            cat_board(),
+            serde_json::to_string(&unseen).unwrap(),
+        ))
+    }
+
+    #[test]
+    fn a_refused_threats_handle_does_not_use_a_number() {
+        let req = many_threats();
+        let make = || {
+            page()
+                .threats_made(serde_json::from_str(&req).unwrap())
+                .unwrap()
+        };
+        let mut made = ThreatsMade::<Kind>::default();
+        let threats = make();
+        // the bytes the handles' first growth takes
+        let growth = refusing_from(usize::MAX - 1, || {
+            let mut handles = ThreatsMade::<Kind>::default();
+            let room = handles.live.try_reserve(1).map(|()| ROOM.get());
+            usize::MAX - 1 - room.unwrap()
+        });
+        // that growth refused, while the question let go inside the refusal
+        // takes what it takes (the first lock of a rules another test made)
+        let refused = refusing_from(growth - 1, || made.insert(threats));
+        assert_eq!(refused.err().as_deref(), Some(OUT_OF_MEMORY));
+        assert!(made.live.is_empty());
+        assert_eq!(made.insert(make()).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_threats_question_refused_its_scratch_answers_out_of_memory() {
+        tiny_lexicon("alloc-threats-setup");
+        let kwg = page().kwgs.read().unwrap()["alloc-threats-setup"].clone();
+        let rules: std::sync::Arc<_> = Rules::new(game_config::make_english_game_config())
+            .unwrap()
+            .into();
+        let mut unseen = [0u8; 27];
+        unseen[A as usize] = 1;
+        let req = threats_request(&format!(
+            r#"{{"board":{},"lexicon":"alloc-threats-setup","rules":"CrosswordGame","unseen":{},"seed":1}}"#,
+            cat_board(),
+            serde_json::to_string(&unseen).unwrap(),
+        ));
+        let mut room = threats::ThreatsRoom::new(Some(rules.own_generator().unwrap()));
+        let mut kibitzer = kibitzer::Kibitzer {
+            available_tally: Vec::with_capacity(unseen.len()),
+            board_tiles: Vec::with_capacity(15 * 15),
+        };
+        let mut make =
+            |req| page().threats_in_room(req, kwg.clone(), rules.clone(), &mut kibitzer, &mut room);
+        let small = serde_json::from_str(&req).unwrap();
+        // enough to deal one tile, but not for the per-square score scratch
+        let refused = refusing_from(768, || make(small));
+        assert_eq!(refused.err().as_deref(), Some(OUT_OF_MEMORY));
+        let mut retried = make(serde_json::from_str(&req).unwrap()).unwrap();
+        let answer = retried.once((None, None), &|| 0.0).unwrap();
+        let answer = serde_json::from_str::<serde_json::Value>(&answer).unwrap();
+        assert_eq!(answer["racks"], 1);
+    }
+
+    // run alone though only its own thread is refused: its walk generates on a
+    // generator its rules lend, made or grown by whichever test last held it,
+    // and given back into their shared list, so what it allocates inside the
+    // refusal depends on the tests beside it
+    #[test]
+    fn a_threats_walk_refused_its_growth_answers_out_of_memory_alone() {
+        alone("page::tests::a_threats_walk_refused_its_growth_answers_out_of_memory");
+    }
+
+    #[test]
+    #[ignore = "run alone by a_threats_walk_refused_its_growth_answers_out_of_memory_alone"]
+    fn a_threats_walk_refused_its_growth_answers_out_of_memory() {
+        let req = many_threats();
+        let step = |handle: u32, more: &str| {
+            let answer = page()
+                .threats_step(handle, &threats_step_request(&format!("{{{more}}}")))
+                .unwrap();
+            serde_json::from_str::<serde_json::Value>(&answer).unwrap()
+        };
+        // a refused step's answer is read once the count is back
+        let raw = |handle: u32, request: &str| page().threats_step(handle, request).unwrap();
+        let (one, all) = (
+            threats_step_request(r#"{"count":1}"#),
+            threats_step_request("{}"),
+        );
+        let read = |answer: String| serde_json::from_str::<serde_json::Value>(&answer).unwrap();
+        let whole = page().threats_new(&req).unwrap();
+        let walked = step(whole, r#""count":1"#);
+        assert_eq!(walked["exact"], true);
+        assert!(walked.get("out_of_memory").is_none());
+        assert!(walked["count"].as_u64().unwrap() > 1);
+        // refused from 1 GiB, then from half as much again till the walk is
+        let mut from = 1 << 30;
+        let (short, refused) = loop {
+            let short = page().threats_new(&req).unwrap();
+            let refused = read(refusing_from(from, || raw(short, &one)));
+            if refused["out_of_memory"] == true {
+                break (short, refused);
+            }
+            page().threats_free(short).unwrap();
+            from /= 2;
+            assert!(from > 0, "{refused}");
+        };
+        assert_eq!(refused["exact"], false);
+        let again = step(short, "");
+        assert_eq!(again["out_of_memory"], true);
+        assert_eq!(again["walked"], refused["walked"]);
+        page().threats_free(short).unwrap();
+        let listed = step(whole, "");
+        let count = listed["count"].as_u64().unwrap();
+        assert_eq!(listed["plays"].as_array().unwrap().len() as u64, count);
+        let bytes = listed.to_string().len() / 2;
+        let refused = read(refusing_from(bytes, || raw(whole, &all)));
+        assert_eq!(refused["out_of_memory"], true);
+        assert!(refused["plays"].as_array().unwrap().is_empty());
+        assert_eq!(refused["squares"], listed["squares"]);
+        assert_eq!(step(whole, ""), listed);
+        page().threats_free(whole).unwrap();
+    }
+
+    #[test]
+    fn a_threats_count_is_more_than_32_bits() {
+        let rules = Rules::new(game_config::make_english_game_config()).unwrap();
+        let found = ThreatsAnswer {
+            racks: 0,
+            count: u64::from(u32::MAX) + 1,
+            expected_best: 0.0,
+            bingo: None,
+            covered: 0.0,
+            samples: 0,
+            list_ms: 0.0,
+            exact: false,
+            walked: 0.0,
+            plays: [(); 0],
+            squares: [(); 0],
+            out_of_memory: false,
+        };
+        let answer = serde_json::from_str::<serde_json::Value>(
+            &try_json_kept(&rules, &found).unwrap().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(answer["count"], u64::from(u32::MAX) + 1);
     }
 
     #[test]
@@ -6692,6 +7958,24 @@ mod tests {
         refuses_each_left_out(
             report(&sim_step_request(r#"{"prune":false}"#)),
             read_as::<SimStepRequest>,
+        );
+    }
+
+    #[test]
+    fn threats_requests_refuse_each_field_left_out() {
+        refuses_each_left_out(
+            report(&threats_request(
+                r#"{"board":[],"lexicon":"x","rules":"z"}"#,
+            )),
+            read_as::<ThreatsRequest>,
+        );
+    }
+
+    #[test]
+    fn threats_step_requests_refuse_each_field_left_out() {
+        refuses_each_left_out(
+            report(&threats_step_request("{}")),
+            read_as::<ThreatsStepRequest>,
         );
     }
 
