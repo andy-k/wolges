@@ -1684,8 +1684,7 @@ fn generate_autoplay_logs<
     // the threads running: fewer than asked for if the system gives no more
     let num_threads = &std::sync::atomic::AtomicUsize::new(threads);
 
-    let num_processed_games = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(first_game));
-    let end_game = first_game + num_games;
+    let num_processed_games = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
 
     let run_identifier = std::sync::Arc::new(format!("log-{}", run_stamp()));
     writeln!(boxed_stdout_or_stderr(), "logging to {run_identifier}")?;
@@ -1921,10 +1920,11 @@ fn generate_autoplay_logs<
                 let mut undersampling_remediation_thread_generation_id = 0;
                 let mut undersampling_remediation_thread_begun = false;
                 loop {
-                    let mut num_prior_games =
+                    let begun =
                         num_processed_games.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let mut num_prior_games = first_game.wrapping_add(begun);
                     let mut rng = GameRng::from_stream(&seed, num_prior_games);
-                    if num_prior_games >= end_game {
+                    if begun >= num_games {
                         if !undersampling_remediation_thread_begun {
 
                             {
