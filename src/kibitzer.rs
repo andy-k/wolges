@@ -388,14 +388,15 @@ impl Kibitzer {
         self.board_tiles
             .reserve((expected_dim.rows as usize) * (expected_dim.cols as usize));
         for (row_num, row) in (0..).zip(signed_board_tiles.iter()) {
-            for (col_num, &signed_tile) in (0..).zip(row) {
-                // turn -1i8, -2i8 into 0x81u8, 0x82u8
-                let placed = S::tile_of(signed_tile);
-                self.board_tiles.push(placed);
+            let from = self.board_tiles.len();
+            // turn -1i8, -2i8 into 0x81u8, 0x82u8
+            (self.board_tiles).extend(row.iter().map(|&signed_tile| S::tile_of(signed_tile)));
+            let row = row.iter().zip(&self.board_tiles[from..]);
+            for (col_num, (&signed_tile, &placed)) in (0..).zip(row) {
                 if placed == 0 {
                     continue;
                 }
-                if alphabet.of_board(placed).is_some() {
+                if alphabet.is_of_board(placed) {
                     let tile = S::held_tile(placed);
                     if self.available_tally[tile as usize] > 0 {
                         self.available_tally[tile as usize] -= 1;
