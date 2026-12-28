@@ -19,8 +19,7 @@ use wolges::{
 };
 
 use wolges::game_args;
-mod leave_shared;
-use leave_shared::{
+use wolges::leave_shared::{
     BulkGenerator, CompareMoveGenerator, GameRng, RunSeed, boxed_stdout_or_stderr,
     claim_output_path, compare_hasty_params, lexicon_holds, make_reader, read_klv, read_kwg,
     run_stamp, seed_or_random, use_writer, write_whole,

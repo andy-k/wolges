@@ -2,8 +2,8 @@
 
 // what the leave and lab programs both use
 
+use super::{error, game_config, game_state, klv, kwg, movegen, streams, whole_file};
 use std::io::Write as _;
-use wolges::{error, game_config, game_state, klv, kwg, movegen};
 
 // the generator the tasks draw with. another can take its place if it
 // implements Streams and CopyState.
@@ -20,9 +20,9 @@ pub fn use_writer(filename: &str) {
 }
 
 #[inline]
-pub fn make_writer(filename: &str) -> std::io::Result<wolges::whole_file::Output> {
+pub fn make_writer(filename: &str) -> std::io::Result<whole_file::Output> {
     use_writer(filename);
-    wolges::whole_file::Output::create(filename)
+    whole_file::Output::create(filename)
 }
 
 // path written whole by write through the library's writer, which refuses a
@@ -32,7 +32,7 @@ fn write_whole_new(
     path: &str,
     write: &mut impl FnMut(&mut dyn std::io::Write) -> error::Returns<()>,
 ) -> error::Returns<()> {
-    wolges::whole_file::write_whole(path, false, |file| write(file))
+    whole_file::write_whole(path, false, |file| write(file))
 }
 
 // whether a write failed for a file there already
@@ -90,7 +90,7 @@ fn write_whole_claimed_by(
 }
 
 // a run's seed, as typed, or drawn whole from the system
-pub type RunSeed = wolges::streams::Seed<GameRng>;
+pub type RunSeed = streams::Seed<GameRng>;
 
 // the given seed, else one drawn from the system
 #[inline]
@@ -185,7 +185,7 @@ fn refuse_a_wider_graph<N: kwg::Node>(
     if kwg.fits_alphabet(alphabet_len) {
         return Ok(());
     }
-    wolges::return_error!(format!(
+    crate::return_error!(format!(
         "{} has tiles past this game's {alphabet_len}",
         error::ShellWord(kwg_path),
     ));
@@ -211,7 +211,7 @@ pub fn read_klv(
     let klv = if path == "-" {
         klv::Klv::<kwg::Node24>::empty()?
     } else {
-        klv::kbwg_from_bytes_alloc(wolges::whole_file::read_whole(path)?)?
+        klv::kbwg_from_bytes_alloc(whole_file::read_whole(path)?)?
     };
     game_config.check_klv(&klv)?;
     Ok(klv)
@@ -327,6 +327,23 @@ impl<const LEAN: bool> CompareMoveGenerator<LEAN> {
         };
         Ok(&plays[0].play)
     }
+
+    #[inline]
+    pub fn best_for_two<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        params: &movegen::GenMovesParams<'_, N, L>,
+        tables: klv::LeavePair<'_, L>,
+        pair: &mut movegen::PairedHasty,
+    ) -> error::Returns<[movegen::Play; 2]> {
+        if let Some(g) = &mut self.inline_15 {
+            g.gen_best_moves_for_two_leaves(params, tables, pair, false)
+        } else if let Some(g) = &mut self.inline_21 {
+            g.gen_best_moves_for_two_leaves(params, tables, pair, false)
+        } else {
+            self.general
+                .gen_best_moves_for_two_leaves(params, tables, pair, LEAN)
+        }
+    }
 }
 
 #[inline(always)]
@@ -347,8 +364,8 @@ pub fn compare_hasty_params<'a, N: kwg::Node, L: kwg::Node>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{bites, build};
     use rand::prelude::*;
-    use wolges::{bites, build};
 
     #[test]
     fn a_bulk_generator_plays_as_the_general_generator_does_on_either_arm() {
@@ -389,13 +406,13 @@ mod tests {
             (&game_config, true),
             (&game_config::make_super_english_game_config(), false),
         ] {
-            let graphs = wolges::movegen::Vocab::new(
+            let graphs = crate::movegen::Vocab::new(
                 game_config,
                 &kwg,
                 if lean {
-                    wolges::movegen::Tables::RackLengths
+                    crate::movegen::Tables::RackLengths
                 } else {
-                    wolges::movegen::Tables::Anagrams
+                    crate::movegen::Tables::Anagrams
                 },
             )
             .unwrap();
