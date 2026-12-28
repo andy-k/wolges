@@ -21367,15 +21367,41 @@ impl FoundWords {
         u64::from_be_bytes(head)
     }
 
-    // the words keep says, by index, and the words of lone (each its length
-    // then its tiles, ascending, as lone_words puts them), to found_word, in
-    // ascending order, a word in both once; order is kept from one prune to
-    // the next, grown within memory, if given. The stages from Keep on:
-    // whether every word was given, or it was told to pause
+    // the words keep says, by index, listed in order: whether all are, or it
+    // was told to pause
+    #[inline(always)]
+    fn list_kept(
+        &self,
+        keep: impl Fn(usize) -> bool,
+        order: &mut Vec<(u64, u32)>,
+        memory: Option<&endgame::MemoryLimit>,
+        (at, pause): (&mut usize, Option<infer::Pause<'_>>),
+    ) -> error::Returns<bool> {
+        if *at == 0 {
+            order.clear();
+            endgame::room_in(memory, order, self.len())?;
+        }
+        for index in *at..self.len() {
+            if keep(index) {
+                order.push((self.head(index), u32::try_from(index)?));
+            }
+            if infer::paused_after(index + 1, pause) {
+                *at = index + 1;
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    // the words kept marks, by index (none: every word), and the words of lone
+    // (each its length then its tiles, ascending, as lone_words puts them), to
+    // found_word, in ascending order, a word in both once; order is kept from
+    // one prune to the next, grown within memory, if given. The stages from
+    // Keep on: whether every word was given, or it was told to pause
     #[inline(always)]
     fn each_kept(
         &self,
-        keep: impl Fn(usize) -> bool,
+        kept: Option<&[u64]>,
         order: &mut Vec<(u64, u32)>,
         lone: &[u8],
         mut found_word: impl FnMut(&[u8]),
@@ -21383,18 +21409,18 @@ impl FoundWords {
         (part, pause): (&mut WordsPart, Option<infer::Pause<'_>>),
     ) -> error::Returns<bool> {
         if part.stage == WordsStage::Keep {
-            if part.at == 0 {
-                order.clear();
-                endgame::room_in(memory, order, self.len())?;
-            }
-            for index in part.at..self.len() {
-                if keep(index) {
-                    order.push((self.head(index), u32::try_from(index)?));
-                }
-                if infer::paused_after(index + 1, pause) {
-                    part.at = index + 1;
-                    return Ok(false);
-                }
+            let from = (&mut part.at, pause);
+            let listed = match kept {
+                None => self.list_kept(|_| true, order, memory, from),
+                Some(kept) => self.list_kept(
+                    |index| kept[index / 64] & (1 << (index % 64)) != 0,
+                    order,
+                    memory,
+                    from,
+                ),
+            }?;
+            if !listed {
+                return Ok(false);
             }
             part.to(WordsStage::SortKept);
         }
@@ -21933,12 +21959,8 @@ fn gen_remaining_words<
     found_word: FoundWord,
 ) -> error::Returns<bool> {
     let game_config = &board_snapshot.game_config;
-    let board_layout = game_config.board_layout();
-    let dim = board_layout.dim();
     let alphabet = game_config.alphabet();
-
-    let begins = part.stage == WordsStage::Begin;
-    if begins {
+    if part.stage == WordsStage::Begin {
         let available_tally = &mut working_buffer.used_letters_tally;
         available_tally.clear();
         endgame::room_in(memory, available_tally, alphabet.len() as usize)?;
@@ -21957,25 +21979,61 @@ fn gen_remaining_words<
         }
         working_buffer.prune.found.clear();
     }
-    match game_config.game_rules() {
-        game_config::GameRules::Classic => {}
+    // the rules' walk, kept apart for a page's first call
+    let (walk, every) = match game_config.game_rules() {
+        game_config::GameRules::Classic => {
+            (gen_remaining_classic_words as fn(_, _, _, _) -> _, false)
+        }
         game_config::GameRules::Woadwage | game_config::GameRules::JumbledWoadwage => {
-            let from = (&mut *part, pause);
-            if !gen_remaining_woadwage_words(board_snapshot, working_buffer, memory, from)? {
-                return Ok(false);
-            }
-            let PruneBuffers { found, order, .. } = &mut working_buffer.prune;
-            return found.each_kept(|_| true, order, &[], found_word, memory, (part, pause));
+            (gen_remaining_woadwage_words as _, true)
         }
-        game_config::GameRules::Jumbled => {
-            let from = (&mut *part, pause);
-            if !gen_remaining_jumbled_words(board_snapshot, working_buffer, memory, from)? {
-                return Ok(false);
-            }
-            let PruneBuffers { found, order, .. } = &mut working_buffer.prune;
-            return found.each_kept(|_| true, order, &[], found_word, memory, (part, pause));
-        }
+        game_config::GameRules::Jumbled => (gen_remaining_jumbled_words as _, true),
+    };
+    if !walk(
+        board_snapshot,
+        &mut *working_buffer,
+        memory,
+        (&mut *part, pause),
+    )? {
+        return Ok(false);
     }
+    // a classic walk's found holds words that later walks left out, and lone
+    // others found in order
+    let PruneBuffers {
+        found,
+        order,
+        kept,
+        lone,
+        ..
+    } = &mut working_buffer.prune;
+    found.each_kept(
+        (!every).then_some(&kept[..]),
+        order,
+        if every { &[] } else { &lone.out },
+        found_word,
+        memory,
+        (part, pause),
+    )
+}
+
+// gen_remaining_words's of a classic game: the words of each line, those among
+// found that kept marks, and the words of the tiles not on the board alone, in
+// lone where they came in order
+fn gen_remaining_classic_words<
+    'a,
+    N: kwg::Node,
+    L: kwg::Node,
+    G: LaneBits,
+    const BAG_TERM: bool,
+    S: BoardStore,
+>(
+    board_snapshot: &'a BoardSnapshot<'a, N, L>,
+    working_buffer: &'a mut WorkingBuffer<G, BAG_TERM, S>,
+    memory: Option<&endgame::MemoryLimit>,
+    (part, pause): (&mut WordsPart, Option<infer::Pause<'_>>),
+) -> error::Returns<bool> {
+    let begins = part.stage == WordsStage::Begin;
+    let dim = board_snapshot.game_config.board_layout().dim();
     let rows = dim.rows as usize;
     let cols = dim.cols as usize;
     let area = rows * cols;
@@ -21985,7 +22043,6 @@ fn gen_remaining_words<
     let PruneBuffers {
         found,
         kept,
-        order,
         takes,
         has_tiles,
         to_walk,
@@ -22251,14 +22308,7 @@ fn gen_remaining_words<
         keep_lines_words(found, kept, &words[..lines], memory)?;
         part.to(WordsStage::Keep);
     }
-    found.each_kept(
-        |index| kept[index / 64] & (1 << (index % 64)) != 0,
-        order,
-        &lone.out,
-        found_word,
-        memory,
-        (part, pause),
-    )
+    Ok(true)
 }
 
 // kept grown to every word found, those of each line's last walk added
