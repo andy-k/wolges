@@ -594,7 +594,7 @@ impl<L: kwg::Node> Klv<L> {
         while reading.at < values_len {
             let piece = &mut buf[..kwg::PIECE.min(values_len - reading.at)];
             read(values_at + reading.at, piece);
-            push_values(leaves, piece, is_klv2, &mut reading.range)?;
+            crate::apart(|| push_values(leaves, piece, is_klv2, &mut reading.range))?;
             reading.at += piece.len();
             if pause.is_some_and(|pause| pause()) {
                 return Ok(None);

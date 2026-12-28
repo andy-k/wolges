@@ -24,9 +24,8 @@ macro_rules! return_error {
 // as well as the larger ones only a kbwg can. So the move generator, with all
 // that is generic over the node, is built once, not once a layout. A kwg is
 // read from the caller's bytes a piece at a time, each node put in kbwg's
-// layout as it comes (kwg::Kwg::from_reader), so a load holds one copy of it,
-// not two; a leave table likewise
-// (klv::Klv::from_reader).
+// layout as it comes (kwg::Kwg::read_on), so a load holds one copy of it, not
+// two; a leave table likewise (klv::Klv::read_on).
 type Kwg = kwg::Kwg<kwg::Node24>;
 type Klv = klv::Klv<kwg::Node24>;
 
@@ -410,10 +409,13 @@ impl<K: PageKind> Page<K> {
         &self,
         key: String,
         len: usize,
-        read: impl FnMut(usize, &mut [u8]),
+        mut read: impl FnMut(usize, &mut [u8]),
     ) -> Result<(), String> {
-        let graph = Kwg::from_reader::<N>(len, read).map_err(wolges_err)?;
-        self.hold_kwg(key, CachedKwg::new(graph))
+        let mut reading = kwg::Reading::begin();
+        let graph = Kwg::read_on::<N>((0, len), &mut reading, &mut read, None)
+            .map_err(wolges_err)?
+            .ok_or("precache: not done")?;
+        self.hold_kwg(key, CachedKwg::of(graph, reading.max_tile))
     }
 
     // a leave table, its graph in either layout, in place of any before it,
