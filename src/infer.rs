@@ -5,7 +5,9 @@
 // move falls short of that rack's best play, valued the way the census sheet
 // values a board
 
-use super::{bites, census, endgame, equity, error, game_config, klv, kwg, movegen, play_scorer};
+use super::{
+    bites, census, endgame, equity, error, game_config, klv, kwg, movegen, parallelism, play_scorer,
+};
 use play_scorer::Scores as _;
 
 // how far, in points of equity, a sim takes the opponent's last move to fall
@@ -806,12 +808,8 @@ fn weigh_racks_from<const SPLIT: bool>(
     if let [lane] = &mut lanes[..threads] {
         on_lane(lane);
     } else {
-        std::thread::scope(|s| {
-            for lane in &mut lanes[..threads] {
-                let on_lane = &on_lane;
-                s.spawn(move || on_lane(lane));
-            }
-        });
+        let on_lane = &on_lane;
+        parallelism::fill_all((lanes[..threads].iter_mut()).map(|lane| move || on_lane(lane)));
     }
     order.clear();
     for (at, lane) in lanes[..threads].iter().enumerate() {
@@ -2392,20 +2390,19 @@ fn add_parts(weights: &mut [f64], start: usize, parts: &[Vec<(u32, f64)>], threa
         return;
     }
     let span = weights.len().div_ceil(threads);
-    std::thread::scope(|s| {
-        for (lo, slice) in (start..).step_by(span).zip(weights.chunks_mut(span)) {
-            s.spawn(move || {
-                let hi = lo + slice.len();
-                for part in parts {
-                    let from = part.partition_point(|&(rank, _)| (rank as usize) < lo);
-                    let to = part.partition_point(|&(rank, _)| (rank as usize) < hi);
-                    for &(rank, value) in &part[from..to] {
-                        slice[rank as usize - lo] += value;
-                    }
+    let slices = (start..).step_by(span).zip(weights.chunks_mut(span));
+    parallelism::fill_all(slices.map(|(lo, slice)| {
+        move || {
+            let hi = lo + slice.len();
+            for part in parts {
+                let from = part.partition_point(|&(rank, _)| (rank as usize) < lo);
+                let to = part.partition_point(|&(rank, _)| (rank as usize) < hi);
+                for &(rank, value) in &part[from..to] {
+                    slice[rank as usize - lo] += value;
                 }
-            });
+            }
         }
-    });
+    }));
 }
 
 // how far carry_exchange is
@@ -2497,10 +2494,10 @@ fn carry_exchange<const LEAN: bool>(
                 &mut spares[0],
             );
         } else {
-            std::thread::scope(|s| {
-                let each = round.iter().zip(lists.iter_mut().zip(spares.iter_mut()));
-                for ((&chunk, (list, spare)), sum) in each.zip(sums.iter_mut()) {
-                    s.spawn(move || {
+            let each = round.iter().zip(lists.iter_mut().zip(spares.iter_mut()));
+            parallelism::fill_all(each.zip(sums.iter_mut()).map(
+                |((&chunk, (list, spare)), sum)| {
+                    move || {
                         // the lists grow on this thread's own stack: they lie
                         // side by side, and a push to one would take the cache
                         // line its neighbors' threads push through
@@ -2515,9 +2512,9 @@ fn carry_exchange<const LEAN: bool>(
                             &mut taken_spare,
                         );
                         (*list, *spare) = (taken, taken_spare);
-                    });
-                }
-            });
+                    }
+                },
+            ));
         }
         add_parts(weights, start, &lists[..round.len()], threads);
         for sum in &sums[..round.len()] {
@@ -2636,11 +2633,7 @@ fn carry_exchange<const LEAN: bool>(
                 walk(one);
             } else {
                 let walk = &walk;
-                std::thread::scope(|s| {
-                    for job in round.iter_mut() {
-                        s.spawn(move || walk(job));
-                    }
-                });
+                parallelism::fill_all(round.iter_mut().map(|job| move || walk(job)));
             }
             at.drawn += 1;
             if paused() {
@@ -3692,31 +3685,29 @@ fn reply_sums(
         lanes.resize_with(threads, WeighLane::new);
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
-    std::thread::scope(|s| {
-        for lane in &mut lanes[..threads] {
-            let (next, add_rack) = (&next, &add_rack);
-            s.spawn(move || {
-                let WeighLane {
-                    cur, rack, sums, ..
-                } = lane;
-                cur.clear();
-                cur.resize(num_letters, 0);
-                rack.clear();
-                rack.resize(num_letters, 0);
-                *sums = ReplySums::default();
-                loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(&left) = lefts.get(i) else {
-                        break;
-                    };
-                    cur[..k].copy_from_slice(&prefixes[i * k..(i + 1) * k]);
-                    each_tally_of_size(avail, cap, k, left, cur, &mut |drawn| {
-                        add_rack(drawn, rack, sums)
-                    });
-                }
-            });
+    let (next, add_rack) = (&next, &add_rack);
+    parallelism::fill_all(lanes[..threads].iter_mut().map(|lane| {
+        move || {
+            let WeighLane {
+                cur, rack, sums, ..
+            } = lane;
+            cur.clear();
+            cur.resize(num_letters, 0);
+            rack.clear();
+            rack.resize(num_letters, 0);
+            *sums = ReplySums::default();
+            loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(&left) = lefts.get(i) else {
+                    break;
+                };
+                cur[..k].copy_from_slice(&prefixes[i * k..(i + 1) * k]);
+                each_tally_of_size(avail, cap, k, left, cur, &mut |drawn| {
+                    add_rack(drawn, rack, sums)
+                });
+            }
         }
-    });
+    }));
     for lane in &lanes[..threads] {
         sums.add(&lane.sums);
     }
@@ -3919,45 +3910,43 @@ pub fn reply_to<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
             replies.resize_with(workers, ReplyLane::new);
         }
         let next = std::sync::atomic::AtomicUsize::new(0);
-        std::thread::scope(|s| {
-            for lane in &mut replies[..workers] {
-                let next = &next;
-                s.spawn(move || {
-                    lane.done.clear();
-                    lane.failed = None;
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if i >= kept.len() {
+        let next = &next;
+        parallelism::fill_all(replies[..workers].iter_mut().map(|lane| {
+            move || {
+                lane.done.clear();
+                lane.failed = None;
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if i >= kept.len() {
+                        break;
+                    }
+                    lane.tally.clear();
+                    lane.tally.resize(num_letters, 0);
+                    for &tile in kept.leave(i) {
+                        lane.tally[tile as usize] += 1;
+                    }
+                    let tallies = ReplyTallies {
+                        pool,
+                        kept: &lane.tally,
+                    };
+                    match reply_sums(
+                        lat,
+                        sheet,
+                        leave,
+                        tallies,
+                        1,
+                        &mut lane.weigh,
+                        &mut lane.ways,
+                    ) {
+                        Ok(sums) => lane.done.push((i, sums)),
+                        Err(e) => {
+                            lane.failed = Some(e);
                             break;
                         }
-                        lane.tally.clear();
-                        lane.tally.resize(num_letters, 0);
-                        for &tile in kept.leave(i) {
-                            lane.tally[tile as usize] += 1;
-                        }
-                        let tallies = ReplyTallies {
-                            pool,
-                            kept: &lane.tally,
-                        };
-                        match reply_sums(
-                            lat,
-                            sheet,
-                            leave,
-                            tallies,
-                            1,
-                            &mut lane.weigh,
-                            &mut lane.ways,
-                        ) {
-                            Ok(sums) => lane.done.push((i, sums)),
-                            Err(e) => {
-                                lane.failed = Some(e);
-                                break;
-                            }
-                        }
                     }
-                });
+                }
             }
-        });
+        }));
         kept_sums.resize_with(kept.len(), ReplySums::default);
         for lane in &mut replies[..workers] {
             if let Some(e) = lane.failed.take() {
