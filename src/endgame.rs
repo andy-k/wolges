@@ -9432,13 +9432,19 @@ where
                 let mut pos = std::mem::take(&mut room.pos);
                 let found = (|| {
                     while next(&mut order) {
+                        if order.len() != position.bag_size {
+                            return Err("a line: no such order of the bag".into());
+                        }
                         // the opponent's rack: the tiles unseen less the
                         // order's (taken as given)
                         room.rest.clone_from(&position.unseen_tally);
                         room.bag.clear();
                         room.bag.resize(room.rest.len(), 0);
                         for &tile in &order {
-                            room.rest[tile as usize] -= 1;
+                            let left = (room.rest.get_mut(tile as usize))
+                                .ok_or("a line: a tile not in the game")?;
+                            *left =
+                                (left.checked_sub(1)).ok_or("a line: no such order of the bag")?;
                             room.bag[tile as usize] += 1;
                         }
                         room.opp_rack.clear();
@@ -26659,6 +26665,55 @@ mod tests {
                 _ => std::cmp::Ordering::Less,
             };
             assert_eq!(line.outcome, outcome);
+        }
+    }
+
+    // an order given that the bag cannot come in is refused under each model,
+    // and one it can come in followed after it
+    #[test]
+    fn a_line_of_no_order_of_the_bag_is_refused() {
+        let gc = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
+        );
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
+        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
+        let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+        let mut board = empty_board();
+        put_word(&mut board, 7, 6, &[1, 20]); // AT
+        let mut unseen_tally = vec![0u8; gc.alphabet().len() as usize];
+        for tile in [1, 8, 20] {
+            unseen_tally[tile] += 1; // A H T
+        }
+        for model in [
+            super::PegModel::InfoSets,
+            super::PegModel::Determinized,
+            super::PegModel::RandomDraws,
+            super::PegModel::Adversarial,
+            super::PegModel::Cooperative,
+        ] {
+            let mut position =
+                bag_position(&board, &[2, 2], &unseen_tally, 2, equity::Equity::ZERO);
+            position.model = model;
+            let choices = super::PegBagChoices {
+                part: (0, 1),
+                estimates: false,
+                cuts: false,
+                mover_unknown: 0,
+                roots: super::PegBagRoots::Every,
+            };
+            let mut progress = super::PegBagProgress::new(&gc, position, choices).unwrap();
+            let none = super::Limits::NONE;
+            let result = (egs.resume_peg(&mut progress, &none, 1, &[])).unwrap();
+            let play = result.unwrap().moves[0].play.clone();
+            for order in [&[0, 1][..], &[1, 1], &[200, 1], &[1], &[1, 8, 20], &[]] {
+                assert!(egs.peg_line(&mut progress, &play, order, &none).is_err());
+            }
+            assert!(matches!(
+                egs.peg_line(&mut progress, &play, &[1, 8], &none),
+                Ok(Ok(_))
+            ));
         }
     }
 
