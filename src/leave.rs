@@ -9,7 +9,7 @@ use super::simmer::CopyState;
 use super::{
     alphabet, bites, board_layout, build, census, display, endgame, equity, error, fash,
     game_config, game_state, klv, kwg, move_filter, move_picker, movegen, parallelism, prob, racks,
-    stats, text, win_pct,
+    stats, text, whole_file, win_pct,
 };
 use rand::prelude::*;
 use std::fmt::Write;
@@ -19,7 +19,7 @@ use std::str::FromStr;
 use super::game_args;
 use super::game_kind::{Arms, GameKind, ScorerOf, Words};
 use super::leave_shared::{
-    GameRng, RunSeed, boxed_stdout_or_stderr, claim_output_path, compare_hasty_params,
+    GameRng, RunSeed, boxed_stdout_or_stderr, claim_output_path, compare_hasty_params, graph_of,
     lexicon_holds, make_reader, make_writer, read_klv, read_kwg, run_stamp, seed_or_random,
     use_writer, write_whole, write_whole_by,
 };
@@ -648,9 +648,10 @@ impl<K: LeaveKind> Task<K> {
     }
 }
 
-// what leave takes on one game's command line and not on another's
+// what leave and auto take on one game's command line and not on another's
 pub trait LeaveKind: GameKind {
     type Graph: clap::Args; // the word graph
+    type NamedGraph: clap::Args; // the same, as an option
     type Format: clap::Args; // what kind of graph it is
     type Arm: clap::Args;
     type Tilts: clap::Args; // compare's players'
@@ -667,6 +668,12 @@ pub trait LeaveKind: GameKind {
     fn read_graph(
         game_config: &game_config::GameConfig,
         graph: &Self::Graph,
+        format: &Self::Format,
+    ) -> error::Returns<kwg::Kwg<kwg::Node24>>;
+
+    fn read_named_graph(
+        game_config: &game_config::GameConfig,
+        graph: &Self::NamedGraph,
         format: &Self::Format,
     ) -> error::Returns<kwg::Kwg<kwg::Node24>>;
 
@@ -687,6 +694,12 @@ pub trait LeaveKind: GameKind {
 #[derive(clap::Args)]
 pub struct WordGraph {
     #[arg(help = "the word graph (- for stdin)")]
+    kwg: String,
+}
+
+#[derive(clap::Args)]
+pub struct NamedWordGraph {
+    #[arg(long, help = "the word graph")]
     kwg: String,
 }
 
@@ -742,6 +755,7 @@ pub enum WordCommand {
 
 impl LeaveKind for Words {
     type Graph = WordGraph;
+    type NamedGraph = NamedWordGraph;
     type Format = WordGraphFormat;
     type Arm = EitherArm;
     type Tilts = WordTilts;
@@ -758,6 +772,15 @@ impl LeaveKind for Words {
         format: &WordGraphFormat,
     ) -> error::Returns<kwg::Kwg<kwg::Node24>> {
         read_kwg(game_config, &graph.kwg, format.kbwg)
+    }
+
+    fn read_named_graph(
+        game_config: &game_config::GameConfig,
+        graph: &NamedWordGraph,
+        format: &WordGraphFormat,
+    ) -> error::Returns<kwg::Kwg<kwg::Node24>> {
+        let bytes = whole_file::read_whole(&graph.kwg)?;
+        graph_of(game_config, &graph.kwg, bytes, format.kbwg)
     }
 
     fn lean(arm: &EitherArm) -> bool {

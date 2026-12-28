@@ -197,7 +197,22 @@ pub fn read_kwg(
     path: &str,
     kbwg: bool,
 ) -> error::Returns<kwg::Kwg<kwg::Node24>> {
-    let kwg = kwg::kbwg_from_bytes_alloc(read_to_end(&mut make_reader(path)?)?, kbwg)?;
+    graph_of(
+        game_config,
+        path,
+        read_to_end(&mut make_reader(path)?)?,
+        kbwg,
+    )
+}
+
+// a word graph's bytes, read from path, as the graph the rules generate on
+pub fn graph_of(
+    game_config: &game_config::GameConfig,
+    path: &str,
+    bytes: Vec<u8>,
+    kbwg: bool,
+) -> error::Returns<kwg::Kwg<kwg::Node24>> {
+    let kwg = kwg::kbwg_from_bytes_alloc(bytes, kbwg)?;
     refuse_a_wider_graph(&kwg, game_config, path)?;
     // the graph these rules generate on, made of it if it is of another kind
     movegen::into_graph_for_rules(game_config, kwg)
