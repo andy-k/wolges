@@ -1531,8 +1531,8 @@ where
         self.positional_most = (self.positional.as_ref()).map_or(0, |term| term.most(game_config));
         self.exact_rows.clear();
         self.kept.clear();
-        if !choices.kept_leaves.is_empty() {
-            let next_player = (game_state.turn + 1) % players;
+        let next_player = (game_state.turn + 1) % players;
+        if !choices.kept_leaves.is_empty() && next_player != game_state.turn {
             self.keep(KeptLeaves::listed(next_player, choices.kept_leaves));
         }
         self.initial_game_state.clone_from(game_state);
@@ -2554,7 +2554,10 @@ where
                 if ply == 1 {
                     self.reply_equity = Some(picked);
                 }
-            } else if ply == 1 && infer::bag_size(&self.game_state.board_tiles, game_config) > 0 {
+            } else if ply == 1
+                && self.game_state.turn != self.initial_game_state.turn
+                && infer::bag_size(&self.game_state.board_tiles, game_config) > 0
+            {
                 let Some(reply) = self.reply_at_ply_one::<LEAN, _, _, _>(
                     game_config,
                     graphs,
@@ -4829,6 +4832,82 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert!(from_packed.kept.is_empty());
+    }
+
+    // in a game of one, the ply after a candidate is the mover's own, on the
+    // rack its candidate left it: each candidate of an iteration rolls out as
+    // it does in an iteration of its own
+    #[test]
+    fn a_player_alone_plays_on_from_the_rack_its_candidate_left() {
+        let mut game_config = game_config::make_english_game_config();
+        let game_config::GameConfig::Static(rules) = &mut game_config;
+        rules.num_players = 1;
+        let kwg = std::sync::Arc::new(kwg_of(&[1, 5, 9, 14, 18, 19, 20]));
+        let vocab = crate::movegen::Vocab::bare(&kwg)
+            .with_tables(Some(std::sync::Arc::new(anagrams::ArmTables::None)));
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let mut game_state = game_state::GameState::new(&game_config);
+        game_state.reset_and_draw_tiles(&game_config, &mut DefaultRng::seed_from_u64(1));
+        let mut field = movegen::KurniaMoveGenerator::new(&game_config);
+        field
+            .gen_moves_unfiltered_lean(&movegen::GenMovesParams {
+                board_snapshot: &movegen::BoardSnapshot::new(
+                    &game_state.board_tiles,
+                    &game_config,
+                    &vocab,
+                    &klv,
+                ),
+                rack: &game_state.current_player().rack,
+                max_gen: 20,
+                num_exchanges_by_this_player: 0,
+                pass_policy: movegen::PassPolicy::AsACandidate,
+                dynamic_leaves: None,
+            })
+            .unwrap();
+        let mut simmer = Simmer::new(
+            &game_config,
+            RolloutPolicy {
+                positional: None,
+                endgame_search: None,
+                emptying_search: None,
+                exact_emptying: false,
+                exact_split: 0,
+            },
+        )
+        .unwrap();
+        let begin = |simmer: &mut Simmer| {
+            let choices = SimChoices {
+                num_sim_plies: 3,
+                report_win_prob: false,
+                kept_leaves: &[(vec![1], 1.0)],
+                packed: &[],
+                opponents_pass: false,
+            };
+            t_prepare(simmer, &game_config, &game_state, &choices).unwrap();
+            simmer.reseed(5);
+            t_prepare_iteration(simmer, None).unwrap();
+        };
+        let rolled = |simmer: &mut Simmer, play| {
+            t_simulate_lean(simmer, &game_config, &vocab, &klv, play).unwrap();
+            (
+                simmer.plies_played().to_vec(),
+                simmer.final_equity_spread().unwrap(),
+            )
+        };
+        let mut alone = Vec::new();
+        for candidate in &field.plays {
+            begin(&mut simmer);
+            alone.push(rolled(&mut simmer, &candidate.play));
+        }
+        begin(&mut simmer);
+        for (candidate, alone) in field.plays.iter().zip(&alone) {
+            let (plies, spread) = rolled(&mut simmer, &candidate.play);
+            assert_eq!(spread, alone.1);
+            assert!(
+                (plies.iter().zip(&alone.0)).all(|(a, b)| (a.score, a.tiles) == (b.score, b.tiles))
+            );
+        }
+        assert!(alone.len() > 10);
     }
 
     #[test]
