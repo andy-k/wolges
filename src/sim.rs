@@ -832,6 +832,11 @@ where
         self.engine.give_id(stream, Some(id));
     }
 
+    // whether more plays can be added
+    pub(crate) fn room_for_plays(&mut self, more: usize) -> bool {
+        self.plays.try_reserve(more).is_ok() && self.engine.room_for_plays(more)
+    }
+
     // its stream, rolled out from the next iteration on
     pub fn add(
         &mut self,

@@ -1996,6 +1996,11 @@ where
     }
 
     #[inline]
+    pub(crate) fn room_for_plays(&mut self, more: usize) -> bool {
+        self.candidates.try_reserve(more).is_ok()
+    }
+
+    #[inline]
     pub fn add_play(&mut self, play_index: usize) -> u64 {
         let stream_id = self.next_stream_id;
         self.next_stream_id += 1;
