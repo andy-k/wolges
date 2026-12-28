@@ -112,6 +112,18 @@ pub trait PageKind: GameKind {
         seen: (&mut interned::Interned, &mut Vec<u8>),
     ) -> error::Returns<bool>;
 
+    // the same, made on from part till told to pause: whether it is done and
+    // no memory was refused, none while it is not done; a game may make it
+    // whole
+    fn list_part<N: kwg::Node, L: kwg::Node>(
+        moves: &mut Self::Moves,
+        params: &movegen::GenMovesParams<'_, N, L>,
+        seen: (&mut interned::Interned, &mut Vec<u8>),
+        _: (&mut movegen::GenPart, infer::Pause<'_>),
+    ) -> error::Returns<Option<bool>> {
+        Self::list(moves, params, seen).map(Some)
+    }
+
     // what pruning a word graph leaves behind it, let go
     fn let_go_of_prune(_: &mut Self::Moves) {}
 }
@@ -133,41 +145,75 @@ impl<G: movegen::LaneBits + 'static, const JUMPS: bool, const ANY_SIDE: bool> Pa
     fn list<N: kwg::Node, L: kwg::Node>(
         moves: &mut Self::Moves,
         params: &movegen::GenMovesParams<'_, N, L>,
-        (seen, key): (&mut interned::Interned, &mut Vec<u8>),
+        seen: (&mut interned::Interned, &mut Vec<u8>),
     ) -> error::Returns<bool> {
-        let mut refused = false;
+        Ok(list_words(moves, params, seen, None)?.unwrap_or(false))
+    }
+
+    fn list_part<N: kwg::Node, L: kwg::Node>(
+        moves: &mut Self::Moves,
+        params: &movegen::GenMovesParams<'_, N, L>,
+        seen: (&mut interned::Interned, &mut Vec<u8>),
+        part: (&mut movegen::GenPart, infer::Pause<'_>),
+    ) -> error::Returns<Option<bool>> {
+        list_words(moves, params, seen, Some(part))
+    }
+
+    fn let_go_of_prune(moves: &mut Self::Moves) {
+        moves.let_go_of_prune();
+    }
+}
+
+// Words's list, whole or in part
+fn list_words<
+    G: movegen::LaneBits,
+    const JUMPS: bool,
+    const ANY_SIDE: bool,
+    N: kwg::Node,
+    L: kwg::Node,
+>(
+    moves: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+    params: &movegen::GenMovesParams<'_, N, L>,
+    (seen, key): (&mut interned::Interned, &mut Vec<u8>),
+    part: Option<(&mut movegen::GenPart, infer::Pause<'_>)>,
+) -> error::Returns<Option<bool>> {
+    let mut refused = false;
+    if !part.as_ref().is_some_and(|(part, _)| part.begun()) {
         seen.clear();
-        // a play seen is one of the same equity, placement, score, and tiles
-        let mut dedup = |equity: equity::Equity, play: &movegen::Play| match play {
-            movegen::Play::Exchange { .. } => true,
-            movegen::Play::Place {
-                down,
-                lane,
-                idx,
-                word,
-                score,
-            } => {
-                key.clear();
-                key.extend_from_slice(&equity.raw().to_le_bytes());
-                key.extend([*down as u8, *lane as u8, *idx as u8]);
-                key.extend_from_slice(&score.raw().to_le_bytes());
-                let tiles = key.len();
-                key.extend_from_slice(word);
-                key[tiles..].sort_unstable();
-                match seen.add(key) {
-                    Some((_, new)) => new,
-                    None => {
-                        refused = true;
-                        false
-                    }
+    }
+    let game_config = params.board_snapshot.game_config;
+    // a play seen is one of the same equity, placement, score, and tiles
+    let mut dedup = |equity: equity::Equity, play: &movegen::Play| match play {
+        movegen::Play::Exchange { .. } => true,
+        movegen::Play::Place {
+            down,
+            lane,
+            idx,
+            word,
+            score,
+        } => {
+            key.clear();
+            key.extend_from_slice(&equity.raw().to_le_bytes());
+            key.extend([*down as u8, *lane as u8, *idx as u8]);
+            key.extend_from_slice(&score.raw().to_le_bytes());
+            let tiles = key.len();
+            key.extend_from_slice(word);
+            key[tiles..].sort_unstable();
+            match seen.add(key) {
+                Some((_, new)) => new,
+                None => {
+                    refused = true;
+                    false
                 }
             }
-        };
+        }
+    };
+    let mut generate = |moves: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>| {
         moves.gen_moves_filtered_lean_walked::<movegen::OncePerScore, _, _>(
             params,
             movegen::PlacePredicate::AcceptAll,
             klv::AdjustLeave::Identity,
-            match params.board_snapshot.game_config.game_rules() {
+            match game_config.game_rules() {
                 game_config::GameRules::Classic | game_config::GameRules::Woadwage => {
                     movegen::EquityPredicate::AcceptAll
                 }
@@ -175,13 +221,16 @@ impl<G: movegen::LaneBits + 'static, const JUMPS: bool, const ANY_SIDE: bool> Pa
                     movegen::EquityPredicate::Dyn(&mut dedup)
                 }
             },
-        )?;
-        Ok(!refused)
-    }
-
-    fn let_go_of_prune(moves: &mut Self::Moves) {
-        moves.let_go_of_prune();
-    }
+        )
+    };
+    let done = match part {
+        Some(part) => moves.gen_in_parts(game_config, part, generate)?,
+        None => {
+            generate(moves)?;
+            true
+        }
+    };
+    Ok((done || refused).then_some(!refused))
 }
 
 #[derive(serde::Serialize)]
@@ -241,6 +290,7 @@ pub struct Page<K: PageKind> {
     // and the table loaded again or evicted takes them along
     infer_tables: std::sync::Mutex<Option<HeldInfer>>,
     draw_values: std::sync::Mutex<DrawValueRoom>,
+    analyze_jobs: std::sync::Mutex<Jobs<AnalyzeJob<K>>>,
     draw_value_jobs: std::sync::Mutex<Jobs<DrawValueJob<K>>>,
     inferences: std::sync::Mutex<Inferences<K>>,
     infer_pairs: std::sync::Mutex<Jobs<InferPairJob>>,
@@ -317,6 +367,7 @@ impl<K: PageKind> Page<K> {
             late_kwgs: Default::default(),
             infer_tables: Default::default(),
             draw_values: std::sync::Mutex::new(empty_draw_value_room()),
+            analyze_jobs: Default::default(),
             draw_value_jobs: Default::default(),
             inferences: Default::default(),
             infer_pairs: Default::default(),
@@ -741,6 +792,24 @@ type ThreatsRoom<K> = threats::ThreatsRoom<<K as GameKind>::Moves>;
 
 impl<K: PageKind> Page<K> {
     pub fn analyze(&self, req_str: &str) -> Result<String, String> {
+        self.whole(self.analyze_job(req_str)?)
+    }
+
+    // analyze_new: analyze in steps (Job)
+    pub fn analyze_new(&self, req_str: &str) -> Result<u32, String> {
+        let job = self.analyze_job(req_str)?;
+        (self.analyze_jobs.lock().map_err(err_to_str)?).hold(Some(Box::new(job)))
+    }
+
+    pub fn analyze_step(&self, handle: u32, req_str: &str) -> Result<String, String> {
+        self.step_on(&self.analyze_jobs, handle, req_str)
+    }
+
+    pub fn analyze_free(&self, handle: u32) -> Result<(), String> {
+        self.free_job(&self.analyze_jobs, handle)
+    }
+
+    fn analyze_job(&self, req_str: &str) -> Result<AnalyzeJob<K>, String> {
         let req = serde_json::from_str::<AnalyzeRequest>(req_str).map_err(err_to_str)?;
         let kwg = self.kwg(&req.lexicon)?;
         let klv = self.klv(&req.leave)?;
@@ -762,50 +831,122 @@ impl<K: PageKind> Page<K> {
             ));
         }
 
-        let mut taken = Taken::<AnalyzeRoom>::from(&game_config.analyze_rooms)?;
-        let room = &mut *taken;
-        let kibitzer = &mut room.kibitzer;
-        kibitzer
+        let mut room = (game_config.analyze_rooms.lock().map_err(err_to_str)?)
+            .pop()
+            .unwrap_or_default();
+        (room.kibitzer)
             .prepare_of::<ScorerOf<K>>(&game_config, &req.rack, &req.board_tiles)
             .map_err(wolges_err)?;
+        let move_generator = game_config.own_generator()?;
+        Ok(AnalyzeJob {
+            kwg,
+            klv,
+            game_config,
+            move_generator,
+            req,
+            room,
+            part: movegen::GenPart::default(),
+            written: None,
+        })
+    }
+}
 
-        let mut move_generator = game_config.lend()?;
-        let vocab_view = movegen::Vocab::bare(&kwg.kwg);
-        let board_snapshot = &movegen::BoardSnapshot::new(
-            &kibitzer.board_tiles,
-            &game_config,
-            &vocab_view,
-            &klv.klv,
-        );
+// analyze: its request read, the plays being listed, then, in steps, as much
+// of the answer as is written and the plays it holds
+struct AnalyzeJob<K: PageKind> {
+    kwg: std::sync::Arc<CachedKwg>,
+    klv: std::sync::Arc<CachedKlv>,
+    game_config: std::sync::Arc<CachedRules<K>>,
+    move_generator: K::Moves,
+    req: AnalyzeRequest,
+    room: AnalyzeRoom,
+    part: movegen::GenPart,
+    written: Option<(TryWriter, usize)>,
+}
 
-        let listed = K::list(
-            &mut move_generator,
-            &movegen::GenMovesParams {
-                board_snapshot,
-                rack: &req.rack,
-                max_gen: req.max_gen,
-                num_exchanges_by_this_player: req.exchanges,
-                pass_policy: if req.pass_as_candidate {
+impl<K: PageKind> Job<K> for AnalyzeJob<K> {
+    const NAME: &'static str = "analyze";
+
+    fn go_on(
+        &mut self,
+        _: &Page<K>,
+        pause: Option<infer::Pause<'_>>,
+    ) -> Result<Option<String>, String> {
+        let moves = &mut self.move_generator;
+        if self.written.is_none() {
+            let vocab_view = movegen::Vocab::bare(&self.kwg.kwg);
+            let params = movegen::GenMovesParams {
+                board_snapshot: &movegen::BoardSnapshot::new(
+                    &self.room.kibitzer.board_tiles,
+                    &self.game_config,
+                    &vocab_view,
+                    &self.klv.klv,
+                ),
+                rack: &self.req.rack,
+                max_gen: self.req.max_gen,
+                num_exchanges_by_this_player: self.req.exchanges,
+                pass_policy: if self.req.pass_as_candidate {
                     movegen::PassPolicy::AsACandidate
                 } else {
                     movegen::PassPolicy::OnlyWhenForced
                 },
                 dynamic_leaves: None,
-            },
-            (&mut room.seen, &mut room.key),
-        )
-        .map_err(wolges_err)?;
-        if !listed || move_generator.out_of_memory() {
+            };
+            let seen = (&mut self.room.seen, &mut self.room.key);
+            let listed = match pause {
+                None => K::list(moves, &params, seen).map(Some),
+                Some(pause) => K::list_part(moves, &params, seen, (&mut self.part, pause)),
+            };
+            let Some(listed) = listed.map_err(wolges_err)? else {
+                return Ok(None);
+            };
+            if !listed || moves.out_of_memory() {
+                return_error!(OUT_OF_MEMORY.to_string());
+            }
+        }
+        let Some(pause) = pause else {
+            let plays = ValuedPlaysJson::<K>(moves.plays(), PhantomData);
+            let json = try_json_kept(&self.game_config, &plays)?;
+            return json.map(Some).ok_or_else(|| OUT_OF_MEMORY.into());
+        };
+        let (writer, at) = self.written.get_or_insert_with(|| {
+            let list = Vec::new();
+            let refused = false;
+            (TryWriter { list, refused }, 0)
+        });
+        let plays = moves.plays();
+        while let Some(play) = plays.get(*at) {
+            writer.list_next(*at).map_err(err_to_str)?;
+            let play = ValuedPlayJson::<K>::from(play);
+            serde_json::to_writer(&mut *writer, &play).map_err(err_to_str)?;
+            *at += 1;
+            if !writer.refused && infer::paused_after(*at, Some(pause)) {
+                return Ok(None);
+            }
+        }
+        writer.list_end(*at).map_err(err_to_str)?;
+        if writer.refused {
             return_error!(OUT_OF_MEMORY.to_string());
         }
+        String::from_utf8(std::mem::take(&mut writer.list))
+            .map(Some)
+            .map_err(err_to_str)
+    }
 
-        match try_json_kept(
-            &game_config,
-            &ValuedPlaysJson::<K>(move_generator.plays(), PhantomData),
-        )? {
-            Some(json) => Ok(json),
-            None => Err(OUT_OF_MEMORY.into()),
+    // the plays listed, sorted, and written, each a third
+    fn walked(&self) -> f64 {
+        match &self.written {
+            None => self.part.walked() * 2.0 / 3.0,
+            Some((_, at)) => {
+                let plays = self.move_generator.plays().len().max(1);
+                (2.0 + *at as f64 / plays as f64) / 3.0
+            }
         }
+    }
+
+    fn let_go(self, _: &Page<K>) {
+        self.game_config.give_back(self.move_generator);
+        keep_room(&self.game_config.analyze_rooms, self.room);
     }
 }
 
@@ -1729,6 +1870,18 @@ impl std::io::Write for TryWriter {
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+impl TryWriter {
+    // a json list's opening or comma, before its entry at
+    fn list_next(&mut self, at: usize) -> std::io::Result<()> {
+        std::io::Write::write_all(self, if at == 0 { b"[" } else { b"," })
+    }
+
+    // its end, after at entries
+    fn list_end(&mut self, at: usize) -> std::io::Result<()> {
+        std::io::Write::write_all(self, if at == 0 { b"[]" } else { b"]" })
     }
 }
 
@@ -10547,6 +10700,54 @@ mod tests {
         };
         assert_eq!(passes(true), 1);
         assert_eq!(passes(false), 0);
+    }
+
+    // analyze_step to its end answers as analyze does, to the letter, however
+    // short each step, with others' jobs on the way
+    #[test]
+    fn an_analyze_in_steps_answers_as_one_whole() {
+        for (lexicon, rules, jumbled) in [
+            ("steps-analyze", "CrosswordGame", false),
+            ("steps-analyze-jumbled", "WordSmog", true),
+        ] {
+            many_lexicon(lexicon, jumbled);
+            let empty = serde_json::to_string(&vec![vec![0i8; 15]; 15]).unwrap();
+            for (board, count, pass) in [
+                (cat_board(), 1, false),
+                (cat_board(), 9, true),
+                (cat_board(), usize::MAX, false),
+                (empty.clone(), 9, false),
+                (empty, usize::MAX, true),
+            ] {
+                let request = format!(
+                    r#"{{"rack":[{A},{C},{E},{S},{T},0,0],"board":{board},"count":{count},"lexicon":"{lexicon}","leave":"noleave","rules":"{rules}","exchanges":0,"pass_as_candidate":{pass}}}"#,
+                );
+                let whole = page().analyze(&request).unwrap();
+                let step = |handle| timed(|| page().analyze_step(handle, r#"{"ms":0}"#));
+                let [handle, other] = [0; 2].map(|_| page().analyze_new(&request).unwrap());
+                let mut walked = 0.0;
+                let last = loop {
+                    step(other).unwrap_or_default();
+                    let answer = step(handle).unwrap();
+                    let told = report(&answer);
+                    if told["done"] == true {
+                        break answer;
+                    }
+                    assert!((walked..=1.0).contains(&told["walked"].as_f64().unwrap()));
+                    walked = told["walked"].as_f64().unwrap();
+                };
+                // a short list is sorted and written in one step
+                assert!(count < 10 || walked > 0.0, "{rules} {count}");
+                assert!(
+                    last == format!(r#"{{"done":true,"walked":1.0,"answer":{whole}}}"#),
+                    "{rules} {count}"
+                );
+                assert_eq!(step(handle), Err(format!("analyze {handle} is done")));
+                for job in [handle, other] {
+                    page().analyze_free(job).unwrap();
+                }
+            }
+        }
     }
 
     // a sim's draws are its seed's, stratified or not: two sims of one seed
