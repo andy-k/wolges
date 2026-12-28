@@ -15962,12 +15962,16 @@ impl BagHeap {
     }
 }
 
-// how many plies deep calls go within calls: a ply valued takes up to 7 kB of
-// a thread's 2 MiB stack and 3.5 kB of a wasm's 1 MiB, one walked up to 3 kB.
+// how many plies deep calls go within calls: a quarter of a thread's stack,
+// 1 MiB in a wasm and 2 MiB elsewhere, by the most measured for a ply of it.
 // Past them the first go on the heap (use_heap), and a reply model's and a
-// line's walk from snapshots (reply_apart, LaterWalk)
-const CALLED_PLIES: usize = 64;
-const WALKED_PLIES: usize = 96;
+// line's walk, which has a quarter of its own, from snapshots (reply_apart,
+// LaterWalk)
+const PLIES: usize = if cfg!(target_family = "wasm") {
+    (1 << 20) / 4 / 3552
+} else {
+    (2 << 20) / 4 / 6992
+};
 
 struct NeedBagHeapValue;
 
@@ -16094,9 +16098,7 @@ where
     // exchanges that long to come
     #[inline(always)]
     fn use_heap(&self, board: &[u8], bag: usize, made: [i16; 2]) -> bool {
-        self.heap.is_some()
-            || self.ply >= CALLED_PLIES
-            || long_finite_exchanges(self.gc, board, bag, made)
+        self.heap.is_some() || self.ply >= PLIES || long_finite_exchanges(self.gc, board, bag, made)
     }
 
     fn heap_in_bag(
@@ -17321,7 +17323,7 @@ where
         play: Option<&movegen::Play>,
         orders: Option<(usize, usize)>,
     ) -> error::Returns<()> {
-        if w.plies >= WALKED_PLIES {
+        if w.plies >= PLIES {
             return self.group_walk_later(pos, w, orders);
         }
         w.plies += 1;
@@ -17839,7 +17841,7 @@ where
         let was_exact = std::mem::replace(&mut self.exact, true);
         let found = if r.calls.is_some() {
             self.reply_answered(r, (d, gained), (a, b, out), (walk, asks))
-        } else if d >= WALKED_PLIES {
+        } else if d >= PLIES {
             self.reply_apart(r, (d, gained), (a, b, out), (walk, asks))
         } else {
             self.reply_node_here(r, (d, gained), (a, b, out), (walk, asks))
