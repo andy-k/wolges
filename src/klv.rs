@@ -616,9 +616,10 @@ impl<L: kwg::Node> Klv<L> {
     // not given here is one it values at 0
     #[inline]
     pub fn for_each_tally_leave(&self, num_tiles: usize, f: impl FnMut(&[u8], i32)) {
-        self.for_each_tally_leave_up_to(num_tiles, usize::MAX, f);
+        self.for_each_tally_leave_up_to(num_tiles, usize::from(u8::MAX), f);
     }
 
+    // the same, of at most max_len tiles, no more than a tally counts of one
     pub(crate) fn for_each_tally_leave_up_to(
         &self,
         num_tiles: usize,
@@ -633,7 +634,7 @@ impl<L: kwg::Node> Klv<L> {
     #[inline]
     pub fn revalued(&self, num_tiles: usize, mut value_of: impl FnMut(&[u8], i32) -> i32) -> Self {
         let mut leaves = self.leaves.clone();
-        self.for_each_tally_index_up_to(num_tiles, usize::MAX, |tally, idx| {
+        self.for_each_tally_index_up_to(num_tiles, usize::from(u8::MAX), |tally, idx| {
             leaves[idx as usize] = value_of(tally, self.leaves[idx as usize]);
         });
         Self {
@@ -739,20 +740,29 @@ pub fn read_leaves_alloc<L: kwg::Node>(buf: &[u8]) -> error::Returns<Vec<(bites:
         leaves: Vec<(bites::Bites, f32)>,
     }
     // the graph was counted: it does not loop, and holds one leave a value.
+    // The nodes the word is of wait in a list, however long the word
     fn iter<L: kwg::Node>(env: &mut Env<'_, L>, mut p: i32) {
+        let mut before = Vec::new();
         loop {
-            let node = env.kwg.node_in_run(p);
+            let mut node = env.kwg.node_in_run(p);
             env.word.push(node.tile());
             if node.accepts() {
                 let value = env.values[env.leaves.len()];
                 env.leaves.push((env.word[..].into(), value));
             }
             if node.arc_index() != 0 {
-                iter(env, node.arc_index());
+                before.push(p);
+                p = node.arc_index();
+                continue;
             }
             env.word.pop();
-            if node.is_end() {
-                break;
+            while node.is_end() {
+                let Some(last) = before.pop() else {
+                    return;
+                };
+                p = last;
+                node = env.kwg.node_in_run(p);
+                env.word.pop();
             }
             p += 1;
         }
@@ -1665,7 +1675,11 @@ impl MultiLeaves {
                     env.rack_tally[tile as usize] -= 1;
                     env.num_kept += 1;
                     if node.accepts() {
-                        env.unread[env.num_kept as usize] -= 1;
+                        // a table with a leave twice, in two orders, takes one
+                        // more off than there are: the bound is then only
+                        // loose
+                        let unread = &mut env.unread[env.num_kept as usize];
+                        *unread = unread.wrapping_sub(1);
                         let leave_val = env
                             .adjust_leave_value
                             .apply_validated(env.klv.leave(idx).raw());
