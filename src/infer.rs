@@ -156,7 +156,7 @@ impl SheetPart {
 // the nodes, or the blank choices, a sheet's walk takes before it asks whether
 // to pause
 const NODES_PAUSE_AFTER: u64 = if cfg!(test) { 1 << 4 } else { 1 << 13 };
-const BLANKS_PAUSE_AFTER: u64 = if cfg!(test) { 1 << 4 } else { 1 << 11 };
+const BLANKS_PAUSE_AFTER: u64 = if cfg!(test) { 1 << 4 } else { 1 << 10 };
 
 // a list to this length, each new entry this: false, told to pause before it
 // has them all
@@ -740,7 +740,7 @@ pub type Pause<'p> = &'p (dyn Fn() -> bool + Sync);
 
 // items put in order in place, from the step at on, which moves on: false,
 // once told to pause
-fn sort_in_steps<T>(
+pub(crate) fn sort_in_steps<T>(
     items: &mut [T],
     order: impl Fn(&T, &T) -> std::cmp::Ordering,
     (at, pause): (&mut usize, Pause<'_>),
@@ -775,13 +775,14 @@ fn sort_in_steps<T>(
 pub struct Partway {
     stage: Stage,
     sheet: SheetPart,
-    weighed: usize, // chunks of racks, or racks generated
-    racks: u64,     // racks weighed
+    weighed: usize,               // chunks of racks, or racks generated
+    generating: movegen::GenPart, // the next of those
+    racks: u64,                   // racks weighed
     g0: i32,
     kept: usize,            // racks whose keeps are weighed
     made: bool,             // the room to sum the keeps begun
-    rising: bool,           // weights_by_leave has met its leaves in order
-    summed: (usize, usize), // of sum_over_holders
+    rising: bool,           // the leaves so far each came after the last
+    summed: (usize, usize), // of sum_over_holders, or the leaves counted
     packed: usize,          // leaves
     carry: CarryAt,
 }
@@ -818,6 +819,7 @@ impl Partway {
             stage: Stage::Begin,
             sheet: SheetPart::default(),
             weighed: 0,
+            generating: movegen::GenPart::default(),
             racks: 0,
             g0: i32::MAX,
             made: false,
@@ -1163,8 +1165,9 @@ fn ln_share(ln_chance: f64, shares: usize) -> f64 {
 // best leave it could keep, from an entry no play reached. Made lean, by the
 // lean arm alone, so that a build that runs only that arm (the wasm) need not
 // carry the other; it then gives TIED for the leave of an exchange's rack that
-// could keep several worth the most. Given from, it starts at that rack, stops
-// when told to pause, and moves from on: whether every rack is weighed.
+// could keep several worth the most. Given from, how many racks are weighed,
+// it goes on with the tally scratch holds, stops when told to pause, and moves
+// from on: whether every rack is weighed.
 #[inline]
 pub fn weigh_racks_by_generation<
     const LEAN: bool,
@@ -1183,18 +1186,24 @@ pub fn weigh_racks_by_generation<
     scratch: &mut WeighScratch,
     (f, from): (
         &mut impl FnMut(u32, f64, i32, u32),
-        Option<(&mut usize, Pause<'_>)>,
+        Option<(&mut usize, &mut movegen::GenPart, Pause<'_>)>,
     ),
 ) -> error::Returns<bool> {
     let (lat, leave, ln_binom) = (is.lat, is.leave, is.ln_binom);
     let rack_size = lat.rack_size();
     let pool_size: usize = pool.iter().map(|&c| c as usize).sum();
     let ln_deals = ln_binom.ln_binom(pool_size, rack_size);
+    let begun = matches!(&from, Some((from, ..)) if **from > 0);
+    let next = std::mem::take(&mut scratch.cur);
     let left = scratch.begin(pool, &tiles, rack_size);
+    if begun {
+        scratch.cur = next;
+    } else {
+        fill_last(&scratch.avail, &mut scratch.cur, 0, left);
+    }
     let WeighScratch {
         avail,
         none_placed,
-        cap,
         cur,
         rack,
         rack_tiles,
@@ -1206,7 +1215,13 @@ pub fn weigh_racks_by_generation<
         MoveTiles::Exchanged(_) => &none_placed[..],
     };
     let passed = matches!(tiles, MoveTiles::Placed(placed) if placed.iter().all(|&c| c == 0));
-    let mut weigh = |drawn: &[u8]| -> error::Returns<()> {
+    let (from, mut parts) = match from {
+        Some((from, part, pause)) => (from, Some((part, pause))),
+        None => (&mut 0, None),
+    };
+    let pause = parts.as_ref().map(|&(_, pause)| pause);
+    // whether it is done, not left off
+    let mut weigh = |drawn: &[u8]| -> error::Returns<bool> {
         for (r, (&d, &p)) in rack.iter_mut().zip(drawn.iter().zip(placed)) {
             *r = d + p;
         }
@@ -1225,7 +1240,14 @@ pub fn weigh_racks_by_generation<
             pass_policy: movegen::PassPolicy::OnlyWhenForced,
             dynamic_leaves: None,
         };
-        move_generator.gen_best::<LEAN, _, _>(&params, None)?;
+        match &mut parts {
+            Some(parts) if LEAN => {
+                if !move_generator.gen_best_part(&params, (&mut *parts.0, parts.1))? {
+                    return Ok(false);
+                }
+            }
+            _ => move_generator.gen_best::<LEAN, _, _>(&params, None)?,
+        }
         let top = move_generator.plays().first().ok_or("no move generated")?;
         let mut best = match &top.play {
             movegen::Play::Exchange { tiles } if tiles.is_empty() => {
@@ -1264,23 +1286,20 @@ pub fn weigh_racks_by_generation<
             }
         };
         f(rank, ln_prior, best - value, kept);
-        Ok(())
+        Ok(true)
     };
-    let (from, pause) = match from {
-        Some((from, pause)) => (from, Some(pause)),
-        None => (&mut 0, None),
-    };
-    let mut before = *from;
-    let mut found = Ok(true);
-    each_tally_of_size(avail, cap, 0, left, cur, &mut |drawn| {
-        if before > 0 {
-            before -= 1;
-        } else if matches!(found, Ok(true)) {
-            found = weigh(drawn).map(|()| !pause.is_some_and(|pause| pause()));
-            *from += 1;
+    loop {
+        if !weigh(cur)? {
+            return Ok(false);
         }
-    });
-    found
+        *from += 1;
+        if !next_tally(avail, cur) {
+            return Ok(true);
+        }
+        if pause.is_some_and(|pause| pause()) {
+            return Ok(false);
+        }
+    }
 }
 
 // the census sheet for the pool on this board: every multiset of the pool, the
@@ -1944,14 +1963,16 @@ fn generates_each_rack<N: kwg::Node>(
 }
 
 // a rack's best play's equity, as move generation's first values it (a pass
-// only when it has no other play), in points; its tiles written in rack_tiles
+// only when it has no other play), in points; its tiles written in rack_tiles.
+// None where its plays, made in parts, are told to pause
 #[inline]
 fn best_generated<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     tally: &[u8],
     rack_tiles: &mut Vec<u8>,
-) -> error::Returns<f64> {
+    part: Option<(&mut movegen::GenPart, Pause<'_>)>,
+) -> error::Returns<Option<f64>> {
     rack_tiles.clear();
     for (tile, &count) in (0u8..).zip(tally) {
         rack_tiles.extend(std::iter::repeat_n(tile, usize::from(count)));
@@ -1964,10 +1985,17 @@ fn best_generated<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
         pass_policy: movegen::PassPolicy::OnlyWhenForced,
         dynamic_leaves: None,
     };
-    move_generator.gen_best::<true, _, _>(&params, None)?;
-    Ok(move_generator.plays().first().map_or(0.0, |best| {
+    let done = match part {
+        Some(part) => move_generator.gen_best_part(&params, part)?,
+        None => {
+            move_generator.gen_best::<true, _, _>(&params, None)?;
+            true
+        }
+    };
+    let value = move_generator.plays().first().map_or(0.0, |best| {
         f64::from(best.equity.raw()) / f64::from(equity::SCALE)
-    }))
+    });
+    Ok(done.then_some(value))
 }
 
 // how many tiles a draw to kept takes: as many as fill the rack, or as many as
@@ -2058,12 +2086,18 @@ pub fn draw_value_generated_on<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     pause: Option<Pause<'_>>,
 ) -> error::Returns<bool> {
     let k = draw_size(board_snapshot.game_config, kept, bag)?;
-    room.prepare_on(
+    let mut part = std::mem::take(&mut at.generating);
+    let done = room.prepare_on(
         (kept, bag, k),
         at,
-        |tally| best_generated(move_generator, board_snapshot, tally, rack_tiles),
+        |tally| {
+            let part = pause.map(|pause| (&mut part, pause));
+            best_generated(move_generator, board_snapshot, tally, rack_tiles, part)
+        },
         &|_| pause.is_some_and(|pause| pause()),
-    )
+    );
+    at.generating = part;
+    done
 }
 
 // how far draw_value_listed_on is: the census sheet, then the draws read from
@@ -2151,7 +2185,7 @@ pub fn draw_value_listed_on<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
             } else {
                 best
             };
-            Ok(f64::from(best) / f64::from(equity::SCALE))
+            Ok(Some(f64::from(best) / f64::from(equity::SCALE)))
         },
         &|done| paused_after(done, pause),
     )
@@ -4030,7 +4064,10 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
                 value: move_value,
             },
             weigh,
-            (&mut add, pause.map(|pause| (&mut partway.weighed, pause))),
+            (
+                &mut add,
+                pause.map(|pause| (&mut partway.weighed, &mut partway.generating, pause)),
+            ),
         )?;
         partway.g0 = least_gap.get();
         partway.stage = if whole { Stage::Keep } else { Stage::Weigh };
@@ -4238,6 +4275,11 @@ fn next_tally(avail: &[u8], cur: &mut [u8]) -> bool {
     false
 }
 
+// whether each_weighed_rack weighs a pass, and goes on from the rack that it
+// stopped at; and where its next rack's plays are made in parts, told when to
+// pause
+type EachRack<'a> = (bool, bool, Option<(&'a mut movegen::GenPart, Pause<'a>)>);
+
 // a rack that could have made the move, as each_weighed_rack gives it: its
 // count of each tile; the ways to deal it from the tiles unseen; what it gives
 // up by the move against its best; and the ranks of the leaves it kept, more
@@ -4260,7 +4302,7 @@ pub fn each_weighed_rack<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     watcher_rack: &[u8],
     (play, held): (&movegen::Play, Held<'_>),
-    (weigh_passes, resumed): (bool, bool),
+    (weigh_passes, resumed, mut parts): EachRack<'_>,
     f: &mut impl FnMut(WeighedRack<'_>) -> error::Returns<bool>,
 ) -> error::Returns<bool> {
     let game_config = board_snapshot.game_config;
@@ -4351,7 +4393,14 @@ pub fn each_weighed_rack<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
             pass_policy: movegen::PassPolicy::OnlyWhenForced,
             dynamic_leaves: None,
         };
-        move_generator.gen_best::<true, _, _>(&params, None)?;
+        match &mut parts {
+            Some((part, pause)) => {
+                if !move_generator.gen_best_part(&params, (&mut **part, *pause))? {
+                    return Ok(false);
+                }
+            }
+            None => move_generator.gen_best::<true, _, _>(&params, None)?,
+        }
         if move_generator.out_of_memory() {
             return Err(Box::new(endgame::Refused));
         }
@@ -4441,20 +4490,37 @@ fn kept_leaves_by_rack<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     }
     let memory = tables.memory.clone();
     let memory = memory.as_ref();
+    if !resumed {
+        let known = match held {
+            Held::Known(known) => known,
+            _ => &[],
+        };
+        let all = count_racks::<M>(
+            board_snapshot.game_config,
+            (board_snapshot.board_tiles, watcher_rack),
+            (play, known),
+            weigh_passes,
+        )?;
+        endgame::room_in(memory, &mut racks, usize::try_from(all)?)?;
+    }
     if partway.stage == Stage::Weigh {
         let (g0, num_weighed) = (&mut partway.g0, &mut partway.racks);
+        let rising = &mut partway.rising;
+        let parts = pause.map(|pause| (&mut partway.generating, pause));
         let done = each_weighed_rack(
             tables,
             move_generator,
             board_snapshot,
             watcher_rack,
             (play, held),
-            (weigh_passes, resumed),
+            (weigh_passes, resumed, parts),
             &mut |weighed| {
                 *num_weighed += 1;
                 *g0 = (*g0).min(weighed.gap);
                 endgame::room_in(memory, &mut racks, weighed.kept.len())?;
                 let share = weighed.chance / weighed.kept.len() as f64;
+                let last = racks.last().map(|&(leave, ..)| leave);
+                *rising = *rising && matches!(weighed.kept, [leave] if last < Some(*leave));
                 racks.extend((weighed.kept.iter()).map(|&leave| (leave, weighed.gap, share)));
                 Ok(!pause.is_some_and(|pause| pause()))
             },
@@ -4478,23 +4544,30 @@ fn kept_leaves_by_rack<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
                 .then(a.1.cmp(&b.1))
                 .then(a.2.total_cmp(&b.2))
         };
-        match pause {
-            None => racks.sort_unstable_by(order),
-            Some(pause) => {
-                if !sort_in_steps(&mut racks, order, (&mut partway.kept, pause)) {
-                    *put_back = racks;
-                    return Ok(false);
-                }
+        let sorted = match pause {
+            _ if partway.rising => true,
+            None => {
+                racks.sort_unstable_by(order);
+                true
             }
+            Some(pause) => sort_in_steps(&mut racks, order, (&mut partway.kept, pause)),
+        };
+        // the leaves among them
+        let (at, count) = &mut partway.summed;
+        let mut counted = sorted;
+        while counted && *at < racks.len() {
+            let first = at
+                .checked_sub(1)
+                .is_none_or(|before| racks[before].0 != racks[*at].0);
+            *count += usize::from(first);
+            *at += 1;
+            counted = !paused_after(*at, pause);
         }
-        racks.dedup_by(|later, first| {
-            let same = (later.0, later.1) == (first.0, first.1);
-            if same {
-                first.2 += later.2;
-            }
-            same
-        });
-        let count = racks.chunk_by(|a, b| a.0 == b.0).count();
+        if !counted {
+            *put_back = racks;
+            return Ok(false);
+        }
+        let count = *count;
         leaves.room_in(memory, count, count * lat.rack_size())?;
         partway.stage = Stage::Pack;
     }
@@ -4510,8 +4583,11 @@ fn kept_leaves_by_rack<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
             }
         }
         partway.packed += racks.len();
-        let weight = (racks.iter())
-            .map(|&(_, gap, chance)| chance * fuzz_ln_weight(gap, g0, fuzz).exp())
+        let weight = (racks.chunk_by(|a, b| a.1 == b.1))
+            .map(|racks| {
+                let chance = (racks[1..].iter()).fold(racks[0].2, |sum, rack| sum + rack.2);
+                chance * fuzz_ln_weight(racks[0].1, g0, fuzz).exp()
+            })
             .sum::<f64>();
         if weight > 0.0 {
             lat.unrank_in_lattice(racks[0].0 as usize, kept);
@@ -5434,9 +5510,15 @@ mod tests {
                         .map(|(&kept, &drawn)| kept + drawn)
                         .collect::<Vec<_>>();
                     let mut tiles = Vec::new();
-                    let alone =
-                        best_generated(&mut move_generator, &board_snapshot, &rack, &mut tiles)
-                            .unwrap();
+                    let alone = best_generated(
+                        &mut move_generator,
+                        &board_snapshot,
+                        &rack,
+                        &mut tiles,
+                        None,
+                    )
+                    .unwrap()
+                    .unwrap();
                     if generate {
                         assert_eq!(value.value, alone, "{kept:?} {drawn:?}");
                     }

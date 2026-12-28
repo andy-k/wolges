@@ -888,6 +888,7 @@ struct WorkingBuffer<G: LaneBits, const BAG_TERM: bool, S: BoardStore> {
     ordered: ordered_join::Buffers,
     pool: PoolScratch,                          // the pool walks'
     spell: SpellPart,                           // a census walked in parts
+    window: Option<GenWindow>,                  // a generation made in parts
     used_tile_scores_shadowl: ShadowScores,     // for shadow_play_left
     used_tile_scores_shadowr: ShadowScores,     // for shadow_play_right
     rack_tally_shadowl: [u8; MAX_ALPHABET_LEN], // for shadow_play_left
@@ -997,6 +998,7 @@ impl<G: LaneBits, const BAG_TERM: bool, S: BoardStore> Clone for WorkingBuffer<G
             ordered: ordered_join::Buffers::new(),
             pool: PoolScratch::default(),
             spell: SpellPart::new(),
+            window: None,
             used_tile_scores_shadowl: self.used_tile_scores_shadowl.clone(),
             used_tile_scores_shadowr: self.used_tile_scores_shadowr.clone(),
             rack_tally_shadowl: self.rack_tally_shadowl,
@@ -1261,6 +1263,7 @@ impl<G: LaneBits, const BAG_TERM: bool, S: BoardStore> WorkingBuffer<G, BAG_TERM
             ordered: ordered_join::Buffers::new(),
             pool: PoolScratch::default(),
             spell: SpellPart::new(),
+            window: None,
             used_tile_scores_shadowl: ShadowScores::new(),
             used_tile_scores_shadowr: ShadowScores::new(),
             rack_tally_shadowl: [0u8; MAX_ALPHABET_LEN],
@@ -6580,6 +6583,127 @@ impl PoolPart {
     }
 }
 
+// a generation made in parts: the units a part goes through, a jumbled game's
+// multisets (JumbledMultisets.window's) or another's placements; how many of
+// the placements it has met; and the threshold the parts before left
+#[derive(Clone, Copy)]
+struct GenWindow {
+    from: u64,
+    to: u64,
+    met: u64,
+    threshold: equity::Equity,
+}
+
+// how far a generation made in parts is: the units gone through, how many the
+// next part takes (as many, for the next generation, as one that never paused
+// went through), whether it paused, the plays kept and their threshold, then
+// how far they are sorted
+pub struct GenPart {
+    from: u64,
+    size: u64,
+    paused: bool,
+    threshold: equity::Equity,
+    kept: Vec<ValuedMove>,
+    lists: PoolLists,
+    sorting: Option<usize>,
+}
+
+impl Default for GenPart {
+    fn default() -> Self {
+        Self {
+            from: 0,
+            size: 1,
+            paused: false,
+            threshold: equity::Equity::NEG_INFINITY,
+            kept: Vec::new(),
+            lists: PoolLists::default(),
+            sorting: None,
+        }
+    }
+}
+
+impl GenPart {
+    pub fn begun(&self) -> bool {
+        self.from != 0 || self.sorting.is_some()
+    }
+
+    // the units the next part goes through
+    pub fn window(&self) -> std::ops::Range<u64> {
+        self.from..self.from.saturating_add(self.size)
+    }
+
+    // those gone through: the next part is twice as long, or, told to pause, a
+    // quarter
+    pub fn go_on(&mut self, paused: bool) {
+        self.from = self.window().end;
+        self.paused |= paused;
+        self.size = match paused {
+            true => (self.size / 4).max(1),
+            false => self.size.saturating_mul(2),
+        };
+    }
+
+    // the best max_gen of the plays kept and these
+    pub fn keep(&mut self, max_gen: usize, plays: impl Iterator<Item = ValuedMove>) {
+        self.kept.extend(plays);
+        if self.kept.len() > max_gen {
+            self.kept.sort_unstable();
+            self.kept.truncate(max_gen);
+        }
+    }
+
+    // the equity below which a play is not among the best max_gen
+    pub fn floor(&self, max_gen: usize) -> equity::Equity {
+        match self.kept.iter().map(|valued| valued.equity).min() {
+            Some(least) if self.kept.len() >= max_gen => least,
+            _ => equity::Equity::NEG_INFINITY,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.kept.is_empty()
+    }
+
+    // every play is listed; and whether they are
+    pub fn end(&mut self) {
+        self.sorting = Some(0);
+    }
+
+    pub fn is_ended(&self) -> bool {
+        self.sorting.is_some()
+    }
+
+    // the plays sorted, the part new again; none, told to pause before that
+    pub fn sorted(&mut self, pause: infer::Pause<'_>) -> Option<Vec<ValuedMove>> {
+        let at = self.sorting.get_or_insert(0);
+        if !infer::sort_in_steps(&mut self.kept, Ord::cmp, (at, pause)) {
+            return None;
+        }
+        let size = match self.paused {
+            true => self.size,
+            false => self.window().end,
+        };
+        Some(
+            std::mem::replace(
+                self,
+                Self {
+                    size,
+                    ..Self::default()
+                },
+            )
+            .kept,
+        )
+    }
+
+    // how far it is, from 0 to 1: the plays listed, then sorted, each half
+    pub fn walked(&self) -> f64 {
+        match self.sorting {
+            None => 0.0,
+            Some(at) => 0.5 + at as f64 / (self.kept.len().max(1) as f64 * 3.0),
+        }
+    }
+}
+
 // a census walk in parts: the nodes it may yet enter, and the node a
 // part goes on from, from placement (counted in the order the walk takes them)
 // down path (the child each node takes, counted in the order it takes them),
@@ -7154,6 +7278,18 @@ impl JumbledMultisets {
             *end += 1;
             offset += usize::from(size);
         }
+    }
+
+    // a list's multisets out of the window taken off its ends: how many there
+    // were before it and after
+    #[inline]
+    fn trim(&self, list: &mut std::ops::Range<usize>) -> (u64, u64) {
+        let all = list.len() as u64;
+        let before = self.window.start.saturating_sub(self.seen).min(all);
+        let to = (self.window.end.saturating_sub(self.seen)).clamp(before, all);
+        list.end = list.start + to as usize;
+        list.start += before as usize;
+        (before, all - to)
     }
 
     // where list i lies in by_size
@@ -8248,8 +8384,30 @@ fn gen_jumbled_place_moves_walk<
                     env.idx_left = idx_l;
                     env.idx_right = idx_r + 1;
                     env.num_played = num_played;
+                    let jumbled = &mut env.params.jumbled;
+                    let mut list = jumbled.list(lists_start + num_played as usize);
+                    let mut after = 0;
+                    match WALK {
+                        // its loop counts those in the window
+                        JUMBLED_BEST_PER_RACK_TILES => {
+                            let before = jumbled.trim(&mut list);
+                            jumbled.seen += before.0;
+                            after = before.1;
+                        }
+                        JUMBLED_EVERY_ARRANGEMENT | JUMBLED_ONCE_PER_SCORE
+                            if jumbled.window.end != u64::MAX =>
+                        {
+                            if jumbled.seen > jumbled.window.end {
+                                return;
+                            }
+                            let all = list.len() as u64;
+                            jumbled.trim(&mut list);
+                            jumbled.seen += all;
+                        }
+                        _ => {}
+                    }
                     let mut fixed = 0i32;
-                    if WALK != JUMBLED_EVERY_ARRANGEMENT {
+                    if WALK != JUMBLED_EVERY_ARRANGEMENT && !list.is_empty() {
                         let mut word_multiplier = 1i32;
                         let mut perpendicular = 0i32;
                         for idx in idx_l..=idx_r {
@@ -8326,22 +8484,12 @@ fn gen_jumbled_place_moves_walk<
                     let mut base = 0i32;
                     let mut weighed = false;
                     env.square_bounded = false;
-                    let list = lists_start + num_played as usize;
                     let elsewhere = WALK == JUMBLED_ONCE_PER_RACK_TILES
                         && env.params.jumbled.through.is_some_and(|through| {
                             through < idx_l
                                 || through > idx_r
                                 || env.params.board_strip[through as usize] != 0
                         });
-                    let mut list = env.params.jumbled.list(list);
-                    if WALK == JUMBLED_BEST_PER_RACK_TILES {
-                        // none of them before the window
-                        let jumbled = &mut env.params.jumbled;
-                        let before = jumbled.window.start.saturating_sub(jumbled.seen);
-                        let before = before.min(list.len() as u64);
-                        jumbled.seen += before;
-                        list.start += before as usize;
-                    }
                     for which in list {
                         let at = env.params.jumbled.by_size[which];
                         if WALK == JUMBLED_BEST_PER_RACK_TILES {
@@ -8508,6 +8656,9 @@ fn gen_jumbled_place_moves_walk<
                         if stops_walk(env.params.threshold) {
                             return;
                         }
+                    }
+                    if WALK == JUMBLED_BEST_PER_RACK_TILES {
+                        env.params.jumbled.seen += after;
                     }
                 }
                 let next = idx_r + 1;
@@ -12308,6 +12459,18 @@ pub trait Moves: Sized + Send + 'static {
         lanes: Option<(u128, u128)>,
     ) -> error::Returns<()>;
 
+    // gen_best on every lane by the lean arm, made on from part till told to
+    // pause: whether it is done; a game may make it whole all the same
+    #[inline(always)]
+    fn gen_best_part<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        params: &GenMovesParams<'_, N, L>,
+        _: (&mut GenPart, infer::Pause<'_>),
+    ) -> error::Returns<bool> {
+        self.gen_best::<true, N, L>(params, None)?;
+        Ok(true)
+    }
+
     // gen_best on every lane, refused where the limit has no room for it
     fn gen_best_within<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
         &mut self,
@@ -12765,6 +12928,16 @@ impl<G: LaneBits + 'static, const JUMPS: bool, const ANY_SIDE: bool> Moves
             (true, Some((rows, cols))) => self.gen_moves_unfiltered_lanes_lean(params, rows, cols),
             (false, Some((rows, cols))) => self.gen_moves_unfiltered_lanes(params, rows, cols),
         }
+    }
+
+    fn gen_best_part<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        params: &GenMovesParams<'_, N, L>,
+        part: (&mut GenPart, infer::Pause<'_>),
+    ) -> error::Returns<bool> {
+        self.gen_in_parts(params.board_snapshot.game_config, part, |moves| {
+            moves.gen_moves_unfiltered_lean(params)
+        })
     }
 
     #[inline(always)]
@@ -14418,6 +14591,62 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         Ok(())
     }
 
+    // what generate generates (by the lean arm), made on from part till told
+    // to pause: whether it is done, its plays then as generate leaves them
+    pub fn gen_in_parts(
+        &mut self,
+        game_config: &game_config::GameConfig,
+        (part, pause): (&mut GenPart, infer::Pause<'_>),
+        mut generate: impl FnMut(&mut Self) -> error::Returns<()>,
+    ) -> error::Returns<bool> {
+        let by_multiset = matches!(game_config.game_rules(), game_config::GameRules::Jumbled);
+        while part.sorting.is_none() {
+            let window = part.window();
+            let w = &mut self.working_buffer;
+            std::mem::swap(&mut w.jumbled, &mut part.lists.0);
+            w.jumbled.held = !w.jumbled.kept.is_empty();
+            if by_multiset {
+                w.jumbled.window = window.clone();
+            }
+            w.window = Some(GenWindow {
+                from: window.start,
+                to: window.end,
+                met: 0,
+                threshold: part.threshold,
+            });
+            self.plays = std::mem::take(&mut part.kept);
+            let generated = generate(self);
+            part.kept = std::mem::take(&mut self.plays);
+            let w = &mut self.working_buffer;
+            w.jumbled.window = 0..u64::MAX;
+            w.jumbled.seen = 0;
+            w.jumbled.held = false;
+            std::mem::swap(&mut w.jumbled, &mut part.lists.0);
+            w.jumbled.splits.out_of_memory = part.lists.0.splits.out_of_memory;
+            let gone = w.window.take();
+            generated?;
+            if self.out_of_memory() {
+                *part = GenPart::default();
+                return Ok(true);
+            }
+            let gone = gone.ok_or("a generation lost its window")?;
+            part.threshold = gone.threshold;
+            if gone.met <= gone.to {
+                part.sorting = Some(0);
+                break;
+            }
+            let paused = pause();
+            part.go_on(paused);
+            if paused {
+                return Ok(false);
+            }
+        }
+        let sorted = part.sorted(pause);
+        let done = sorted.is_some();
+        self.plays = sorted.unwrap_or_default();
+        Ok(done)
+    }
+
     // every play of at most a rack's tiles placeable from the tiles of pool
     // (blanks among them as 0). Each way of designating blanks is its own
     // play. found(down, lane, idx, word, score) is called once for each play;
@@ -15440,7 +15669,9 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             current_threshold: || threshold.get(),
         }) {}
         (working_buffer.lane_rows, working_buffer.lane_cols) = lanes_before;
-        self.plays = selected.finish(params, working_buffer, &multi_leaves);
+        self.plays = selected
+            .finish(params, working_buffer, &multi_leaves)
+            .into_sorted_vec();
         working_buffer.multi_leaves = multi_leaves;
         None
     }
@@ -15570,7 +15801,10 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         equity_predicate: EquityPredicate<'_>,
         mut other: OtherLeaves<'_, L>,
     ) {
-        self.plays.clear();
+        let window = self.working_buffer.window;
+        if window.is_none() {
+            self.plays.clear();
+        }
         if params.max_gen == 0 {
             return;
         }
@@ -15605,6 +15839,10 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
                 .get()
                 .max(equity::Equity::new(working_buffer.jumbled.floor)),
         );
+
+        if let Some(window) = window {
+            threshold.set(threshold.get().max(window.threshold));
+        }
 
         let mut selected = CappedMoves {
             kept: K::from_vec(std::mem::take(&mut self.plays)),
@@ -15756,7 +15994,21 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             }
         }
         working_buffer.ordered = ordered;
-        self.plays = selected.finish(params, working_buffer, &multi_leaves);
+        self.plays = match &mut working_buffer.window {
+            None => selected
+                .finish(params, working_buffer, &multi_leaves)
+                .into_sorted_vec(),
+            Some(window) => {
+                window.met = window.met.max(working_buffer.jumbled.seen);
+                window.threshold = threshold.get();
+                match window.met > window.to {
+                    true => selected.kept.into_vec(),
+                    false => selected
+                        .finish(params, working_buffer, &multi_leaves)
+                        .into_vec(),
+                }
+            }
+        };
         working_buffer.multi_leaves = multi_leaves;
     }
 
@@ -16153,6 +16405,8 @@ trait Kept {
     fn replace_worst(&mut self, candidate: ValuedMove) -> bool;
     fn worst_equity(&self) -> equity::Equity;
     fn into_sorted_vec(self) -> Vec<ValuedMove>;
+    // the same in any order
+    fn into_vec(self) -> Vec<ValuedMove>;
 }
 
 struct KeptHeap(std::collections::BinaryHeap<ValuedMove>, bool);
@@ -16202,6 +16456,11 @@ impl Kept for KeptHeap {
     fn into_sorted_vec(self) -> Vec<ValuedMove> {
         self.0.into_sorted_vec()
     }
+
+    #[inline(always)]
+    fn into_vec(self) -> Vec<ValuedMove> {
+        self.0.into_vec()
+    }
 }
 
 // for a cap of one: the best so far, and the list it gives back
@@ -16213,8 +16472,8 @@ struct KeptOne {
 impl Kept for KeptOne {
     #[inline(always)]
     fn from_vec(mut plays: Vec<ValuedMove>) -> Self {
-        plays.clear();
-        Self { best: None, plays }
+        let best = plays.pop();
+        Self { best, plays }
     }
 
     #[inline(always)]
@@ -16253,6 +16512,11 @@ impl Kept for KeptOne {
     fn into_sorted_vec(mut self) -> Vec<ValuedMove> {
         self.plays.extend(self.best);
         self.plays
+    }
+
+    #[inline(always)]
+    fn into_vec(self) -> Vec<ValuedMove> {
+        self.into_sorted_vec()
     }
 }
 
@@ -16334,7 +16598,7 @@ impl<K: Kept> CappedMoves<'_, '_, K> {
         params: &GenMovesParams<'_, N, L>,
         buffer: &mut WorkingBuffer<G, BAG_TERM, S>,
         leaves: &klv::MultiLeaves,
-    ) -> Vec<ValuedMove> {
+    ) -> K {
         let board = params.board_snapshot;
         if self.threshold.get()
             <= best_exchange_equity::<BAG_TERM>(
@@ -16386,7 +16650,7 @@ impl<K: Kept> CappedMoves<'_, '_, K> {
             );
         }
         buffer.jumbled.splits.out_of_memory |= self.kept.refused();
-        self.kept.into_sorted_vec()
+        self.kept
     }
 }
 
@@ -17717,9 +17981,25 @@ fn kurnia_gen_place_moves_iter_lean<
             | game_config::GameRules::JumbledWoadwage
             | game_config::GameRules::Woadwage => false,
         };
+    let by_multiset = matches!(game_config.game_rules(), game_config::GameRules::Jumbled);
     std::iter::from_fn(move || match working_buffer.placement_order.pop() {
         Some((equity, idx)) => {
             if can_accept(equity::Equity::new(equity)) {
+                if let Some(window) = &mut working_buffer.window {
+                    let past = if by_multiset {
+                        working_buffer.jumbled.seen > window.to
+                    } else {
+                        window.met += 1;
+                        if window.met <= window.from {
+                            return Some(());
+                        }
+                        window.met > window.to
+                    };
+                    if past {
+                        working_buffer.placement_order.clear();
+                        return None;
+                    }
+                }
                 let placement = working_buffer.found_placements[idx as usize].clone();
                 working_buffer.bounds_at = idx as usize * 2 * bounds_stride;
                 gen_place_moves_at_lean::<D, JOIN, _, _, _, _, _, _, _>(GenPlaceMovesAtParams {

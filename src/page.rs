@@ -1151,7 +1151,7 @@ struct DrawValueJob<K: PageKind> {
 // tables of its rules and leave table, kept for the next call as infer keeps
 // them
 enum ValuedBy {
-    Generation(simmer::Drawing),
+    Generation(Box<simmer::Drawing>),
     Sheet(Box<ValuedBySheet>),
 }
 
@@ -1291,7 +1291,7 @@ impl<K: PageKind> Page<K> {
             || (game_config.supports(game_config::Op::Inference).is_err())
             || infer::draw_value_generates(&game_config, &vocab, (&kept, &unseen, k), &mut ways);
         let by = if generate {
-            ValuedBy::Generation(simmer::Drawing::begin())
+            ValuedBy::Generation(Box::new(simmer::Drawing::begin()))
         } else {
             let (held, filling) = self.take_infer_tables((req.rules, req.leave), &game_config)?;
             ValuedBy::Sheet(Box::new(ValuedBySheet {

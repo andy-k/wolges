@@ -7439,7 +7439,7 @@ fn infer_one_move<K: LeaveKind, N: kwg::Node, L: kwg::Node>(
             &board_snapshot,
             &watcher_rack,
             (&play, Held::Any),
-            (true, false),
+            (true, false, None),
             &mut |weighed| {
                 racks.push((lat.rank(weighed.rack)?, weighed.chance.ln(), weighed.gap));
                 Ok(true)

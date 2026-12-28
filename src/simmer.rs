@@ -230,8 +230,10 @@ pub struct DrawValueRoom {
 }
 
 // how far a prepare of a DrawValueRoom is: the draws valued, all of them or
-// not yet, and of those the ones added up
+// not yet, and of those the ones added up; and the next draw's plays, where
+// they are made in parts
 pub struct Drawing {
+    pub(crate) generating: movegen::GenPart,
     ways: u128, // of the draws valued
     drawn: bool,
     added: usize,
@@ -244,6 +246,7 @@ impl Drawing {
         // as a sum of floats begins
         let none = std::iter::empty::<f64>().sum();
         Self {
+            generating: movegen::GenPart::default(),
             ways: 0,
             drawn: false,
             added: 0,
@@ -279,19 +282,21 @@ impl DrawValueRoom {
         leave: &[u8],
         bag: &[u8],
         k: u8,
-        value_of: impl FnMut(&[u8]) -> error::Returns<f64>,
+        mut value_of: impl FnMut(&[u8]) -> error::Returns<f64>,
     ) -> error::Returns<()> {
+        let value_of = |rack: &[u8]| value_of(rack).map(Some);
         self.prepare_on((leave, bag, k), &mut Drawing::begin(), value_of, &|_| false)?;
         Ok(())
     }
 
     // prepare_by, going on from where drawing is until paused, given how many
-    // draws are done, says to pause: whether it is done
+    // draws are done, says to pause, or a rack has no value yet: whether it is
+    // done
     pub fn prepare_on(
         &mut self,
         (leave, bag, k): (&[u8], &[u8], u8),
         drawing: &mut Drawing,
-        mut value_of: impl FnMut(&[u8]) -> error::Returns<f64>,
+        mut value_of: impl FnMut(&[u8]) -> error::Returns<Option<f64>>,
         paused: &impl Fn(usize) -> bool,
     ) -> error::Returns<bool> {
         self.ways = None;
@@ -331,7 +336,10 @@ impl DrawValueRoom {
                     for ((held, &kept), &drawn) in rack.iter_mut().zip(leave).zip(draw) {
                         *held = kept + drawn;
                     }
-                    values.push(value_of(rack)?);
+                    let Some(value) = value_of(rack)? else {
+                        return Ok(false);
+                    };
+                    values.push(value);
                     draws.extend_from_slice(draw);
                     weights.push(match (w.clone(), all.clone()) {
                         // a draw's ways are part of all's, so their sum fits
