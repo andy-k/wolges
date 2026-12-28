@@ -1,24 +1,13 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use std::io::Write;
-use wolges::{error, game_config, kibitzer, klv, kwg, movegen};
+use wolges::{
+    error, game_config,
+    kibitzer::{self, Question},
+    klv, kwg, movegen,
+};
 
 use wolges::game_args;
-
-// tile numbering follows alphabet order (not necessarily unicode order).
-// rack: array of numbers. 0 for blank, 1 for A.
-// board: 2D array of numbers. 0 for empty, 1 for A, -1 for blank-as-A.
-// count: maximum number of moves returned.
-// (note: equal moves are not stably sorted;
-//  different counts may tie-break the last move differently.)
-#[derive(serde::Deserialize)]
-struct Question {
-    rack: Vec<u8>,
-    #[serde(rename = "board")]
-    board_tiles: Vec<Vec<i8>>,
-    #[serde(rename = "count")]
-    max_gen: usize,
-}
 
 #[derive(clap::Parser)]
 #[command(
@@ -96,9 +85,6 @@ fn answer<N: kwg::Node + Send + Sync + 'static>(
     lean: bool,
     question: &Question,
 ) -> error::Returns<serde_json::Value> {
-    let mut kibitzer = kibitzer::Kibitzer::new();
-    kibitzer.prepare(game_config, &question.rack, &question.board_tiles)?;
-
     let vocab = movegen::Vocab::new(
         game_config,
         kwg,
@@ -109,27 +95,7 @@ fn answer<N: kwg::Node + Send + Sync + 'static>(
         },
     )?;
 
-    let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
-    let board_snapshot =
-        &movegen::BoardSnapshot::new(&kibitzer.board_tiles, game_config, &vocab, klv);
-    move_generator.gen_moves_unfiltered(&movegen::GenMovesParams {
-        board_snapshot,
-        rack: &question.rack,
-        max_gen: question.max_gen,
-        num_exchanges_by_this_player: 0,
-        pass_policy: movegen::PassPolicy::OnlyWhenForced,
-        dynamic_leaves: None,
-    })?;
-    moves_json(&move_generator.plays)
-}
-
-#[inline]
-fn moves_json(plays: &[movegen::ValuedMove]) -> error::Returns<serde_json::Value> {
-    let result = plays
-        .iter()
-        .map(|x| x.into())
-        .collect::<Vec<kibitzer::JsonPlayWithEquity>>();
-    Ok(serde_json::to_value(result)?)
+    kibitzer::answer::<movegen::KurniaMoveGenerator, _, _>(game_config, &vocab, klv, question)
 }
 
 #[cfg(test)]
@@ -202,7 +168,7 @@ mod tests {
                 dynamic_leaves: None,
             })
             .unwrap();
-        let ret = moves_json(&move_generator.plays).unwrap();
+        let ret = kibitzer::moves_json(&move_generator.plays).unwrap();
         let moves = ret.as_array().unwrap();
         let mut seen = [false; 2];
         for one in moves {
