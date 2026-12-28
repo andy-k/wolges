@@ -5,6 +5,7 @@ use super::{error, game_config, infer, movegen, play_scorer};
 // an inference of a move: the leaves its player may have kept, their weights
 // summing to 1, and after an exchange (or a pass weighed) the racks they may
 // hold now, each whole; shared with what is given them, never copied
+#[derive(Clone)]
 pub struct Inferred {
     pub leaves: std::sync::Arc<infer::PackedLeaves>,
     pub racks: Option<std::sync::Arc<infer::ExchangeRacks>>,

@@ -1671,13 +1671,10 @@ struct InferTile {
     prior: f64,
 }
 
-// an inference's leaves and, after an exchange, the racks its mover may hold
-// now (the draw came before the tiles thrown back went in), each shared with
-// the sims given them
+// an inference held, which the sims given it share
 #[derive(Clone)]
 struct Inferred {
-    leaves: std::sync::Arc<infer::PackedLeaves>,
-    racks: Option<std::sync::Arc<infer::ExchangeRacks>>,
+    made: inferred::Inferred,
     // the tiles unseen after the move (a count each tile) and the tiles the
     // opponent's rack holds, as infer read them; none for an inference
     // imported without racks
@@ -1689,50 +1686,6 @@ type Inferences = Made<Inferred>;
 
 fn no_inference(handle: u32) -> String {
     format!("inference {handle}: none such, or freed")
-}
-
-// inference knows the observed play, but not the rack that made it. Check
-// coordinates and tile codes before the inference scores and tallies it.
-fn check_infer_play<K: PageKind>(
-    rules: &CachedRules<K>,
-    play: &movegen::Play,
-) -> Result<(), String> {
-    match play {
-        movegen::Play::Exchange { tiles } => {
-            let rack_size = rules.rack_size() as usize;
-            if tiles.len() > rack_size {
-                return Err(format!("play: at most {rack_size} tiles can be exchanged"));
-            }
-        }
-        movegen::Play::Place {
-            down,
-            lane,
-            idx,
-            word,
-            ..
-        } => {
-            let dim = rules.board_layout().dim();
-            let (lanes, width) = if *down {
-                (dim.cols, dim.rows)
-            } else {
-                (dim.rows, dim.cols)
-            };
-            if !(0..lanes).contains(lane)
-                || !(0..width).contains(idx)
-                || word.is_empty()
-                || word.len() > (width - *idx) as usize
-            {
-                return Err("play: word is outside the board".into());
-            }
-            if word
-                .iter()
-                .any(|&tile| (tile & 0x7f) >= rules.alphabet().len())
-            {
-                return Err("play: tile is outside the alphabet".into());
-            }
-        }
-    }
-    Ok(())
 }
 
 impl<K: PageKind> Page<K> {
@@ -1752,7 +1705,7 @@ impl<K: PageKind> Page<K> {
             game_config,
         } = self.tables(&req.lexicon, &req.leave, &req.rules)?;
         let play = req.play.to_play().map_err(|err| format!("play: {err}"))?;
-        check_infer_play(&game_config, &play)?;
+        inferred::check_play(&game_config, &play).map_err(wolges_err)?;
         let mut kibitzer = kibitzer::Kibitzer::new();
         kibitzer
             .prepare(&game_config, &req.rack, &req.board_tiles)
@@ -1784,33 +1737,14 @@ impl<K: PageKind> Page<K> {
             (&mut leaves, exchange.then_some(&mut carried)),
         )
         .map_err(wolges_err)?;
-        let racks = infer::ExchangeRacks::of(tables, &carried).map(std::sync::Arc::new);
+        let (mut placed_back, mut tiles) = (Vec::new(), Vec::new());
+        if challenged_off {
+            inferred::placed_tiles_of::<ScorerOf<K>>(&play, &mut placed_back);
+        }
+        let made = inferred::Inferred::of(tables, leaves, &carried, &placed_back, &mut tiles)
+            .map_err(wolges_err)?;
         drop(carried);
         drop(cached);
-        let placed = match &play {
-            movegen::Play::Place { word, .. } if challenged_off => (word.iter())
-                .filter(|&&tile| tile != 0)
-                .map(|&tile| if tile & 0x80 != 0 { 0 } else { tile })
-                .collect::<Vec<_>>(),
-            _ => Vec::new(),
-        };
-        if !placed.is_empty() {
-            let mut held = infer::PackedLeaves::new();
-            let mut tiles = Vec::new();
-            for i in 0..leaves.len() {
-                tiles.clear();
-                tiles.extend_from_slice(leaves.leave(i));
-                tiles.extend_from_slice(&placed);
-                tiles.sort_unstable();
-                held.push(&tiles, leaves.weight(i)).map_err(wolges_err)?;
-            }
-            leaves = held;
-        }
-        leaves.normalize();
-        let made = inferred::Inferred {
-            leaves: std::sync::Arc::new(leaves),
-            racks,
-        };
         let mut places = Vec::new();
         made.likeliest(req.list, &mut places);
         let listed = (places.iter())
@@ -1823,14 +1757,7 @@ impl<K: PageKind> Page<K> {
         // the tiles unseen after the play: those it placed are on the board,
         // but for a play challenged off
         let mut unseen = kibitzer.available_tally.clone();
-        if let movegen::Play::Place { word, .. } = play
-            && !challenged_off
-        {
-            for &tile in word.iter().filter(|&&tile| tile != 0) {
-                let tile = if tile & 0x80 != 0 { 0 } else { tile as usize };
-                unseen[tile] = unseen[tile].saturating_sub(1);
-            }
-        }
+        inferred::unseen_after_of::<ScorerOf<K>>(&mut unseen, &play, challenged_off);
         let num_unseen = unseen.iter().map(|&count| count as usize).sum::<usize>();
         let rack = (game_config.rack_size() as usize).min(num_unseen);
         let mut chances = Vec::new();
@@ -1844,8 +1771,7 @@ impl<K: PageKind> Page<K> {
         inferences.live.insert(
             handle,
             Inferred {
-                leaves: made.leaves,
-                racks: made.racks,
+                made,
                 read_for: Some((unseen, rack)),
             },
         );
@@ -1877,59 +1803,8 @@ impl<K: PageKind> Page<K> {
     // and each rack's weight (an f64 each, little-endian), every rack of the
     // rack's size in rank order
     pub fn infer_export(&self, handle: u32) -> Result<Vec<u8>, String> {
-        let Inferred { leaves, racks, .. } = (self
-            .inferences
-            .lock()
-            .map_err(err_to_str)?
-            .live
-            .get(&handle))
-        .cloned()
-        .ok_or_else(|| no_inference(handle))?;
-        let count = leaves.len();
-        let tiles = (0..count).map(|i| leaves.leave(i).len()).sum::<usize>();
-        let too_many = || "inference: too many leaves to export".to_string();
-        let header = [
-            u32::try_from(count).map_err(|_| too_many())?,
-            u32::try_from(tiles).map_err(|_| too_many())?,
-        ];
-        let racks_len = match &racks {
-            Some(racks) => (racks.weights().len().checked_mul(8))
-                .and_then(|len| len.checked_add(7 + racks.pool().len()))
-                .ok_or_else(too_many)?,
-            None => 0,
-        };
-        let len = (count.checked_mul(9))
-            .and_then(|len| {
-                len.checked_add(tiles)?
-                    .checked_add(8)?
-                    .checked_add(racks_len)
-            })
-            .ok_or_else(too_many)?;
         let mut bytes = Vec::new();
-        bytes.try_reserve_exact(len).map_err(|_| OUT_OF_MEMORY)?;
-        for n in header {
-            bytes.extend_from_slice(&n.to_le_bytes());
-        }
-        for i in 0..count {
-            let leave = leaves.leave(i);
-            bytes.push(u8::try_from(leave.len()).map_err(|_| too_many())?);
-        }
-        for i in 0..count {
-            bytes.extend_from_slice(leaves.leave(i));
-        }
-        for i in 0..count {
-            bytes.extend_from_slice(&leaves.weight(i).to_le_bytes());
-        }
-        if let Some(racks) = racks {
-            let small = |n: usize| u8::try_from(n).map_err(|_| too_many());
-            bytes.extend_from_slice(&[1, small(racks.rack_size())?, small(racks.pool().len())?]);
-            bytes.extend_from_slice(racks.pool());
-            let n = u32::try_from(racks.weights().len()).map_err(|_| too_many())?;
-            bytes.extend_from_slice(&n.to_le_bytes());
-            for &weight in racks.weights() {
-                bytes.extend_from_slice(&weight.to_le_bytes());
-            }
-        }
+        (self.inference_of(handle)?.made.write_bytes(&mut bytes)).map_err(wolges_err)?;
         Ok(bytes)
     }
 
@@ -1937,74 +1812,21 @@ impl<K: PageKind> Page<K> {
     // freed by infer_free, an exchange's racks with it where the bytes hold
     // them; bytes that do not add up are refused
     pub fn infer_import(&self, bytes: &[u8]) -> Result<u32, String> {
-        let wrong = || "infer_import: the bytes do not add up".to_string();
-        let (head, rest) = bytes.split_at_checked(8).ok_or_else(wrong)?;
-        let (count, tiles) = head.split_at(4);
-        let count = u32::from_le_bytes(count.try_into().map_err(|_| wrong())?) as usize;
-        let tiles = u32::from_le_bytes(tiles.try_into().map_err(|_| wrong())?) as usize;
-        let (lens, rest) = rest.split_at_checked(count).ok_or_else(wrong)?;
-        let (all, rest) = rest.split_at_checked(tiles).ok_or_else(wrong)?;
-        let (weights, more) = rest
-            .split_at_checked(count.checked_mul(8).ok_or_else(wrong)?)
-            .ok_or_else(wrong)?;
-        if lens.iter().map(|&len| len as usize).sum::<usize>() != tiles {
-            return Err(wrong());
-        }
-        // after the leaves, an exchange's racks, where the bytes go on
-        let racks = match more {
-            [] => None,
-            [1, rack_size, num_letters, more @ ..] => {
-                let (pool, more) = more
-                    .split_at_checked(*num_letters as usize)
-                    .ok_or_else(wrong)?;
-                let (n, more) = more.split_at_checked(4).ok_or_else(wrong)?;
-                let n = u32::from_le_bytes(n.try_into().map_err(|_| wrong())?) as usize;
-                if Some(more.len()) != n.checked_mul(8) {
-                    return Err(wrong());
-                }
-                let mut weights = Vec::new();
-                weights.try_reserve_exact(n).map_err(|_| OUT_OF_MEMORY)?;
-                weights.extend(
-                    more.as_chunks::<8>()
-                        .0
-                        .iter()
-                        .map(|w| f64::from_le_bytes(*w)),
-                );
-                Some(std::sync::Arc::new(
-                    infer::ExchangeRacks::from_weights(pool, *rack_size as usize, weights)
-                        .map_err(|e| format!("infer_import: {e}"))?,
-                ))
+        let made = inferred::Inferred::from_bytes(bytes).map_err(|err| {
+            if err.is::<std::collections::TryReserveError>() {
+                return OUT_OF_MEMORY.into();
             }
-            _ => return Err(wrong()),
-        };
-        let mut leaves = infer::PackedLeaves::new();
-        leaves
-            .try_reserve(count, tiles)
-            .map_err(|_| OUT_OF_MEMORY)?;
-        let mut start = 0;
-        for (&len, weight) in lens.iter().zip(weights.as_chunks::<8>().0) {
-            let end = start + len as usize;
-            let weight = f64::from_le_bytes(*weight);
-            leaves
-                .push(&all[start..end], weight)
-                .map_err(|e| format!("infer_import: {e}"))?;
-            start = end;
-        }
+            format!("infer_import: {err}")
+        })?;
         let mut inferences = self.inferences.lock().map_err(err_to_str)?;
         if inferences.live.try_reserve(1).is_err() {
             return Err(OUT_OF_MEMORY.into());
         }
         let handle = (inferences.made.checked_add(1)).ok_or("too many inferences made")?;
         inferences.made = handle;
-        let read_for = (racks.as_ref()).map(|racks| (racks.pool().to_vec(), racks.rack_size()));
-        inferences.live.insert(
-            handle,
-            Inferred {
-                leaves: std::sync::Arc::new(leaves),
-                racks,
-                read_for,
-            },
-        );
+        let read_for =
+            (made.racks.as_ref()).map(|racks| (racks.pool().to_vec(), racks.rack_size()));
+        inferences.live.insert(handle, Inferred { made, read_for });
         Ok(handle)
     }
 }
@@ -2051,12 +1873,9 @@ impl<K: PageKind> Page<K> {
             None => (inference.read_for.as_ref().ok_or_else(missing))?.1,
         };
         let (a, b) = (req.tiles[0] as usize, req.tiles[1] as usize);
-        let (held, prior) = inferred::Inferred {
-            leaves: inference.leaves,
-            racks: inference.racks,
-        }
-        .pair_chance(&unseen, rack, (a, b), &mut Vec::new())
-        .map_err(wolges_err)?;
+        let (held, prior) = (inference.made)
+            .pair_chance(&unseen, rack, (a, b), &mut Vec::new())
+            .map_err(wolges_err)?;
         serde_json::to_string(&InferTile { held, prior }).map_err(err_to_str)
     }
 }
@@ -2092,10 +1911,7 @@ impl<K: PageKind> Page<K> {
                 .0
                 .clone(),
         };
-        let made = inferred::Inferred {
-            leaves: inference.leaves,
-            racks: inference.racks,
-        };
+        let made = &inference.made;
         let found = made.find_leave(&req.tiles, &unseen, (&mut Vec::new(), &mut Vec::new()));
         let within = made.within(&req.tiles, &mut Vec::new());
         let (weight, reason) = match found {
@@ -2149,21 +1965,8 @@ impl<K: PageKind> Page<K> {
     ) -> Result<OpponentFields, String> {
         let made = match inferred {
             Some(handle) => {
-                let held = (self
-                    .inferences
-                    .lock()
-                    .map_err(err_to_str)?
-                    .live
-                    .get(&handle))
-                .cloned()
-                .ok_or_else(|| format!("inferred: {}", no_inference(handle)))?;
-                Some((
-                    handle,
-                    inferred::Inferred {
-                        leaves: held.leaves,
-                        racks: held.racks,
-                    },
-                ))
+                let held = (self.inference_of(handle)).map_err(|err| format!("inferred: {err}"))?;
+                Some((handle, held.made))
             }
             None => None,
         };
@@ -7845,6 +7648,7 @@ mod tests {
         };
         let handle = inferred();
         let leaves = page().inferences.lock().unwrap().live[&handle]
+            .made
             .leaves
             .clone();
         let from_handle = sim_of(
@@ -7946,7 +7750,7 @@ mod tests {
         );
         let handle = answer["handle"].as_u64().unwrap() as u32;
         let inferred = page().inferences.lock().unwrap().live[&handle].clone();
-        let whole = inferred.racks.clone().unwrap();
+        let whole = inferred.made.racks.clone().unwrap();
         let tiles_of = |counts: &[u8]| {
             (0u8..)
                 .zip(counts)
@@ -7984,6 +7788,7 @@ mod tests {
         let bytes = page().infer_export(handle).unwrap();
         let again = page().infer_import(&bytes).unwrap();
         let imported = page().inferences.lock().unwrap().live[&again]
+            .made
             .racks
             .clone()
             .unwrap();
