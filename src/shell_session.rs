@@ -1396,6 +1396,7 @@ where
     words_session: Option<Box<Session<K, LEAN>>>, // gcg words' own, kept for the next
     flipped: std::sync::Arc<std::sync::atomic::AtomicBool>, // jobs share it
     flipped_set: bool,    // said by a command or a flag, over a preset's
+    infer_until: Option<std::time::Instant>, // a bot's, to be done by
     threads: usize,       // what a sim, an inference, and a pre-endgame run on
     line_words: [LineWords; 2], // read's words as it rewrites them
     line_runs: Vec<commands::MoveRun>, // read's runs of words naming moves
@@ -2508,6 +2509,7 @@ where
             words_session: None,
             flipped: Default::default(),
             flipped_set: false,
+            infer_until: None,
             threads: parallelism::available(),
             line_words: std::array::from_fn(|_| LineWords::empty()),
             line_runs: Vec::new(),
@@ -8398,11 +8400,25 @@ where
         let mut end: Option<move_picker::MovePicker<kwg::Node24, kwg::Node24, K::Moves, LEAN>> =
             bot.end_picker()?;
         let sims = bot.simmer() && !(bag_empty && end.is_some());
-        let (kept, packed) = if sims {
-            self.sim_leaves()?
+        // inference has half the turn's time, and the sim what is left
+        let began = std::time::Instant::now();
+        self.infer_until = bot.turn_time()?.map(|time| began + time / 2);
+        let leaves = if sims {
+            self.sim_leaves()
         } else {
-            (Vec::new(), Vec::new())
+            Ok((Vec::new(), Vec::new()))
         };
+        let timed = self.infer_until.take().is_some();
+        let (kept, packed) = leaves?;
+        let mut rest = None;
+        if timed && let Some(time) = bot.time_ms {
+            let spent = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let left = std::num::NonZeroU64::new(time.get().saturating_sub(spent));
+            let mut bot = bot.clone();
+            bot.time_ms = Some(left.unwrap_or(std::num::NonZeroU64::MIN));
+            rest = Some(bot);
+        }
+        let bot = rest.as_ref().unwrap_or(bot);
         let klv = std::sync::Arc::clone(&self.klv);
         // the full racks' values a dynamic picker or a rollout pool reads
         let dynamic = if bot.dynamic() || bot.rollout_pool {
@@ -8966,25 +8982,65 @@ where
             &self.memory,
         )?;
         let mut next = infer::Carried::default();
+        let until = self.infer_until;
         for step in steps.drain(made.steps.len()..) {
-            let held = if step.known {
-                infer::Held::Kept(&made.carried, &step.put_back)
-            } else {
-                infer::Held::Any
+            let held = || {
+                if step.known {
+                    infer::Held::Kept(&made.carried, &step.put_back)
+                } else {
+                    infer::Held::Any
+                }
             };
-            infer::kept_leaves_carried_into(
-                tables,
-                &mut self.infer_generator,
-                &movegen::BoardSnapshot::new(&step.board, &self.game_config, walk, &self.klv),
-                &step.watcher,
-                (&step.play, held),
-                infer::InferOptions {
-                    fuzz: self.infer_fuzz,
-                    threads: self.threads,
-                    weigh_passes: self.weigh_passes,
-                },
-                (&mut left, Some(&mut next)),
-            )?;
+            let (fuzz, threads, weigh_passes) = (self.infer_fuzz, self.threads, self.weigh_passes);
+            let options = || infer::InferOptions {
+                fuzz,
+                threads,
+                weigh_passes,
+            };
+            let snapshot =
+                movegen::BoardSnapshot::new(&step.board, &self.game_config, walk, &self.klv);
+            if let Some(until) = until {
+                // in steps, given up once the share done says it will not be
+                // done by then
+                let began = std::time::Instant::now();
+                let look = until.saturating_duration_since(began) / 8;
+                let mut partway = infer::Partway::begin();
+                loop {
+                    let next_look = std::time::Instant::now() + look;
+                    let pause = move || std::time::Instant::now() >= next_look;
+                    if infer::kept_leaves_carried_in_steps(
+                        tables,
+                        &mut self.infer_generator,
+                        &snapshot,
+                        &step.watcher,
+                        (&step.play, held()),
+                        (options(), &mut partway, &pause),
+                        (&mut left, Some(&mut next)),
+                    )? {
+                        break;
+                    }
+                    let (done, all) = (partway.racks(), partway.all_racks());
+                    let late = std::time::Instant::now() >= until
+                        || (done > 0
+                            && began.elapsed().mul_f64(all as f64 / done as f64)
+                                > until.saturating_duration_since(began));
+                    if late {
+                        self.inferred_steps[mover] = Some(made);
+                        leaves.clear();
+                        return Ok(None);
+                    }
+                }
+            } else {
+                infer::kept_leaves_carried_into(
+                    tables,
+                    &mut self.infer_generator,
+                    &snapshot,
+                    &step.watcher,
+                    (&step.play, held()),
+                    options(),
+                    (&mut left, Some(&mut next)),
+                )?;
+            }
             if step.withdrawn {
                 next.clear();
             }

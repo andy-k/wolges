@@ -845,6 +845,7 @@ pub struct Partway {
     weighed: usize,               // chunks of racks, or racks generated
     generating: movegen::GenPart, // the next of those
     racks: u64,                   // racks weighed
+    all: u64,                     // racks to weigh, or more
     g0: i32,
     kept: usize,            // racks whose keeps are weighed
     made: bool,             // the room to sum the keeps begun
@@ -904,6 +905,7 @@ impl Partway {
             weighed: 0,
             generating: movegen::GenPart::default(),
             racks: 0,
+            all: 0,
             g0: i32::MAX,
             made: false,
             rising: true,
@@ -912,6 +914,12 @@ impl Partway {
             packed: 0,
             carry: CarryAt::begin(),
         }
+    }
+
+    // the racks to weigh, or more, 0 before they are counted
+    #[inline(always)]
+    pub fn all_racks(&self) -> u64 {
+        self.all
     }
 
     // the racks weighed so far
@@ -4149,6 +4157,7 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
             )
         }
     };
+    partway.all = num_racks as u64;
     // those holding what is known are fewer than these
     let fewer = matches!(held, Held::Known(known) if !known.is_empty());
     if partway.stage == Stage::Begin && !fewer {
