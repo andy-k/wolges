@@ -1919,9 +1919,14 @@ impl<M: movegen::Moves> Threats<M> {
         let mut said = if every.is_some() { now() } else { 0.0 };
         let unanswered = !self.all_listed && self.early.racks == 0;
         let shared = half.or(deadline);
+        let till = if unanswered || (draws && !self.all_listed) {
+            shared
+        } else {
+            deadline
+        };
         let weighs = weigh;
         let weigh = weigh
-            && match self.make_racks(if unanswered { shared } else { deadline }, now) {
+            && match self.make_racks(till, now) {
                 Ok(made) => made,
                 Err(_) if deadline.is_some() => {
                     self.out_of_memory = true;
@@ -1930,11 +1935,6 @@ impl<M: movegen::Moves> Threats<M> {
                 Err(e) => return Err(e),
             };
         let walked_to = if weigh {
-            let till = if unanswered || (draws && !self.all_listed) {
-                shared
-            } else {
-                deadline
-            };
             self.walk_lanes(tables, (till, stop), now, (every, &mut said, progress))?
         } else {
             None
