@@ -737,7 +737,7 @@ pub struct NamedWordGraph {
 pub struct WordGraphFormat {
     #[arg(long, help = "the word graph is a kbwg")]
     #[arg(overrides_with = "kbwg_twin")]
-    kbwg: bool,
+    pub(crate) kbwg: bool,
 }
 
 #[derive(clap::Args)]
