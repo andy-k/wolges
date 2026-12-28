@@ -108,6 +108,90 @@ pub fn opening_adjustment_of<S: play_scorer::Scores>(
             .count() as i32))
 }
 
+// how far a sheet that is filled in parts is
+#[derive(Default)]
+pub struct SheetPart {
+    made: bool,  // the sheet's room begun
+    begun: bool, // the walk
+    ended: bool,
+    lane: usize, // rows, then columns; or the whole board
+    lanes: usize,
+    from: u64,  // of the lane's multisets
+    share: f64, // of the lane walked
+    lists: movegen::PoolLists,
+    part: movegen::PoolPart,
+}
+
+impl SheetPart {
+    pub fn end(&mut self) {
+        self.ended = true;
+    }
+
+    // the share of the lanes gone through, each alike
+    fn walked(&self) -> f64 {
+        match (self.ended, self.lanes) {
+            (true, _) => 1.0,
+            (_, 0) => 0.0,
+            (_, lanes) => (self.lane as f64 + self.share) / lanes as f64,
+        }
+    }
+
+    // the lane it is at, as a walk's rows and columns
+    fn lane_bits(&self, rows: usize) -> (u128, u128) {
+        match self.lane.checked_sub(rows) {
+            None => (1 << self.lane, 0),
+            Some(col) => (0, 1 << col),
+        }
+    }
+
+    // on to the next lane
+    fn next(&mut self) {
+        self.lane += 1;
+        self.from = 0;
+        self.share = 0.0;
+    }
+}
+
+// the nodes, or the blank choices, a sheet's walk takes before it asks whether
+// to pause
+const NODES_PAUSE_AFTER: u64 = if cfg!(test) { 1 << 4 } else { 1 << 13 };
+const BLANKS_PAUSE_AFTER: u64 = if cfg!(test) { 1 << 4 } else { 1 << 11 };
+
+// a list to this length, each new entry this: false, told to pause before it
+// has them all
+#[inline(always)]
+fn grow<T: Copy>(
+    list: &mut Vec<T>,
+    to: usize,
+    with: T,
+    pause: Option<Pause<'_>>,
+) -> error::Returns<bool> {
+    match pause {
+        Some(pause) => grow_in_steps(list, to, with, pause),
+        None => {
+            list.resize(to, with);
+            Ok(true)
+        }
+    }
+}
+
+fn grow_in_steps<T: Copy>(
+    list: &mut Vec<T>,
+    to: usize,
+    with: T,
+    pause: Pause<'_>,
+) -> error::Returns<bool> {
+    const PAUSE_AFTER: usize = if cfg!(test) { 1 << 16 } else { 1 << 20 };
+    list.try_reserve_exact(to.saturating_sub(list.len()))?;
+    while list.len() < to {
+        list.resize(to.min(list.len() + PAUSE_AFTER), with);
+        if pause() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 #[inline]
 pub fn build_sheet_spell_once<
     N: kwg::Node,
@@ -120,9 +204,8 @@ pub fn build_sheet_spell_once<
     board_tiles: &[u8],
     tables: SpellTables<'_, N, L>,
     pool: SpellPool<'_>,
-    movegen_rack: &mut Vec<u8>,
-    blank_deltas: &mut Vec<(u8, i32)>,
-    sheet: &mut [i32],
+    (movegen_rack, blank_deltas): (&mut Vec<u8>, &mut Vec<(u8, i32)>),
+    (sheet, part): (&mut [i32], Option<(&mut SheetPart, Pause<'_>)>),
 ) -> error::Returns<u64> {
     let SpellTables {
         game_config,
@@ -147,6 +230,9 @@ pub fn build_sheet_spell_once<
     let opening = phase == BoardPhase::Opening;
     let vocab_view = graphs.with_tables(None);
     let board_snapshot = &movegen::BoardSnapshot::new(board_tiles, game_config, &vocab_view, klv);
+    let layout = game_config.board_layout();
+    let dim = layout.dim();
+    let (rows, cols) = (dim.rows as usize, dim.cols as usize);
     // jumbled, a multiset's arrangements on a span differ only in score and in
     // the opening's adjustment, which the walk weighs too, so each span offers
     // each multiset (and blank designation) once, at its best
@@ -163,43 +249,79 @@ pub fn build_sheet_spell_once<
         }
         let mut tally = [0u8; census::MAX_LETTERS];
         let tally = &mut tally[..unseen_tally.len()];
-        move_generator.pool_plays_best_window(
-            board_snapshot,
-            movegen_rack,
-            (u128::MAX, u128::MAX),
-            0..u64::MAX,
-            &mut movegen::PoolLists::default(),
-            |down, _, idx, word: &[u8], score: i32| {
-                if failure.is_some() {
-                    return;
-                }
-                let adjustment = if opening {
-                    match opening_adjustment(phase.clone(), game_config, down, idx, word) {
-                        Ok(value) => value,
-                        Err(error) => {
-                            failure = Some(error);
-                            return;
-                        }
-                    }
-                } else {
-                    0
-                };
-                n_cand += 1;
-                let score = score + adjustment;
-                let mut present = 0u64;
-                let mut size = 0;
-                for &tile in word {
-                    if tile != 0 {
-                        let letter = if tile & 0x80 != 0 { 0 } else { tile };
-                        tally[usize::from(letter)] += 1;
-                        present |= 1 << letter;
-                        size += 1;
+        let mut found = |down, _, idx, word: &[u8], score: i32| {
+            if failure.is_some() {
+                return;
+            }
+            let adjustment = if opening {
+                match opening_adjustment(phase.clone(), game_config, down, idx, word) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        failure = Some(error);
+                        return;
                     }
                 }
-                let slot = &mut sheet[lat.rank_present_in_lattice(present, tally, size) as usize];
-                *slot = (*slot).max(score);
-            },
-        );
+            } else {
+                0
+            };
+            n_cand += 1;
+            let score = score + adjustment;
+            let mut present = 0u64;
+            let mut size = 0;
+            for &tile in word {
+                if tile != 0 {
+                    let letter = if tile & 0x80 != 0 { 0 } else { tile };
+                    tally[usize::from(letter)] += 1;
+                    present |= 1 << letter;
+                    size += 1;
+                }
+            }
+            let slot = &mut sheet[lat.rank_present_in_lattice(present, tally, size) as usize];
+            *slot = (*slot).max(score);
+        };
+        let Some((part, pause)) = part else {
+            move_generator.pool_plays_best_window(
+                board_snapshot,
+                movegen_rack,
+                (u128::MAX, u128::MAX),
+                0..u64::MAX,
+                &mut movegen::PoolLists::default(),
+                found,
+            );
+            return failure.map_or(Ok(n_cand), Err);
+        };
+        let star = (1 << layout.star_row(), 1 << layout.star_col());
+        part.begun = true;
+        part.lanes = if opening { 1 } else { rows + cols };
+        while part.lane < part.lanes {
+            let lanes = if opening { star } else { part.lane_bits(rows) };
+            let to = part.from.saturating_add(BLANKS_PAUSE_AFTER);
+            let seen = move_generator.pool_plays_best_part(
+                board_snapshot,
+                movegen_rack,
+                movegen::PoolWindow {
+                    lanes,
+                    window: part.from..to,
+                },
+                BLANKS_PAUSE_AFTER,
+                (&mut part.lists, &mut part.part),
+                &mut found,
+            );
+            match part.part.stopped_at().or((seen > to).then_some(to)) {
+                Some(at) => {
+                    part.from = at;
+                    part.share = at as f64 / seen as f64;
+                }
+                None => {
+                    part.next();
+                    part.lists.clear();
+                }
+            }
+            if pause() {
+                return failure.map_or(Ok(n_cand), Err);
+            }
+        }
+        part.end();
         return failure.map_or(Ok(n_cand), Err);
     }
     movegen_rack.clear();
@@ -216,102 +338,131 @@ pub fn build_sheet_spell_once<
         pass_policy: movegen::PassPolicy::OnlyWhenForced,
         dynamic_leaves: None,
     };
-    play_scorer::fill_cross_words(board_snapshot, blank_deltas);
-    let num_crossed = blank_deltas.len();
-    let dim = game_config.board_layout().dim();
-    let num_placed = dim.rows.max(dim.cols) as usize;
+    let num_placed = rows.max(cols);
     // only Woadwage's walk scores a play as the recount does, and only its
     // plays are many enough to keep floors for
     let walk_scores = matches!(game_config.game_rules(), game_config::GameRules::Woadwage);
     let num_floors = if walk_scores { lat.len() } else { 0 };
-    blank_deltas.resize(num_crossed + num_placed + num_floors, (0, i32::MIN));
+    // the floors are kept from one part to the next
+    if !part.as_ref().is_some_and(|(part, _)| part.begun) {
+        play_scorer::fill_cross_words(board_snapshot, blank_deltas);
+        blank_deltas.resize(blank_deltas.len() + num_placed + num_floors, (0, i32::MIN));
+    }
+    let num_crossed = blank_deltas.len() - num_placed - num_floors;
     let (cross, rest) = blank_deltas.split_at_mut(num_crossed);
     let (placed, floors) = rest.split_at_mut(num_placed);
     let mut variants = census::BlankScratch::new(floors);
     let mut tally = [0u8; census::MAX_LETTERS];
     let tally = &mut tally[..unseen_tally.len()];
-    // the snapshot holds no tables, so the lean arm alone runs it
-    move_generator.gen_census_sheet_lean(
-        &params,
-        movegen::PlacePredicate::Dyn(&mut |down, lane, idx, word: &[u8], score: equity::Equity| {
-            if failure.is_some() {
-                return false;
-            }
-            n_cand += 1;
-            let adjustment = if opening {
-                match opening_adjustment(phase.clone(), game_config, down, idx, word) {
-                    Ok(value) => value,
-                    Err(error) => {
-                        failure = Some(error);
-                        return false;
-                    }
-                }
-            } else {
-                0
-            };
-            if walk_scores {
-                let mut present = 0u64;
-                let mut size = 0;
-                let mut blanked = false;
-                for &tile in word {
-                    if tile != 0 {
-                        let letter = tile & 0x7f;
-                        tally[usize::from(letter)] += 1;
-                        present |= 1 << letter;
-                        size += 1;
-                        blanked |= tile != letter;
-                    }
-                }
-                let at = lat.rank_present_in_lattice(present, tally, size) as usize;
-                // a play of no blank offers nothing its tiles' best earlier
-                // play, less what its blanks cost it, already holds in each
-                // cell
-                if !blanked && (size > rack_size || score.raw() + adjustment <= variants.floor(at))
-                {
+    let mut found = |down, lane, idx, word: &[u8], score: equity::Equity| {
+        if failure.is_some() {
+            return false;
+        }
+        n_cand += 1;
+        let adjustment = if opening {
+            match opening_adjustment(phase.clone(), game_config, down, idx, word) {
+                Ok(value) => value,
+                Err(error) => {
+                    failure = Some(error);
                     return false;
                 }
-                variants.at = (!blanked).then_some(at);
             }
-            let (real_score, num_placed) = play_scorer::score_and_blank_deltas_crossed(
-                board_snapshot,
-                cross,
-                down,
-                lane,
-                idx,
-                word,
+        } else {
+            0
+        };
+        if walk_scores {
+            let mut present = 0u64;
+            let mut size = 0;
+            let mut blanked = false;
+            for &tile in word {
+                if tile != 0 {
+                    let letter = tile & 0x7f;
+                    tally[usize::from(letter)] += 1;
+                    present |= 1 << letter;
+                    size += 1;
+                    blanked |= tile != letter;
+                }
+            }
+            let at = lat.rank_present_in_lattice(present, tally, size) as usize;
+            // a play of no blank offers nothing its tiles' best earlier
+            // play, less what its blanks cost it, already holds in each
+            // cell
+            if !blanked && (size > rack_size || score.raw() + adjustment <= variants.floor(at)) {
+                return false;
+            }
+            variants.at = (!blanked).then_some(at);
+        }
+        let (real_score, num_placed) = play_scorer::score_and_blank_deltas_crossed(
+            board_snapshot,
+            cross,
+            down,
+            lane,
+            idx,
+            word,
+            placed,
+        );
+        let real_score = equity::Equity::new(real_score + adjustment);
+        let placed = &mut placed[..num_placed];
+        let recorded = if walk_scores {
+            census::record_blank_variants::<true>(
+                lat,
+                sheet,
+                real_score,
                 placed,
-            );
-            let real_score = equity::Equity::new(real_score + adjustment);
-            let placed = &mut placed[..num_placed];
-            let recorded = if walk_scores {
-                census::record_blank_variants::<true>(
-                    lat,
-                    sheet,
-                    real_score,
-                    placed,
-                    unseen_tally,
-                    num_blanks_eff,
-                    &mut variants,
-                )
-            } else {
-                census::record_blank_variants::<false>(
-                    lat,
-                    sheet,
-                    real_score,
-                    placed,
-                    unseen_tally,
-                    num_blanks_eff,
-                    &mut variants,
-                )
-            };
-            if let Err(error) = recorded {
-                failure = Some(error);
+                unseen_tally,
+                num_blanks_eff,
+                &mut variants,
+            )
+        } else {
+            census::record_blank_variants::<false>(
+                lat,
+                sheet,
+                real_score,
+                placed,
+                unseen_tally,
+                num_blanks_eff,
+                &mut variants,
+            )
+        };
+        if let Err(error) = recorded {
+            failure = Some(error);
+        }
+        false // never keep the move
+    };
+    // the snapshot holds no tables, so the lean arm alone runs it
+    let Some((part, pause)) = part else {
+        move_generator.gen_census_sheet_lean(
+            &params,
+            movegen::PlacePredicate::Dyn(&mut found),
+            klv::AdjustLeave::Identity,
+            movegen::EquityPredicate::RejectAll,
+        )?;
+        return failure.map_or(Ok(n_cand), Err);
+    };
+    part.begun = true;
+    part.lanes = 1;
+    while part.lane < part.lanes {
+        let placements = move_generator.gen_census_sheet_part(
+            &params,
+            movegen::PlacePredicate::Dyn(&mut found),
+            (u128::MAX, u128::MAX),
+            NODES_PAUSE_AFTER,
+            &mut part.part,
+        );
+        // a joined game's placement is walked from each of its left ends
+        match part.part.stopped_in() {
+            Some((placement, end)) => {
+                let end = if walk_scores { end } else { 0 };
+                let within = f64::from(end) / (rack_size + 1) as f64;
+                part.share = (f64::from(placement) + within) / placements as f64;
             }
-            false // never keep the move
-        }),
-        klv::AdjustLeave::Identity,
-        movegen::EquityPredicate::RejectAll,
-    )?;
+            None => part.next(),
+        }
+        if pause() {
+            return failure.map_or(Ok(n_cand), Err);
+        }
+    }
+    part.end();
     match failure {
         Some(error) => Err(error),
         None => Ok(n_cand),
@@ -586,12 +737,51 @@ impl WeighScratch {
 
 pub type Pause<'p> = &'p (dyn Fn() -> bool + Sync);
 
+// items put in order in place, from the step at on, which moves on: false,
+// once told to pause
+fn sort_in_steps<T>(
+    items: &mut [T],
+    order: impl Fn(&T, &T) -> std::cmp::Ordering,
+    (at, pause): (&mut usize, Pause<'_>),
+) -> bool {
+    let half = items.len() / 2;
+    while *at < half + items.len().saturating_sub(1) {
+        // the heap made from its last parent back, then its greatest let out
+        let (mut from, end) = match at.checked_sub(half) {
+            None => (half - 1 - *at, items.len()),
+            Some(out) => {
+                let end = items.len() - 1 - out;
+                items.swap(0, end);
+                (0, end)
+            }
+        };
+        while let Some(child) = (2 * from + 1..end.min(2 * from + 3))
+            .max_by(|&a, &b| order(&items[a], &items[b]))
+            .filter(|&child| order(&items[from], &items[child]).is_lt())
+        {
+            items.swap(from, child);
+            from = child;
+        }
+        *at += 1;
+        if paused_after(*at, Some(pause)) {
+            return false;
+        }
+    }
+    true
+}
+
 // how far an inference is that InferTables holds the rest of
 pub struct Partway {
     stage: Stage,
-    weighed: usize, // chunks of racks
+    sheet: SheetPart,
+    weighed: usize, // chunks of racks, or racks generated
+    racks: u64,     // racks weighed
     g0: i32,
-    kept: usize, // racks weights_by_keep has done
+    kept: usize,            // racks whose keeps are weighed
+    made: bool,             // the room to sum the keeps begun
+    rising: bool,           // weights_by_leave has met its leaves in order
+    summed: (usize, usize), // of sum_over_holders
+    packed: usize,          // leaves
     carry: CarryAt,
 }
 
@@ -600,17 +790,55 @@ enum Stage {
     Begin,
     Weigh,
     Keep,
+    Pack,
     Carry,
+}
+
+// the racks, or the leaves, gone through before asking whether to pause
+const PAUSE_AFTER: usize = if cfg!(test) { 1 << 4 } else { 1 << 10 };
+
+// how many of these to go through at a time
+fn at_a_time(all: usize, pause: Option<Pause<'_>>) -> usize {
+    match pause {
+        Some(_) => PAUSE_AFTER,
+        None => all.max(1),
+    }
+}
+
+// whether to pause after so many of them
+#[inline(always)]
+fn paused_after(done: usize, pause: Option<Pause<'_>>) -> bool {
+    pause.is_some_and(|pause| done.is_multiple_of(PAUSE_AFTER) && pause())
 }
 
 impl Partway {
     pub fn begin() -> Self {
         Self {
             stage: Stage::Begin,
+            sheet: SheetPart::default(),
             weighed: 0,
+            racks: 0,
             g0: i32::MAX,
+            made: false,
+            rising: true,
             kept: 0,
+            summed: (0, 0),
+            packed: 0,
             carry: CarryAt::begin(),
+        }
+    }
+
+    // the racks weighed so far
+    #[inline(always)]
+    pub fn racks(&self) -> u64 {
+        self.racks
+    }
+
+    // the share of the board's plays listed, all where none need be
+    pub fn walked(&self) -> f64 {
+        match self.stage {
+            Stage::Begin => self.sheet.walked(),
+            Stage::Weigh | Stage::Keep | Stage::Pack | Stage::Carry => 1.0,
         }
     }
 }
@@ -868,7 +1096,8 @@ fn ln_share(ln_chance: f64, shares: usize) -> f64 {
 // best leave it could keep, from an entry no play reached. Made lean, by the
 // lean arm alone, so that a build that runs only that arm (the wasm) need not
 // carry the other; it then gives TIED for the leave of an exchange's rack that
-// could keep several worth the most.
+// could keep several worth the most. Given from, it starts at that rack, stops
+// when told to pause, and moves from on: whether every rack is weighed.
 #[inline]
 pub fn weigh_racks_by_generation<
     const LEAN: bool,
@@ -885,8 +1114,11 @@ pub fn weigh_racks_by_generation<
         value: move_value,
     }: ObservedMove<'_>,
     scratch: &mut WeighScratch,
-    f: &mut impl FnMut(u32, f64, i32, u32),
-) -> error::Returns<()> {
+    (f, from): (
+        &mut impl FnMut(u32, f64, i32, u32),
+        Option<(&mut usize, Pause<'_>)>,
+    ),
+) -> error::Returns<bool> {
     let (lat, leave, ln_binom) = (is.lat, is.leave, is.ln_binom);
     let rack_size = lat.rack_size();
     let pool_size: usize = pool.iter().map(|&c| c as usize).sum();
@@ -967,10 +1199,18 @@ pub fn weigh_racks_by_generation<
         f(rank, ln_prior, best - value, kept);
         Ok(())
     };
-    let mut found = Ok(());
+    let (from, pause) = match from {
+        Some((from, pause)) => (from, Some(pause)),
+        None => (&mut 0, None),
+    };
+    let mut before = *from;
+    let mut found = Ok(true);
     each_tally_of_size(avail, cap, 0, left, cur, &mut |drawn| {
-        if found.is_ok() {
-            found = weigh(drawn);
+        if before > 0 {
+            before -= 1;
+        } else if matches!(found, Ok(true)) {
+            found = weigh(drawn).map(|()| !pause.is_some_and(|pause| pause()));
+            *from += 1;
         }
     });
     found
@@ -989,25 +1229,62 @@ pub fn infer_sheet_for<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     scratch: (&mut Vec<u8>, &mut Vec<(u8, i32)>),
     sheet: &mut Vec<i32>,
 ) -> error::Returns<()> {
-    let lat = tables.lat;
-    let game_config = tables.game_config;
-    let rack_size = lat.rack_size();
-    sheet.clear();
-    sheet.resize(lat.len(), if can_exchange { 0 } else { i32::MIN / 4 });
-    move_generator.fill_sheet(
+    let sheet = (sheet, None);
+    infer_sheet_part(
+        move_generator,
         board_tiles,
         tables,
-        SpellPool {
-            unseen_tally: pool,
-            num_blanks_eff: usize::from(pool.first().copied().unwrap_or(0)).min(rack_size),
-            rack_size,
-            phase: BoardPhase::of_board(board_tiles, game_config),
-        },
+        (pool, can_exchange),
         scratch,
         sheet,
     )?;
-    sheet[lat.size_start(0)] = i32::MIN / 4;
     Ok(())
+}
+
+// infer_sheet_for, from where part says it paused: whether it is filled
+#[inline]
+fn infer_sheet_part<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    move_generator: &mut M,
+    board_tiles: &[u8],
+    tables: SpellTables<'_, N, L>,
+    (pool, can_exchange): (&[u8], bool),
+    scratch: (&mut Vec<u8>, &mut Vec<(u8, i32)>),
+    (sheet, mut part): (&mut Vec<i32>, Option<(&mut SheetPart, Pause<'_>)>),
+) -> error::Returns<bool> {
+    let lat = tables.lat;
+    let game_config = tables.game_config;
+    let rack_size = lat.rack_size();
+    let pause = part.as_ref().map(|&(_, pause)| pause);
+    if !part
+        .as_mut()
+        .is_some_and(|(part, _)| std::mem::replace(&mut part.made, true))
+    {
+        sheet.clear();
+    }
+    let grown = match can_exchange {
+        true => grow(sheet, lat.len(), 0, pause)?,
+        false => grow(sheet, lat.len(), i32::MIN / 4, pause)?,
+    };
+    if !grown {
+        return Ok(false);
+    }
+    let spelled = SpellPool {
+        unseen_tally: pool,
+        num_blanks_eff: usize::from(pool.first().copied().unwrap_or(0)).min(rack_size),
+        rack_size,
+        phase: BoardPhase::of_board(board_tiles, game_config),
+    };
+    if let Some((part, pause)) = part {
+        let at = (&mut *part, pause);
+        move_generator.fill_sheet_part(board_tiles, tables, spelled, scratch, sheet, at)?;
+        if !part.ended {
+            return Ok(false);
+        }
+    } else {
+        move_generator.fill_sheet(board_tiles, tables, spelled, scratch, sheet)?;
+    }
+    sheet[lat.size_start(0)] = i32::MIN / 4;
+    Ok(true)
 }
 
 // the tiles a move places, as a tally (a blank as tile 0), or how many it
@@ -1102,21 +1379,45 @@ pub fn weigh_by_fuzz(racks: &[(u32, f64, i32)], fuzz: f64) -> Vec<(f64, f64, u32
 // chance to be dealt) kept, in the lattice's order, with the sum of their
 // weights as weigh_by_fuzz gives them, added in the order the racks come; a
 // rack of weight 0 (fuzz 0 keeps only the racks closest to their best) adds
-// nothing
+// nothing. It starts and stops as weights_by_keep does, g0 (the smallest gap)
+// found first; rising is whether each leave so far comes after the one before
 #[inline]
-fn weights_by_leave(racks: &[(u32, i32, f64)], fuzz: f64, weighed: &mut Vec<(u32, usize, f64)>) {
-    let g0 = racks
-        .iter()
-        .map(|&(_, gap, _)| gap.max(0))
-        .min()
-        .unwrap_or(0);
-    weighed.clear();
-    weighed.extend(
-        (racks.iter().enumerate()).filter_map(|(at, &(kept, gap, ln_prior))| {
-            let weight = ln_prior.exp() * fuzz_ln_weight(gap, g0, fuzz).exp();
-            (weight > 0.0).then_some((kept, at, weight))
-        }),
-    );
+fn weights_by_leave(
+    racks: &[(u32, i32, f64)],
+    (g0, fuzz): (&mut i32, f64),
+    weighed: &mut Vec<(u32, usize, f64)>,
+    (from, rising, pause): (&mut usize, &mut bool, Option<Pause<'_>>),
+) -> bool {
+    if *from == 0 {
+        *rising = true;
+        *g0 = racks
+            .iter()
+            .map(|&(_, gap, _)| gap.max(0))
+            .min()
+            .unwrap_or(0);
+        weighed.clear();
+        weighed.reserve(racks.len());
+    }
+    let g0 = *g0;
+    let each = at_a_time(racks.len(), pause);
+    while *from < racks.len() {
+        let to = (*from + each).min(racks.len());
+        let last = weighed.len().saturating_sub(1);
+        weighed.extend((*from..).zip(&racks[*from..to]).filter_map(
+            |(at, &(kept, gap, ln_prior))| {
+                let weight = ln_prior.exp() * fuzz_ln_weight(gap, g0, fuzz).exp();
+                (weight > 0.0).then_some((kept, at, weight))
+            },
+        ));
+        *rising = *rising && weighed[last..].is_sorted_by(|a, b| a.0 < b.0);
+        *from = to;
+        if pause.is_some_and(|pause| pause()) {
+            return false;
+        }
+    }
+    if *rising {
+        return true;
+    }
     weighed.sort_unstable_by_key(|&(kept, at, _)| (kept, at));
     weighed.dedup_by(|later, first| {
         let same = later.0 == first.0;
@@ -1125,6 +1426,7 @@ fn weights_by_leave(racks: &[(u32, i32, f64)], fuzz: f64, weighed: &mut Vec<(u32
         }
         same
     });
+    true
 }
 
 // every keep of this many tiles the rack (a tally) holds, to f(rank of the
@@ -1198,7 +1500,7 @@ fn weights_by_keep(
             },
         );
         *from += 1;
-        if pause.is_some_and(|pause| pause()) {
+        if paused_after(*from, pause) {
             return Ok(false);
         }
     }
@@ -1224,7 +1526,12 @@ fn weights_by_share(
     (keep, g0, fuzz): (usize, i32, f64),
     scratch: &mut KeepScratch,
     weighed: &mut Vec<(u32, usize, f64)>,
-    (from, pause): (&mut usize, Option<Pause<'_>>),
+    (made, from, summed, pause): (
+        &mut bool,
+        &mut usize,
+        &mut (usize, usize),
+        Option<Pause<'_>>,
+    ),
 ) -> error::Returns<bool> {
     let KeepScratch {
         rack,
@@ -1248,9 +1555,13 @@ fn weights_by_share(
         } else {
             end - start
         };
-        by_keep.clear();
-        by_keep.try_reserve_exact(sets)?;
-        by_keep.resize(sets, 0.0);
+        if !std::mem::replace(made, true) {
+            by_keep.clear();
+            by_keep.try_reserve_exact(sets)?;
+        }
+        if !grow(by_keep, sets, 0.0, pause)? {
+            return Ok(false);
+        }
         num_keeps.clear();
     }
     for (&(kept, gap, ln_prior), &tied) in racks[*from..].iter().zip(&tied[*from..]) {
@@ -1258,6 +1569,9 @@ fn weights_by_share(
         *from += 1;
         if !tied {
             by_keep[kept as usize - start] += weigh(ln_prior);
+            if paused_after(*from, pause) {
+                return Ok(false);
+            }
             continue;
         }
         lat.unrank_in_lattice(kept as usize, rack);
@@ -1283,12 +1597,14 @@ fn weights_by_share(
                 by_keep[kept as usize - start] += weight;
             }
         }
-        if pause.is_some_and(|pause| pause()) {
+        if paused_after(*from, pause) {
             return Ok(false);
         }
     }
     if all_tie {
-        lat.sum_over_holders(keep, by_keep);
+        if !lat.sum_over_holders(keep, by_keep, (summed, pause)) {
+            return Ok(false);
+        }
         by_keep.truncate(end - start);
         by_keep.shrink_to_fit();
     }
@@ -2373,6 +2689,7 @@ struct CarryScratch {
     binoms: Vec<f64>,
     cap: Vec<usize>,
     cur: Vec<u8>,
+    ways: Vec<usize>,
 }
 
 // InferTables's racks, ranks, and tied; on any but the lean arm, racks alone
@@ -2659,7 +2976,8 @@ fn add_parts(weights: &mut [f64], start: usize, parts: &[Vec<(u32, f64)>], threa
 
 // how far carry_exchange is
 struct CarryAt {
-    rounds: usize, // of racks, added
+    begun: bool,
+    rounds: usize, // of racks, or of leaves, added
     total: f64,
     size: Option<usize>, // of the sets being summed, once the racks are added
     drawn: usize,        // rounds of those sets
@@ -2668,6 +2986,7 @@ struct CarryAt {
 impl CarryAt {
     fn begin() -> Self {
         Self {
+            begun: false,
             rounds: 0,
             total: 0.0,
             size: None,
@@ -2697,22 +3016,30 @@ fn carry_exchange<const LEAN: bool>(
     (pool, threads): (&[u8], usize),
     scratch: &mut CarryScratch,
     (carried, at, pause): (&mut Carried, &mut CarryAt, Option<Pause<'_>>),
-) -> bool {
+) -> error::Returns<bool> {
     let paused = || pause.is_some_and(|pause| pause());
     let threads = if cfg!(target_family = "wasm") {
         1
     } else {
         threads.max(1)
     };
-    let CarryScratch { binoms, cap, cur } = scratch;
+    let CarryScratch {
+        binoms,
+        cap,
+        cur,
+        ways,
+    } = scratch;
     let rack_size = lat.rack_size();
     let num_letters = lat.num_letters();
     let start = lat.size_start(keep);
-    let weights = match (at.rounds, at.size) {
-        (0, None) => carried.fresh_weights(),
-        _ => std::sync::Arc::make_mut(&mut carried.weights),
+    let weights = match std::mem::replace(&mut at.begun, true) {
+        false => carried.fresh_weights(),
+        true => std::sync::Arc::make_mut(&mut carried.weights),
     };
-    weights.resize(lat.size_start(rack_size + 1) - start, 0.0);
+    let sets = lat.size_start(rack_size + 1) - start;
+    if at.rounds == 0 && !grow(weights, sets, 0.0, pause)? {
+        return Ok(false);
+    }
     if let Some(by_keep) = by_keep
         && at.rounds == 0
     {
@@ -2785,7 +3112,7 @@ fn carry_exchange<const LEAN: bool>(
         }
         at.rounds += 1;
         if paused() {
-            return false;
+            return Ok(false);
         }
     }
     let pool_size: usize = pool.iter().map(|&c| c as usize).sum();
@@ -2803,6 +3130,12 @@ fn carry_exchange<const LEAN: bool>(
         );
         for weight in &mut weights[from..to] {
             *weight *= scale;
+        }
+    }
+    if at.size.is_none() {
+        at.size = Some(keep + 1);
+        if paused() {
+            return Ok(false);
         }
     }
     // what reaches a set of one more tile is its own weight and, over each
@@ -2826,19 +3159,17 @@ fn carry_exchange<const LEAN: bool>(
     for size in at.size.unwrap_or(keep + 1)..=rack_size {
         at.size = Some(size);
         let left = (pool_size - (size - 1)) as f64;
-        let sets = lat.size_start(size + 1) - lat.size_start(size);
-        let least_prefixes = match pause {
-            Some(_) => sets / (WEIGH_ACROSS_THREADS_FROM * CHUNKS_A_THREAD),
-            None => 0,
-        }
-        .max(threads * CHUNKS_A_THREAD);
         let mut k = 1;
         loop {
             prefixes.clear();
-            each_prefix_of_size(pool, cap, 0, k, size, cur, &mut |prefix, rest| {
-                prefixes.push((prefix.to_vec(), rest));
-            });
-            if prefixes.len() >= least_prefixes || k >= num_letters {
+            let mut add = |prefix: &[u8], rest| prefixes.push((prefix.to_vec(), rest));
+            if pause.is_some() {
+                let most = WEIGH_ACROSS_THREADS_FROM * CHUNKS_A_THREAD;
+                each_prefix_of_at_most(pool, cap, (size, most), cur, ways, &mut add);
+                break;
+            }
+            each_prefix_of_size(pool, cap, 0, k, size, cur, &mut add);
+            if prefixes.len() >= threads * CHUNKS_A_THREAD || k >= num_letters {
                 break;
             }
             k += 1;
@@ -2851,6 +3182,7 @@ fn carry_exchange<const LEAN: bool>(
         let mut jobs = Vec::with_capacity(prefixes.len());
         for one in &prefixes {
             let (prefix, rest) = one;
+            let k = prefix.len();
             let held = (0u8..)
                 .zip(prefix.iter().copied())
                 .filter(|&(_, count)| count > 0);
@@ -2868,6 +3200,7 @@ fn carry_exchange<const LEAN: bool>(
         }
         let walk = |job: &mut (&(Vec<u8>, usize), usize, &mut [f64])| {
             let ((prefix, rest), first, span) = job;
+            let k = prefix.len();
             let mut tally = vec![0u8; num_letters];
             tally[..k].copy_from_slice(prefix);
             let mut items = Vec::new();
@@ -2900,7 +3233,7 @@ fn carry_exchange<const LEAN: bool>(
             }
             at.drawn += 1;
             if paused() {
-                return false;
+                return Ok(false);
             }
         }
         at.drawn = 0;
@@ -2911,7 +3244,7 @@ fn carry_exchange<const LEAN: bool>(
     carried.pool.clear();
     carried.pool.extend_from_slice(pool);
     carried.size = rack_size;
-    true
+    Ok(true)
 }
 
 // the leaves the mover could have kept, inferred from their move, each with
@@ -3105,6 +3438,29 @@ pub fn kept_leaves_carried_into_lean<N: kwg::Node, L: kwg::Node, M: movegen::Mov
     Ok(())
 }
 
+// kept_leaves_carried_into_lean, going on from partway and stopping when told
+// to pause: whether it is done
+#[inline]
+pub fn kept_leaves_carried_in_steps_lean<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    tables: &mut InferTables,
+    move_generator: &mut M,
+    board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+    watcher_rack: &[u8],
+    (play, held): (&movegen::Play, Held<'_>),
+    (options, partway, pause): (InferOptions, &mut Partway, Pause<'_>),
+    (leaves, carried): (&mut PackedLeaves, Option<&mut Carried>),
+) -> error::Returns<bool> {
+    kept_leaves_packed_impl::<true, _, _, M>(
+        tables,
+        move_generator,
+        board_snapshot,
+        watcher_rack,
+        (play, held),
+        (options, Some((partway, pause))),
+        (leaves, carried),
+    )
+}
+
 // as kept_leaves_packed_into, by the lean arm alone, as kept_leaves_lean
 #[inline]
 pub fn kept_leaves_packed_lean<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
@@ -3233,6 +3589,7 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
         _ => None,
     };
     let least_gap = std::cell::Cell::new(partway.g0);
+    let mut num_weighed = partway.racks;
     // the lean arm carries an exchange from each rack's own rank too
     let lean_exchange = LEAN && exchanged.is_some();
     let lean_carry = lean_exchange && carried.is_some();
@@ -3240,6 +3597,29 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
         racks.clear();
         ranks.clear();
         tied.clear();
+    }
+    let num_racks = match exchanged {
+        Some(_) => count_tallies_of_size_in(pool, rack_size, &mut weigh.ways),
+        None => {
+            avail.clear();
+            avail.extend(pool.iter().zip(placed.iter()).map(|(&u, &p)| u - p));
+            count_tallies_of_size_in(
+                avail,
+                rack_size - placed.iter().map(|&c| c as usize).sum::<usize>(),
+                &mut weigh.ways,
+            )
+        }
+    };
+    // those holding what is known are fewer than these
+    let fewer = matches!(held, Held::Known(known) if !known.is_empty());
+    if partway.stage == Stage::Begin && !fewer {
+        racks.try_reserve_exact(num_racks)?;
+        if lean_exchange {
+            tied.try_reserve_exact(num_racks)?;
+        }
+        if lean_carry {
+            ranks.try_reserve_exact(num_racks)?;
+        }
     }
     let mut add = |rank: u32, ln_prior: f64, gap: i32, kept: u32| match keep {
         Some(_) => {
@@ -3273,6 +3653,7 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
         _ => None,
     };
     let mut add = |rank: u32, ln_prior: f64, gap: i32, kept: u32| {
+        num_weighed += 1;
         let ln_prior = match (carried_from, known) {
             (Some(from), _) => held_ln_prior(lat, ln_binom, from, held_scratch, rank),
             (None, Some(known)) => {
@@ -3288,18 +3669,6 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
             add(rank, ln_prior, gap, kept);
         }
     };
-    let num_racks = match exchanged {
-        Some(_) => count_tallies_of_size_in(pool, rack_size, &mut weigh.ways),
-        None => {
-            avail.clear();
-            avail.extend(pool.iter().zip(placed.iter()).map(|(&u, &p)| u - p));
-            count_tallies_of_size_in(
-                avail,
-                rack_size - placed.iter().map(|&c| c as usize).sum::<usize>(),
-                &mut weigh.ways,
-            )
-        }
-    };
     let generates = generates_each_rack(
         game_config,
         board_snapshot.vocab,
@@ -3307,8 +3676,8 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
         pool.iter().copied(),
         &mut weigh.ways,
     );
-    if partway.stage == Stage::Begin && generates {
-        weigh_racks_by_generation::<LEAN, _, _, M>(
+    if generates && matches!(partway.stage, Stage::Begin | Stage::Weigh) {
+        let whole = weigh_racks_by_generation::<LEAN, _, _, M>(
             move_generator,
             board_snapshot,
             &InferSheet {
@@ -3323,12 +3692,16 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
                 value: move_value,
             },
             weigh,
-            &mut add,
+            (&mut add, pause.map(|pause| (&mut partway.weighed, pause))),
         )?;
         partway.g0 = least_gap.get();
-        partway.stage = Stage::Keep;
+        partway.stage = if whole { Stage::Keep } else { Stage::Weigh };
+        if !whole {
+            partway.racks = num_weighed;
+            return Ok(false);
+        }
     } else if partway.stage == Stage::Begin {
-        infer_sheet_for(
+        let filled = infer_sheet_part(
             move_generator,
             board_tiles,
             SpellTables {
@@ -3337,15 +3710,15 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
                 klv: board_snapshot.klv,
                 lat,
             },
-            pool,
-            can_exchange,
+            (pool, can_exchange),
             (movegen_rack, blank_deltas),
-            sheet,
+            (sheet, pause.map(|pause| (&mut partway.sheet, pause))),
         )?;
-        partway.stage = Stage::Weigh;
-        if pause.is_some_and(|pause| pause()) {
+        if !filled {
             return Ok(false);
         }
+        partway.sheet = SheetPart::default();
+        partway.stage = Stage::Weigh;
     }
     if partway.stage == Stage::Weigh {
         let whole = weigh_racks_from::<LEAN>(
@@ -3364,10 +3737,16 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
         );
         partway.g0 = least_gap.get();
         if !whole {
+            partway.racks = num_weighed;
             return Ok(false);
         }
         partway.stage = Stage::Keep;
+        if pause.is_some_and(|pause| pause()) {
+            partway.racks = num_weighed;
+            return Ok(false);
+        }
     }
+    partway.racks = num_weighed;
     let g0 = least_gap.get();
     if partway.stage == Stage::Keep {
         let from = (&mut partway.kept, pause);
@@ -3378,19 +3757,31 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
             }
             (None, Some(n)) => {
                 let by = (rack_size.saturating_sub(n), g0, fuzz);
+                let from = (&mut partway.made, from.0, &mut partway.summed, pause);
                 weights_by_share(lat, leave, (racks, tied), by, keeps, weighed, from)?
             }
             (None, None) => {
-                weights_by_leave(racks, fuzz, weighed);
-                true
+                let from = (from.0, &mut partway.rising, pause);
+                weights_by_leave(racks, (&mut partway.g0, fuzz), weighed, from)
             }
         };
         if !whole {
             return Ok(false);
         }
+        let size = match exchanged {
+            Some(n) => rack_size.saturating_sub(n),
+            None => rack_size - placed.iter().map(|&c| c as usize).sum::<usize>(),
+        };
+        leaves.room_in(None, weighed.len(), weighed.len() * size)?;
+        partway.stage = Stage::Pack;
+        if pause.is_some_and(|pause| pause()) {
+            return Ok(false);
+        }
+    }
+    if partway.stage == Stage::Pack {
         kept.clear();
         kept.resize(num_letters, 0);
-        for &(rank, _, weight) in weighed.iter() {
+        for &(rank, _, weight) in &weighed[partway.packed..] {
             lat.unrank_in_lattice(rank as usize, kept);
             leave_tiles.clear();
             leave_tiles.extend(
@@ -3399,8 +3790,15 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
                     .flat_map(|(tile, &count)| std::iter::repeat_n(tile, count as usize)),
             );
             leaves.push(leave_tiles, weight)?;
+            partway.packed += 1;
+            if paused_after(partway.packed, pause) {
+                return Ok(false);
+            }
         }
         partway.stage = Stage::Carry;
+        if pause.is_some_and(|pause| pause()) {
+            return Ok(false);
+        }
     }
     // a placement or a pass carries its leaves on, with the tiles unseen after
     // it, which the mover's draw came from; an exchange, whose draw came
@@ -3411,21 +3809,33 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
     {
         match (exchanged, keep) {
             (None, _) => {
-                let total = weighed.iter().map(|&(_, _, weight)| weight).sum::<f64>();
-                carried
-                    .pool
-                    .extend(pool.iter().zip(placed.iter()).map(|(&u, &p)| u - p));
+                let at = &mut partway.carry;
                 let size = rack_size - placed.iter().map(|&c| c as usize).sum::<usize>();
+                if !std::mem::replace(&mut at.begun, true) {
+                    at.total = weighed.iter().map(|&(_, _, weight)| weight).sum::<f64>();
+                    carried
+                        .pool
+                        .extend(pool.iter().zip(placed.iter()).map(|(&u, &p)| u - p));
+                    carried.size = size;
+                }
                 let start = lat.size_start(size);
-                carried.size = size;
                 let weights = std::sync::Arc::make_mut(&mut carried.weights);
-                weights.resize(lat.size_start(size + 1) - start, 0.0);
-                for &(rank, _, weight) in weighed.iter() {
-                    weights[rank as usize - start] += weight / total;
+                if !grow(weights, lat.size_start(size + 1) - start, 0.0, pause)? {
+                    return Ok(false);
+                }
+                let each = at_a_time(weighed.len(), pause);
+                for some in weighed.chunks(each).skip(at.rounds) {
+                    for &(rank, _, weight) in some {
+                        weights[rank as usize - start] += weight / at.total;
+                    }
+                    at.rounds += 1;
+                    if pause.is_some_and(|pause| pause()) {
+                        return Ok(false);
+                    }
                 }
             }
             (Some(n), Some(keep)) if bag >= n => {
-                return Ok(carry_exchange::<false>(
+                return carry_exchange::<false>(
                     lat,
                     (leave, ln_binom, None),
                     (racks, &[], &[]),
@@ -3433,12 +3843,12 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
                     (pool, threads),
                     carry_scratch,
                     (carried, &mut partway.carry, pause),
-                ));
+                );
             }
             (Some(n), None) if LEAN && bag >= n => {
                 let keep = rack_size.saturating_sub(n);
                 let by_keep = one_worth(lat, leave, keep).map(|_| &keeps.by_keep[..]);
-                return Ok(carry_exchange::<true>(
+                return carry_exchange::<true>(
                     lat,
                     (leave, ln_binom, by_keep),
                     (racks, ranks, tied),
@@ -3446,7 +3856,7 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
                     (pool, threads),
                     carry_scratch,
                     (carried, &mut partway.carry, pause),
-                ));
+                );
             }
             _ => {}
         }
@@ -3693,50 +4103,75 @@ fn kept_leaves_by_rack<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     }
     let memory = tables.memory.clone();
     let memory = memory.as_ref();
-    let g0 = &mut partway.g0;
-    let done = each_weighed_rack(
-        tables,
-        move_generator,
-        board_snapshot,
-        watcher_rack,
-        (play, held),
-        (weigh_passes, resumed),
-        &mut |weighed| {
-            *g0 = (*g0).min(weighed.gap);
-            endgame::room_in(memory, &mut racks, weighed.kept.len())?;
-            let share = weighed.chance / weighed.kept.len() as f64;
-            racks.extend((weighed.kept.iter()).map(|&leave| (leave, weighed.gap, share)));
-            Ok(!pause.is_some_and(|pause| pause()))
-        },
-    )?;
-    if !done {
-        tables.racks = racks;
-        return Ok(false);
+    if partway.stage == Stage::Weigh {
+        let (g0, num_weighed) = (&mut partway.g0, &mut partway.racks);
+        let done = each_weighed_rack(
+            tables,
+            move_generator,
+            board_snapshot,
+            watcher_rack,
+            (play, held),
+            (weigh_passes, resumed),
+            &mut |weighed| {
+                *num_weighed += 1;
+                *g0 = (*g0).min(weighed.gap);
+                endgame::room_in(memory, &mut racks, weighed.kept.len())?;
+                let share = weighed.chance / weighed.kept.len() as f64;
+                racks.extend((weighed.kept.iter()).map(|&leave| (leave, weighed.gap, share)));
+                Ok(!pause.is_some_and(|pause| pause()))
+            },
+        )?;
+        if !done {
+            tables.racks = racks;
+            return Ok(false);
+        }
+        partway.stage = Stage::Keep;
     }
     let InferTables {
         lat,
         kept,
         tiles: rack_tiles,
+        racks: put_back,
         ..
     } = tables;
+    if partway.stage == Stage::Keep {
+        let order = |a: &(u32, i32, f64), b: &(u32, i32, f64)| {
+            (a.0.cmp(&b.0))
+                .then(a.1.cmp(&b.1))
+                .then(a.2.total_cmp(&b.2))
+        };
+        match pause {
+            None => racks.sort_unstable_by(order),
+            Some(pause) => {
+                if !sort_in_steps(&mut racks, order, (&mut partway.kept, pause)) {
+                    *put_back = racks;
+                    return Ok(false);
+                }
+            }
+        }
+        racks.dedup_by(|later, first| {
+            let same = (later.0, later.1) == (first.0, first.1);
+            if same {
+                first.2 += later.2;
+            }
+            same
+        });
+        let count = racks.chunk_by(|a, b| a.0 == b.0).count();
+        leaves.room_in(memory, count, count * lat.rack_size())?;
+        partway.stage = Stage::Pack;
+    }
+    let g0 = partway.g0;
     kept.clear();
     kept.resize(lat.num_letters(), 0);
-    racks.sort_unstable_by(|a, b| {
-        (a.0.cmp(&b.0))
-            .then(a.1.cmp(&b.1))
-            .then(a.2.total_cmp(&b.2))
-    });
-    let g0 = partway.g0;
-    racks.dedup_by(|later, first| {
-        let same = (later.0, later.1) == (first.0, first.1);
-        if same {
-            first.2 += later.2;
+    let mut asked = partway.packed;
+    for racks in racks[asked..].chunk_by(|a, b| a.0 == b.0) {
+        if partway.packed >= asked + PAUSE_AFTER {
+            asked = partway.packed;
+            if pause.is_some_and(|pause| pause()) {
+                break;
+            }
         }
-        same
-    });
-    let count = racks.chunk_by(|a, b| a.0 == b.0).count();
-    leaves.room_in(memory, count, count * lat.rack_size())?;
-    for racks in racks.chunk_by(|a, b| a.0 == b.0) {
+        partway.packed += racks.len();
         let weight = (racks.iter())
             .map(|&(_, gap, chance)| chance * fuzz_ln_weight(gap, g0, fuzz).exp())
             .sum::<f64>();
@@ -3748,6 +4183,10 @@ fn kept_leaves_by_rack<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
             }
             leaves.push(rack_tiles, weight)?;
         }
+    }
+    if partway.packed < racks.len() {
+        *put_back = racks;
+        return Ok(false);
     }
     partway.stage = Stage::Carry;
     Ok(true)
@@ -4992,7 +5431,12 @@ mod tests {
             },
         );
         let mut by_list = Vec::new();
-        weights_by_leave(&listed, fuzz, &mut by_list);
+        weights_by_leave(
+            &listed,
+            (&mut 0, fuzz),
+            &mut by_list,
+            (&mut 0, &mut true, None),
+        );
         let g0 = listed.iter().map(|&(_, gap, _)| gap.max(0)).min().unwrap();
         let mut by_keep = Vec::new();
         weights_by_keep(
@@ -6057,9 +6501,12 @@ mod tests {
                     value,
                 },
                 &mut WeighScratch::new(),
-                &mut |rank, ln_prior, gap, kept| {
-                    by_generation.push((rank, ln_prior.to_bits(), gap, kept));
-                },
+                (
+                    &mut |rank, ln_prior, gap, kept| {
+                        by_generation.push((rank, ln_prior.to_bits(), gap, kept));
+                    },
+                    None,
+                ),
             )
             .unwrap();
             assert_eq!(by_generation, by_sheet, "{which}");
@@ -6191,7 +6638,7 @@ mod tests {
         let s = small.exp();
         let want = ((1.0 + s) + s) + s;
         let mut got = Vec::new();
-        weights_by_leave(&racks, 0.0, &mut got);
+        weights_by_leave(&racks, (&mut 0, 0.0), &mut got, (&mut 0, &mut true, None));
         let got = (got.into_iter())
             .map(|(leave, _, weight)| (leave, weight))
             .collect::<Vec<_>>();
@@ -7002,6 +7449,118 @@ mod tests {
             }
         }
         assert!(placements > 0 && exchanges > 0, "{placements} {exchanges}");
+    }
+
+    #[test]
+    fn a_sort_in_steps_is_a_sort() {
+        for len in 0..100u32 {
+            let mut items = (0..len).map(|i| i * 37 % 41).collect::<Vec<_>>();
+            let mut sorted = items.clone();
+            sorted.sort_unstable();
+            let mut at = 0;
+            while !sort_in_steps(&mut items, u32::cmp, (&mut at, &|| true)) {}
+            assert_eq!(items, sorted);
+        }
+    }
+
+    // an inference that pauses whenever it may, on tables another left
+    // halfway, is the one made whole, bit for bit
+    fn assert_in_steps<const LEAN: bool>(
+        (game_config, snapshot): (
+            &game_config::GameConfig,
+            &movegen::BoardSnapshot<'_, kwg::Node24, kwg::Node24>,
+        ),
+        play: &movegen::Play,
+        tables: &mut InferTables,
+        which: &str,
+    ) -> usize {
+        let mut generator = movegen::KurniaMoveGenerator::new(game_config);
+        let pause: Pause<'_> = &|| true;
+        let mut infer = |tables: &mut InferTables, steps: Option<usize>| {
+            let (mut leaves, mut carried) = (PackedLeaves::new(), Carried::default());
+            let mut partway = Partway::begin();
+            let mut taken = 0;
+            loop {
+                let done = kept_leaves_packed_impl::<LEAN, _, _, _>(
+                    tables,
+                    &mut generator,
+                    snapshot,
+                    &[26],
+                    (play, Held::Any),
+                    (
+                        InferOptions {
+                            fuzz: FUZZ,
+                            threads: 1,
+                            weigh_passes: true,
+                        },
+                        steps.map(|_| (&mut partway, pause)),
+                    ),
+                    (&mut leaves, Some(&mut carried)),
+                )
+                .unwrap();
+                taken += 1;
+                if done || steps.is_some_and(|most| taken == most) {
+                    let leaves = (0..leaves.len())
+                        .map(|i| (leaves.leave(i).to_vec(), leaves.weight(i).to_bits()))
+                        .collect::<Vec<_>>();
+                    let weights = (carried.weights.iter().map(|w| w.to_bits())).collect::<Vec<_>>();
+                    return (taken, (leaves, carried.pool, carried.size, weights));
+                }
+            }
+        };
+        let (_, whole) = infer(
+            &mut InferTables::new(game_config, snapshot.klv).unwrap(),
+            None,
+        );
+        assert!(!whole.0.is_empty(), "{which}");
+        let (taken, stepped) = infer(tables, Some(usize::MAX));
+        assert!(stepped == whole, "{which}");
+        infer(tables, Some(taken / 2));
+        taken
+    }
+
+    #[test]
+    fn an_inference_in_steps_is_one_whole() {
+        let kwg = tiny_kwg();
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let (valued, empty) = (valued_klv(), klv::Klv::<kwg::Node24>::empty().unwrap());
+        let place = |word: &[u8]| movegen::Play::Place {
+            down: false,
+            lane: 7,
+            idx: 6,
+            word: word.into(),
+            score: equity::Equity::ZERO,
+        };
+        for (rules, game_config) in [
+            ("classic", game_config::make_english_game_config()),
+            ("jumbled", game_config::make_jumbled_english_game_config()),
+            ("joined", game_config::make_woadwage_english_game_config()),
+        ] {
+            let nothing = vec![0; game_config.board_layout().premiums().len()];
+            let boards = [mid_board(&game_config, 78), mid_board(&game_config, 74)];
+            for klv in [&valued, &empty] {
+                let mut tables = InferTables::new(&game_config, klv).unwrap();
+                for (i, (board, play)) in [
+                    (&nothing, place(&[20, 5, 1, 20, 5, 1])),
+                    (&boards[0], exchange_of(2)),
+                    (&boards[1], exchange_of(3)),
+                    (&boards[1], exchange_of(0)),
+                    (&boards[1], place(&[20, 0])),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let snapshot = movegen::BoardSnapshot::new(board, &game_config, &vocab, klv);
+                    let which = format!("{rules}, play {i}, no leaves {}", klv.is_empty());
+                    let on = (&game_config, &snapshot);
+                    let steps = (
+                        assert_in_steps::<true>(on, play, &mut tables, &which),
+                        assert_in_steps::<false>(on, play, &mut tables, &which),
+                    );
+                    assert!(steps.0 > 10 && steps.1 > 10, "{which} {steps:?}");
+                }
+            }
+        }
     }
 
     #[test]
