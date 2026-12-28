@@ -2335,6 +2335,9 @@ struct InferRequest {
     #[serde(deserialize_with = "nullable")]
     inferred: Option<u32>,
     put_back: Vec<u8>,
+    // the most milliseconds, null for no limit; infer's alone
+    #[serde(default, deserialize_with = "given")]
+    ms: Option<Option<f64>>,
 }
 
 // a leave a player may have kept, and its weight
@@ -2673,8 +2676,12 @@ impl<K: PageKind> Page<K> {
     // the leaves inferred, as InferAnswer
     pub fn infer(&self, req_str: &str) -> Result<String, String> {
         let req = serde_json::from_str::<InferRequest>(req_str).map_err(err_to_str)?;
-        let limit = serde_json::from_str::<StepRequest>(req_str).map_err(err_to_str)?;
-        let late = self.late(limit.ms)?;
+        let ms = match req.ms {
+            Some(ms) => ms,
+            // left out: refused as a step's is
+            None => (serde_json::from_str::<StepRequest>(req_str).map_err(err_to_str)?).ms,
+        };
+        let late = self.late(ms)?;
         let mut job = self.infer_job(req)?;
         let ended = (job.go_on(late.as_ref().map(|late| late as infer::Pause<'_>)))
             .map(|ended| ended.unwrap_or_else(|| job.stopped()));
