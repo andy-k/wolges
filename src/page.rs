@@ -1786,87 +1786,6 @@ impl<K: PageKind> Page<K> {
     }
 }
 
-// the lexicon's words the board can still take, whatever the racks, made into
-// a graph of their own, as wolges's endgame command prunes its own: the same
-// answers, a far smaller graph to generate on. It is made in the nodes the
-// lexicon's pruner was last given, if any
-fn pruned_kwg<K: PageKind>(
-    game_config: &CachedRules<K>,
-    board_tiles: &[u8],
-    lexicon: &CachedKwg,
-) -> Result<Kwg, String> {
-    let mut graph = kwg::Kwg(Vec::new());
-    prune_into(game_config, board_tiles, lexicon, &mut graph)?;
-    Ok(graph)
-}
-
-// pruned_kwg's graph with its run letters, each growth of the prune, the
-// build, the graph, and the run letters taken only within memory: none where
-// it has not room for the prune or the graph, and no run letters where it has
-// not room for them (whatever it took let go). Nothing of the prune is kept
-// past it
-fn pruned_kwg_within<K: PageKind>(
-    game_config: &CachedRules<K>,
-    board_tiles: &[u8],
-    lexicon: &CachedKwg,
-    memory: &endgame::MemoryLimit,
-) -> Result<Option<kwg::RunGraph<kwg::Node24>>, String> {
-    Ok(
-        pruned_graph_within(game_config, board_tiles, lexicon, memory)?
-            .map(|graph| kwg::RunGraph::new_if(graph, |bytes| memory.has_room(bytes))),
-    )
-}
-
-// pruned_kwg_within's graph, with no run letters
-fn pruned_graph_within<K: PageKind>(
-    game_config: &CachedRules<K>,
-    board_tiles: &[u8],
-    lexicon: &CachedKwg,
-    memory: &endgame::MemoryLimit,
-) -> Result<Option<Kwg>, String> {
-    let empty_klv = Klv::empty().map_err(wolges_err)?;
-    let mut words = Vec::<bites::Bites>::new();
-    let mut refused = false;
-    let pruned = game_config.lend()?.gen_remaining_words_within(
-        &movegen::BoardSnapshot::new(
-            board_tiles,
-            game_config,
-            &movegen::Vocab::bare(&lexicon.kwg),
-            &empty_klv,
-        ),
-        Some(memory),
-        |word: &[u8]| {
-            // a word too long to be held in its Bites takes its tiles' bytes
-            // too
-            refused = refused
-                || endgame::room_in(Some(memory), &mut words, 1).is_err()
-                || (word.len() >= std::mem::size_of::<bites::Bites>()
-                    && !memory.has_room(word.len()));
-            if !refused {
-                words.push(word.into());
-            }
-        },
-    );
-    if pruned.is_err() || refused {
-        return Ok(None);
-    }
-    let mut builder = build::Builder::default();
-    let bytes = match builder.build_for_game_within(game_config, &words, Some(memory)) {
-        Ok(bytes) => bytes,
-        Err(e) if e.is::<endgame::Refused>() => return Ok(None),
-        Err(e) => return Err(wolges_err(e)),
-    };
-    // as many nodes as the bytes hold, and room for an empty lexicon's two
-    let mut graph = kwg::Kwg(Vec::new());
-    if endgame::room_in(Some(memory), &mut graph.0, (bytes.len() / 4).max(2)).is_err() {
-        return Ok(None);
-    }
-    graph.refill_from_bytes(bytes).map_err(wolges_err)?;
-    drop(builder);
-    drop(words);
-    Ok(Some(graph))
-}
-
 // build_kbwg: the board's prune of the lexicon's graph (precached whole), as
 // kbwg bytes (precache_kbwg takes them): the words endgame_new and sim_new
 // prune to, made into the same graph. With max_memory_mb (MiB) the prune is
@@ -2049,40 +1968,6 @@ impl<K: PageKind> Page<K> {
             Vec::new(),
         )
     }
-}
-
-// pruned_kwg's graph, made in graph's nodes. The words and the builder live
-// only as long as the prune, and the lent generator lets go of what it pruned
-// with, so nothing build-sized outlives the request
-fn prune_into<K: PageKind>(
-    game_config: &CachedRules<K>,
-    board_tiles: &[u8],
-    lexicon: &CachedKwg,
-    graph: &mut Kwg,
-) -> Result<(), String> {
-    let mut words = Vec::<bites::Bites>::new();
-    let mut generator = game_config.lend()?;
-    generator
-        .gen_remaining_words_within(
-            &movegen::BoardSnapshot::new(
-                board_tiles,
-                game_config,
-                &movegen::Vocab::bare(&lexicon.kwg),
-                &game_config.no_leaves,
-            ),
-            None,
-            |word: &[u8]| words.push(word.into()),
-        )
-        .map_err(wolges_err)?;
-    K::let_go_of_prune(&mut generator);
-    drop(generator);
-    graph
-        .refill_from_bytes(
-            build::Builder::default()
-                .build_for_game(game_config, &words)
-                .map_err(wolges_err)?,
-        )
-        .map_err(wolges_err)
 }
 
 // a list written as there is room for it; once a growth is refused, each write
@@ -5764,6 +5649,7 @@ fn stopped_by(exact: bool, out_of_memory: bool) -> Option<&'static str> {
 // the solver's table between steps, with tiles in the bag the search so far
 // (one tile's, or two or more's), and the last answer
 struct Endgame<K: PageKind> {
+    start: Option<Box<EndgameStart<K>>>, // what its first steps have to make
     shortlist: Option<Shared<K>>,
     priority: Option<std::sync::Arc<[movegen::Play]>>,
     game_config: std::sync::Arc<CachedRules<K>>,
@@ -5900,7 +5786,67 @@ macro_rules! step_solver {
     };
 }
 
+// the time of a request's ms, none past what a clock holds: no limit
+fn time_of(ms: f64) -> Option<std::time::Duration> {
+    std::time::Duration::try_from_secs_f64(ms / 1000.0).ok()
+}
+
+// what an endgame's first steps make before any search: its graph pruned for
+// the board, and then the table of the endgame that warms it, given over to
+// that graph
+struct EndgameStart<K: PageKind> {
+    job: PruneJob<K>,
+    warm: Option<endgame::KeptTable>,
+}
+
 impl<K: PageKind> Endgame<K> {
+    // goes on with what the first steps make: whether all is made, or it was
+    // told to pause. Under a cap, pruned within it, and where it has not room
+    // for the prune the lexicon's own graph stays, whatever the prune took let
+    // go (the prune is for speed alone)
+    fn start_on(&mut self, pause: Option<infer::Pause<'_>>) -> Result<bool, String> {
+        let Some(start) = &mut self.start else {
+            return Ok(true);
+        };
+        let built = match start.job.prune_on(pause)? {
+            prune::Pruned::Paused => return Ok(false),
+            prune::Pruned::Refused => false,
+            prune::Pruned::Built => true,
+        };
+        let Some(start) = self.start.take() else {
+            return Ok(true);
+        };
+        let EndgameStart { job, warm } = *start;
+        let memory = job.memory.clone();
+        let graph = built.then_some(job).map(PruneJob::graph);
+        if let Some(graph) = graph.transpose()?.flatten() {
+            let graph = kwg::RunGraph::new_if(graph, |bytes| {
+                (memory.as_ref()).is_none_or(|memory| memory.has_room(bytes))
+            });
+            self.kwg = std::sync::Arc::new(EndgameGraph::Pruned(graph));
+        }
+        self.table =
+            warm.map(|table| table.for_another_graph(&movegen::Vocab::bare(self.kwg.kwg())));
+        Ok(true)
+    }
+
+    // start_on in at most time on the clock (none: no limit): the time left,
+    // or none where the time ran out first
+    fn started_within(
+        &mut self,
+        time: Option<std::time::Duration>,
+        clock: endgame::Clock,
+    ) -> Result<Option<Option<std::time::Duration>>, String> {
+        if self.start.is_none() {
+            return Ok(Some(time));
+        }
+        let from = clock();
+        let left = || time.map(|time| time.saturating_sub(clock().saturating_sub(from)));
+        let late = || left().is_some_and(|left| left.is_zero());
+        let done = self.start_on(time.is_some().then_some(&late))?;
+        Ok(done.then(left))
+    }
+
     // the step's cap, held as memory counts it (none: no cap)
     fn cap(&self, memory: fn() -> usize) -> Option<endgame::MemoryLimit> {
         (self.max_memory).map(|bytes| endgame::MemoryLimit {
@@ -5971,6 +5917,10 @@ impl<K: PageKind> Endgame<K> {
         (ms, clock): (Option<f64>, endgame::Clock),
         memory: fn() -> usize,
     ) -> Result<(Option<endgame::PegLine>, bool), String> {
+        let time = ms.and_then(time_of);
+        let Some(time) = self.started_within(time, clock)? else {
+            return Ok((None, false));
+        };
         let cap = self.cap(memory);
         let Some(progress) = self.peg_bag.as_mut() else {
             return Err("endgame_line: only with tiles in the bag".into());
@@ -5985,7 +5935,7 @@ impl<K: PageKind> Endgame<K> {
             return Err("endgame: its table belongs to other tables".into());
         }
         let limits = endgame::Limits {
-            time: ms.map(|ms| std::time::Duration::from_secs_f64(ms / 1000.0)),
+            time,
             states: None,
             memory: cap,
             clock: Some(clock),
@@ -6264,7 +6214,8 @@ impl<K: PageKind> Endgame<K> {
                 self.zero_turns,
             );
             let plays = solver.root_plays(self.turn, &mut self.root_moves);
-            self.solver = Some(solver.into_kept());
+            // one on the lexicon's own graph goes once another is made
+            self.solver = (self.start.is_none()).then(|| solver.into_kept());
             self.root_plays = plays.map_err(wolges_err)?.ok_or(OUT_OF_MEMORY)?;
         }
         if !self.root_plays.contains(play) {
@@ -6376,6 +6327,12 @@ impl<K: PageKind> Endgame<K> {
         if matches!(self.running, Some(None)) {
             return Ok(());
         }
+        let time = ms.and_then(time_of);
+        let Some(time) = self.started_within(time, clock)? else {
+            self.answer.steps += 1;
+            self.answer.stopped = Some("time");
+            return Ok(());
+        };
         let cap = self.cap(memory);
         let vocab = movegen::Vocab::bare(self.kwg.kwg());
         let Some(mut solver) = step_solver!(self, &vocab, cap.clone()) else {
@@ -6394,7 +6351,7 @@ impl<K: PageKind> Endgame<K> {
             None => {}
         }
         let limits = endgame::Limits {
-            time: ms.map(|ms| std::time::Duration::from_secs_f64(ms / 1000.0)),
+            time,
             states: None,
             memory: cap,
             clock: Some(clock),
@@ -6537,6 +6494,9 @@ impl<K: PageKind> Endgame<K> {
         if matches!(self.running, Some(None)) {
             return Ok(());
         }
+        let Some(time) = self.started_within(time_of(ms), clock)? else {
+            return Ok(());
+        };
         let cap = self.cap(memory);
         let vocab = movegen::Vocab::bare(self.kwg.kwg());
         let Some(mut solver) = step_solver!(self, &vocab, cap.clone()) else {
@@ -6555,7 +6515,7 @@ impl<K: PageKind> Endgame<K> {
             None => {}
         }
         let limits = endgame::Limits {
-            time: Some(std::time::Duration::from_secs_f64(ms / 1000.0)),
+            time,
             states: None,
             memory: cap,
             clock: Some(clock),
@@ -6858,9 +6818,9 @@ impl<K: PageKind> Page<K> {
         };
         let peg_bag = match bag_search {
             Some((model, exchanges)) => {
-                // the position's splits, taken only where the cap has room for
-                // them
-                let progress = endgame::PegBagProgress::new_within(
+                // the position's splits, laid in the first steps, taken only
+                // where the cap has room for them
+                let progress = endgame::PegBagProgress::new_in_steps::<ScorerOf<K>>(
                     &game_config,
                     endgame::PegBagPosition {
                         mover: req.turn,
@@ -6919,57 +6879,45 @@ impl<K: PageKind> Page<K> {
                 Some((from, std::sync::Arc::clone(&source.game_config)))
             }
         };
-        // a graph pruned here, with its run letters; under a cap, pruned
-        // within it, and where it has not room for the prune the lexicon's own
-        // graph, whatever the prune took let go (the prune is for speed alone)
-        let pruned = |game_config: &CachedRules<K>| -> Result<_, String> {
-            // a graph pruned already is taken with its run letters, where they
-            // fit
-            if req.pruned || !K::TAKES_GRAPH {
-                let bits = kwg.kwg.run_bits_if(|bytes| {
-                    limit.as_ref().is_none_or(|memory| memory.has_room(bytes))
-                });
-                return Ok(std::sync::Arc::new(EndgameGraph::Lexicon(
+        let (game_config, warm) = match warm {
+            Some((from, config)) => {
+                let mut endgames = self.endgames.lock().map_err(err_to_str)?;
+                let source = (endgames.live.get_mut(&from))
+                    .ok_or_else(|| format!("warm_from: {}", no_endgame(from)))?;
+                let table = source.table.take();
+                let start = source.start.as_mut();
+                (config, table.or_else(|| start?.warm.take()))
+            }
+            None => (std::sync::Arc::clone(&game_config), None),
+        };
+        // a graph pruned already is taken with its run letters, where they
+        // fit; any other is pruned in the first steps
+        let (graph, table, start) = if req.pruned || !K::TAKES_GRAPH {
+            let bits = kwg
+                .kwg
+                .run_bits_if(|bytes| limit.as_ref().is_none_or(|memory| memory.has_room(bytes)));
+            let graph = EndgameGraph::Lexicon(std::sync::Arc::clone(&kwg), bits);
+            let vocab = movegen::Vocab::bare(&kwg.kwg);
+            let table = warm.map(|table| table.for_another_graph(&vocab));
+            (graph, table, None)
+        } else {
+            let job = PruneJob::new(
+                (
+                    std::sync::Arc::clone(&game_config),
                     std::sync::Arc::clone(&kwg),
-                    bits,
-                )));
-            }
-            let Some(memory) = &limit else {
-                let pruned = pruned_kwg(game_config, &kibitzer.board_tiles, &kwg)?;
-                return Ok(std::sync::Arc::new(EndgameGraph::Pruned(
-                    kwg::RunGraph::new(pruned),
-                )));
-            };
-            let pruned = pruned_kwg_within(game_config, &kibitzer.board_tiles, &kwg, memory)?;
-            Ok(std::sync::Arc::new(match pruned {
-                Some(pruned) => EndgameGraph::Pruned(pruned),
-                None => EndgameGraph::of_lexicon(std::sync::Arc::clone(&kwg)),
-            }))
+                ),
+                &kibitzer.board_tiles,
+                limit.clone(),
+                Vec::new(),
+            )?;
+            let start = Box::new(EndgameStart { job, warm });
+            (EndgameGraph::of_lexicon(kwg), None, Some(start))
         };
-        let (game_config, kwg, table) = match warm {
-            Some((from, game_config)) => {
-                let kwg = pruned(&game_config)?;
-                let table = (self
-                    .endgames
-                    .lock()
-                    .map_err(err_to_str)?
-                    .live
-                    .get_mut(&from))
-                .ok_or_else(|| format!("warm_from: {}", no_endgame(from)))?
-                .table
-                .take()
-                .map(|table| table.for_another_graph(&movegen::Vocab::bare(kwg.kwg())));
-                (game_config, kwg, table)
-            }
-            None => (
-                std::sync::Arc::clone(&game_config),
-                pruned(&game_config)?,
-                None,
-            ),
-        };
+        let kwg = std::sync::Arc::new(graph);
         let reserve = (req.reserve_mb.unwrap_or(0).saturating_mul(1 << 20))
             .min(max_memory.map_or(usize::MAX, |bytes| cap_bytes(bytes, page()) / 2));
         let endgame = Endgame {
+            start,
             shortlist,
             priority: None,
             game_config,
@@ -7463,8 +7411,7 @@ impl<K: PageKind> Page<K> {
             // the time asked less what the plays before took, the walk stopped
             // once it is spent
             let spent = clock().saturating_sub(started);
-            let time =
-                ms.map(|ms| std::time::Duration::from_secs_f64(ms / 1000.0).saturating_sub(spent));
+            let time = ms.and_then(time_of).map(|time| time.saturating_sub(spent));
             let (kept, stop) = endgame.bag_orders(&play, from..to, clock, memory, time)?;
             if let Some(by_cap) = stop {
                 stopped = true;
@@ -9986,6 +9933,26 @@ mod tests {
     }
 
     // the graph a sim of the board holds once it has started
+    // an endgame's graph made as its first steps make it, with no limit
+    fn make_graph(handle: u32) {
+        let mut endgames = page().endgames.lock().unwrap();
+        let made = endgames.live.get_mut(&handle).unwrap().start_on(None);
+        drop(endgames);
+        assert_eq!(made, Ok(true));
+    }
+
+    // the lexicon's graph pruned for the board at once
+    fn pruned_kwg(
+        game_config: &std::sync::Arc<CachedRules<Words>>,
+        board_tiles: &[u8],
+        kwg: &std::sync::Arc<CachedKwg>,
+    ) -> Result<Kwg, String> {
+        let tables = (game_config.clone(), kwg.clone());
+        let mut job = PruneJob::new(tables, board_tiles, None, Vec::new())?;
+        job.prune_on(None)?;
+        Ok(job.graph()?.unwrap())
+    }
+
     fn late_kwg(lexicon: &str, board_tiles: &[u8]) -> std::sync::Arc<CachedKwg> {
         let rules = "CrosswordGame";
         if let Some(held) = page().held_late_kwg(lexicon, rules, board_tiles).unwrap() {
@@ -12786,10 +12753,11 @@ mod tests {
                 let req = format!(r#"{{"plays":[0],"from":0,"count":null,"ms":{ms}}}"#);
                 report(&page().endgame_bag_orders(handle, &req).unwrap())
             };
-            // a step stopped at once, so that the walk searches its lines
-            // itself
+            // a step stopped once its moves are listed, so that the walk
+            // searches its lines itself
             let begun = |handle: u32| {
-                let req = endgame_step_request(r#"{"ms":1}"#);
+                make_graph(handle);
+                let req = endgame_step_request(r#"{"ms":2}"#);
                 ticking(|| page().endgame_step(handle, &req)).unwrap();
             };
             let whole = endgame_of("tiny-end-bag2", &rack, &others, &more).unwrap();
@@ -13063,6 +13031,7 @@ mod tests {
     fn an_empty_bags_steps_deepen_on_from_the_depth_finished() {
         let (rack, others) = ([S, E, A, T, C, A, T], [A, T, E, S, E, A, T]);
         let handle = endgame_of("tiny-end-deepen", &rack, &others, "").unwrap();
+        make_graph(handle);
         let whole = endgame_of("tiny-end-deepen", &rack, &others, "").unwrap();
         let exact = endgame_step(whole, r#"{"ms":60000}"#);
         assert_eq!(exact["exact"], true);
@@ -13112,6 +13081,7 @@ mod tests {
             r#","model":"random_draws""#,
         )
         .unwrap();
+        make_graph(handle);
         let (mut endgames, mut nodes, mut partway) = (0, 0, false);
         let mut counted = |answer: &serde_json::Value| {
             let (now_endgames, now_nodes) = (
@@ -13266,6 +13236,52 @@ mod tests {
         }
     }
 
+    // an endgame stepped with no time at all makes its graph, takes the table
+    // of the one that warms it, and lays its splits a part a step, then
+    // answers as one stepped at once; a line asked first makes them too
+    #[test]
+    fn an_endgame_starts_in_steps() {
+        let cases = [
+            (&[S, E, A, T][..], &[A, T, E][..], ""),
+            (
+                &[S, B, D, F, G, H, I][..],
+                &[E, S, B, D, F, G, H, I, J][..],
+                r#","model":"adversarial","exchanges":[0,0]"#,
+            ),
+        ];
+        for (rack, others, model) in cases {
+            let whole = endgame_of("tiny-end-start", rack, others, model).unwrap();
+            let expected = endgame_step(whole, r#"{"ms":60000}"#);
+            let warmed = format!(r#"{model},"warm_from":{whole}"#);
+            let pieces = endgame_of("tiny-end-start", rack, others, model).unwrap();
+            let warm = endgame_of("tiny-end-start", rack, others, &warmed).unwrap();
+            for handle in [pieces, warm] {
+                let starting = || {
+                    let endgames = page().endgames.lock().unwrap();
+                    endgames.live[&handle].start.is_some()
+                };
+                assert!(starting());
+                let mut steps = 0;
+                while starting() {
+                    let req = endgame_step_request(r#"{"ms":2}"#);
+                    let answer = ticking(|| page().endgame_step(handle, &req));
+                    let answer = report(&answer.unwrap());
+                    assert!(!starting() || answer["exact"] == false, "{answer}");
+                    steps += 1;
+                    assert!(steps < 100_000);
+                }
+                assert!(steps > 1, "{steps}");
+                let answer = endgame_step(handle, r#"{"ms":60000}"#);
+                for field in ["exact", "play", "value", "win"] {
+                    assert_eq!(answer[field], expected[field], "{model} {field}");
+                }
+            }
+            for handle in [whole, pieces, warm] {
+                page().endgame_free(handle).unwrap();
+            }
+        }
+    }
+
     // an endgame made under a cap prunes its graph within it: with the
     // program holding all but a byte of the cap the prune has no room, and the
     // endgame takes its lexicon's own graph instead (a pre-endgame, whose own
@@ -13304,6 +13320,7 @@ mod tests {
                     continue;
                 }
                 let capped = capped.unwrap();
+                make_graph(capped);
                 let graph = matches!(
                     *page().endgames.lock().unwrap().live[&capped].kwg,
                     EndgameGraph::Lexicon(..)
