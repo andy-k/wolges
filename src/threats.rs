@@ -1921,7 +1921,7 @@ impl<M: movegen::Moves> Threats<M> {
             if let Some(deadline) = deadline {
                 walk.size = paced(walk.size, (before, at, deadline));
             }
-            let stopped = walk.part.stopped_at();
+            let stopped = walk.part.stopped_at().or(self.lists.stopped_at());
             if walk.seen <= to && stopped.is_none() {
                 if !self.all_listed && walk.lane < self.lanes {
                     let cols = self.cols;
@@ -2032,7 +2032,7 @@ impl<M: movegen::Moves> Threats<M> {
                 break;
             };
             part.met().take();
-            let stopped = part.stopped_at();
+            let stopped = part.stopped_at().or(page.lists.stopped_at());
             if seen <= to && stopped.is_none() {
                 (*lane, *from, *size) = (*lane + 1, 0, 1);
                 page.lists.clear();
