@@ -6729,7 +6729,7 @@ pub struct GenPart {
     paused: bool,
     threshold: equity::Equity,
     kept: Vec<ValuedMove>,
-    lists: PoolLists,
+    lists: Option<PoolLists>,
     sorting: Option<usize>,
 }
 
@@ -6742,7 +6742,7 @@ impl Default for GenPart {
             paused: false,
             threshold: equity::Equity::NEG_INFINITY,
             kept: Vec::new(),
-            lists: PoolLists::default(),
+            lists: None,
             sorting: None,
         }
     }
@@ -6809,8 +6809,10 @@ impl GenPart {
     // new again, its lists' room kept, the next generation's first part of so
     // many units
     fn renew(&mut self, size: u64) {
-        let mut lists = std::mem::take(&mut self.lists);
-        lists.clear();
+        let mut lists = self.lists.take();
+        if let Some(lists) = &mut lists {
+            lists.clear();
+        }
         *self = Self {
             size,
             lists,
@@ -15337,7 +15339,8 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         while part.sorting.is_none() {
             let mut window = part.window();
             let w = &mut self.working_buffer;
-            std::mem::swap(&mut w.jumbled, &mut part.lists.0);
+            let lists = &mut part.lists.get_or_insert_default().0;
+            std::mem::swap(&mut w.jumbled, lists);
             w.jumbled.held = !w.jumbled.kept.is_empty();
             if by_multiset {
                 window.end = u64::MAX - 1;
@@ -15358,8 +15361,9 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             w.jumbled.work = u64::MAX;
             w.jumbled.seen = 0;
             w.jumbled.held = false;
-            std::mem::swap(&mut w.jumbled, &mut part.lists.0);
-            w.jumbled.splits.out_of_memory = part.lists.0.splits.out_of_memory;
+            let lists = &mut part.lists.get_or_insert_default().0;
+            std::mem::swap(&mut w.jumbled, lists);
+            w.jumbled.splits.out_of_memory = lists.splits.out_of_memory;
             let gone = w.window.take();
             generated?;
             if self.out_of_memory() {
