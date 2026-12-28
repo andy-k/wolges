@@ -2159,6 +2159,10 @@ impl<M: movegen::Moves> Threats<M> {
             tables.no_leaves,
         );
         let rack_size = self.rack_size;
+        // an opening goes down as it goes across where the board is the same
+        let mirrored = tables.game_config.board_layout().is_symmetric()
+            && self.board_tiles.iter().all(|&tile| tile == 0);
+        let lanes = (u128::MAX, if mirrored { 0 } else { u128::MAX });
         let (keys, key, best) = (&mut self.keys, &mut self.key, &mut self.best);
         let mut told = crate::fash::MyHashSet::<(bool, i8, i8, Vec<u8>)>::default();
         let mut held = true;
@@ -2209,7 +2213,7 @@ impl<M: movegen::Moves> Threats<M> {
                     &early.rack,
                     movegen::PoolPass::Best(
                         movegen::PoolWindow {
-                            lanes: (u128::MAX, u128::MAX),
+                            lanes,
                             window: 0..u64::MAX,
                         },
                         u64::MAX,
