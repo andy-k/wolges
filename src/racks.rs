@@ -366,8 +366,9 @@ impl RackTable {
         let rack_size = table.rack_size as usize;
         let num_subracks =
             usize::try_from(Self::ways_of::<true>(&table.counts, table.rack_size)[rack_size])?;
-        let mut ns = Vec::with_capacity(table.num_racks()?);
-        let mut orders = Vec::with_capacity(num_subracks);
+        let (mut ns, mut orders) = (Vec::new(), Vec::new());
+        ns.try_reserve_exact(table.num_racks()?)?;
+        orders.try_reserve_exact(num_subracks)?;
         let steps = table.steps();
         match table.ranked(klv) {
             Some(ranked) => {
@@ -578,13 +579,15 @@ impl RackTable {
             if level_limit == rack_size
                 || parts
                     .iter()
-                    .all(|&(_, _, setups)| setups * threads <= num_subracks)
+                    .all(|&(_, _, setups)| setups.saturating_mul(threads) <= num_subracks)
             {
                 break parts;
             }
             level_limit += 1;
         };
-        let mut data = vec![0u8; data_start + num_subracks * SUBRACK_BYTES];
+        let mut data = Vec::new();
+        data.try_reserve_exact(data_start + num_subracks * SUBRACK_BYTES)?;
+        data.resize(data_start + num_subracks * SUBRACK_BYTES, 0u8);
         {
             struct Part<'a> {
                 point: WalkPoint,
@@ -679,7 +682,9 @@ impl RackTable {
             };
             std::thread::scope(|scope| -> error::Returns<()> {
                 for _ in 1..threads {
-                    std::thread::Builder::new().spawn_scoped(scope, work)?;
+                    if (std::thread::Builder::new().spawn_scoped(scope, work)).is_err() {
+                        break;
+                    }
                 }
                 work();
                 Ok(())
