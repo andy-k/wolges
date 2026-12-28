@@ -634,6 +634,47 @@ fn best_keep_wide(
     (equity::Equity::new(best.0), best.1)
 }
 
+// the rank of a leave where several are worth the most
+pub(crate) const TIED: u32 = u32::MAX;
+
+// best_keep_in_lattice's, but TIED where several leaves are worth the most
+#[inline]
+pub(crate) fn lone_best_keep_in_lattice(
+    lat: &MultisetLattice,
+    leave: &[i32],
+    tally: &[u8],
+    keep: usize,
+) -> (i32, u32) {
+    let mut nz = [(0, 0); MAX_LETTERS];
+    let mut below = [0usize; MAX_LETTERS + 1];
+    let mut m = 0;
+    for (t, &c) in tally.iter().enumerate() {
+        if c > 0 {
+            nz[m] = (t, c);
+            below[m + 1] = below[m] + usize::from(c);
+            m += 1;
+        }
+    }
+    let mut best = (UNPLAYABLE.raw(), TIED);
+    if keep <= below[m] {
+        KeepCtx {
+            nz: &nz[..m],
+            below: &below[..=m],
+            n: lat.num_letters(),
+            lat,
+            leave,
+            found: &mut |value, rank| {
+                if value >= best.0 {
+                    let alone = value > best.0;
+                    best = (value, if alone { rank as u32 } else { TIED });
+                }
+            },
+        }
+        .rec(m, 0, 0, keep);
+    }
+    best
+}
+
 // best_keep_in_lattice's value, the ranks of every leave worth it into ranks
 #[inline]
 pub(crate) fn best_keeps_in_lattice(

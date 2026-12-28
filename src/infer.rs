@@ -663,7 +663,6 @@ pub struct WeighScratch {
     cur: Vec<u8>,
     rack: Vec<u8>,
     rack_tiles: Vec<u8>,
-    keeps: Vec<u32>, // a rack's leaves worth most
     ways: Vec<usize>,
     prefixes: Vec<u8>,
     lefts: Vec<usize>,
@@ -677,7 +676,6 @@ pub struct WeighScratch {
 struct WeighLane {
     cur: Vec<u8>,
     rack: Vec<u8>,
-    keeps: Vec<u32>,
     out: Vec<(u32, f64, i32, u32)>,
     found: Vec<(usize, std::ops::Range<usize>)>,
     sums: ReplySums, // what it weighed in reply_sums
@@ -688,7 +686,6 @@ impl WeighLane {
         Self {
             cur: Vec::new(),
             rack: Vec::new(),
-            keeps: Vec::new(),
             out: Vec::new(),
             found: Vec::new(),
             sums: ReplySums {
@@ -956,13 +953,10 @@ pub fn weigh_racks(
     weigh_racks_from::<false>(is, pool, (tiles, move_value), threads, scratch, f, None);
 }
 
-// the leave of a rack that could keep several worth the most, whose chance is
-// split evenly over them (ln_share)
-const TIED: u32 = u32::MAX;
-
-// weigh_racks, or, SPLIT, TIED for the leave of an exchange's rack that could
-// keep several worth the most; given from, it starts at that chunk, stops when
-// told to pause, and moves from on: whether every rack is weighed
+// weigh_racks, or, SPLIT, census::TIED for the leave of an exchange's rack
+// that could keep several worth the most, its chance to be split evenly over
+// them (ln_share); given from, it starts at that chunk, stops when told to
+// pause, and moves from on: whether every rack is weighed
 #[inline]
 fn weigh_racks_from<const SPLIT: bool>(
     is: &InferSheet<'_>,
@@ -990,7 +984,6 @@ fn weigh_racks_from<const SPLIT: bool>(
         cap,
         cur,
         rack,
-        keeps,
         ways,
         prefixes,
         lefts,
@@ -1009,11 +1002,8 @@ fn weigh_racks_from<const SPLIT: bool>(
         MoveTiles::Exchanged(n) if SPLIT => one_worth(lat, is.leave, rack_size.saturating_sub(n)),
         _ => None,
     };
-    // one rack, from the tiles it drew (rack and keeps are its scratch), to
-    // what f takes
-    let weigh = |drawn: &[u8],
-                 (rack, keeps): (&mut [u8], &mut Vec<u32>),
-                 f: &mut dyn FnMut(u32, f64, i32, u32)| {
+    // one rack, from the tiles it drew (rack is its scratch), to what f takes
+    let weigh = |drawn: &[u8], rack: &mut [u8], f: &mut dyn FnMut(u32, f64, i32, u32)| {
         for (r, (&d, &p)) in rack.iter_mut().zip(drawn.iter().zip(placed)) {
             *r = d + p;
         }
@@ -1036,12 +1026,8 @@ fn weigh_racks_from<const SPLIT: bool>(
             MoveTiles::Exchanged(n) if SPLIT => {
                 let keep = rack_size.saturating_sub(n);
                 match all_tie {
-                    Some(value) => (value, TIED),
-                    None => {
-                        let value =
-                            census::best_keeps_in_lattice(lat, is.leave, rack, keep, keeps).raw();
-                        (value, one_or_tied(keeps))
-                    }
+                    Some(value) => (value, census::TIED),
+                    None => census::lone_best_keep_in_lattice(lat, is.leave, rack, keep),
                 }
             }
             MoveTiles::Exchanged(n) => {
@@ -1056,7 +1042,7 @@ fn weigh_racks_from<const SPLIT: bool>(
         && (threads <= 1 || count_tallies_of_size_in(avail, left, ways) < WEIGH_ACROSS_THREADS_FROM)
     {
         each_tally_of_size(avail, cap, 0, left, cur, &mut |drawn| {
-            weigh(drawn, (rack, keeps), f);
+            weigh(drawn, rack, f);
         });
         return true;
     }
@@ -1100,7 +1086,6 @@ fn weigh_racks_from<const SPLIT: bool>(
         let WeighLane {
             cur,
             rack,
-            keeps,
             out,
             found,
             ..
@@ -1121,7 +1106,7 @@ fn weigh_racks_from<const SPLIT: bool>(
             cur[..prefix.len()].copy_from_slice(prefix);
             let start = out.len();
             each_tally_of_size(avail, cap, prefix.len(), left, cur, &mut |drawn| {
-                weigh(drawn, (rack, keeps), &mut |rank, ln_prior, gap, kept| {
+                weigh(drawn, rack, &mut |rank, ln_prior, gap, kept| {
                     out.push((rank, ln_prior, gap, kept));
                 });
             });
@@ -1153,14 +1138,6 @@ fn weigh_racks_from<const SPLIT: bool>(
 fn one_worth(lat: &census::MultisetLattice, leave: &[i32], keep: usize) -> Option<i32> {
     let (&worth, rest) = leave[lat.size_start(keep)..lat.size_start(keep + 1)].split_first()?;
     (!rest.is_empty() && rest.iter().all(|&other| other == worth)).then_some(worth)
-}
-
-#[inline(always)]
-fn one_or_tied(keeps: &[u32]) -> u32 {
-    match keeps {
-        &[kept] => kept,
-        _ => TIED,
-    }
 }
 
 // the log of each even share of a chance, given as its log
@@ -1223,7 +1200,6 @@ pub fn weigh_racks_by_generation<
         cur,
         rack,
         rack_tiles,
-        keeps,
         ..
     } = scratch;
     let placed = match tiles {
@@ -1292,8 +1268,7 @@ pub fn weigh_racks_by_generation<
             }
             MoveTiles::Exchanged(n) if LEAN => {
                 let keep = rack_size.saturating_sub(n);
-                let value = census::best_keeps_in_lattice(lat, leave, rack, keep, keeps).raw();
-                (value, one_or_tied(keeps))
+                census::lone_best_keep_in_lattice(lat, leave, rack, keep)
             }
             MoveTiles::Exchanged(n) => {
                 let (value, kept) =
@@ -1517,9 +1492,15 @@ fn weights_by_leave(
             return false;
         }
     }
-    if *rising {
-        return true;
+    if !*rising {
+        sum_by_leave(weighed);
     }
+    true
+}
+
+// each leave once, its weights added in the order of their places
+#[inline]
+fn sum_by_leave(weighed: &mut Vec<(u32, usize, f64)>) {
     weighed.sort_unstable_by_key(|&(kept, at, _)| (kept, at));
     weighed.dedup_by(|later, first| {
         let same = later.0 == first.0;
@@ -1528,7 +1509,6 @@ fn weights_by_leave(
         }
         same
     });
-    true
 }
 
 // every keep of this many tiles the rack (a tally) holds, to f(rank of the
@@ -1537,16 +1517,13 @@ fn weights_by_leave(
 fn each_keep(
     lat: &census::MultisetLattice,
     leave: &[i32],
-    (rack, cur, cap): (&[u8], &mut [u8], &mut [usize]),
+    (rack, items, after): (&[u8], &mut Vec<(u8, u8)>, &mut Vec<usize>),
     best: i32,
     keep: usize,
     f: &mut impl FnMut(u32, i32),
 ) {
-    for t in (0..rack.len()).rev() {
-        cap[t] = cap[t + 1] + rack[t] as usize;
-    }
-    each_tally_of_size(rack, cap, 0, keep, cur, &mut |kept| {
-        let kept = lat.rank_in_lattice(kept);
+    items_of(rack, items, after);
+    lat.each_set_of((items, after), keep, &mut |kept| {
         f(kept, best - leave[kept as usize]);
     });
 }
@@ -1569,18 +1546,13 @@ fn weights_by_keep(
 ) -> error::Returns<bool> {
     let KeepScratch {
         rack,
-        keep: cur,
-        cap,
         by_keep,
+        items,
+        after,
         ..
     } = scratch;
-    let num_letters = lat.num_letters();
     rack.clear();
-    rack.resize(num_letters, 0);
-    cur.clear();
-    cur.resize(num_letters, 0);
-    cap.clear();
-    cap.resize(num_letters + 1, 0);
+    rack.resize(lat.num_letters(), 0);
     let start = lat.size_start(keep);
     let end = lat.size_start(keep + 1);
     let ranks = u32::try_from(start)?..u32::try_from(end)?;
@@ -1594,7 +1566,7 @@ fn weights_by_keep(
         each_keep(
             lat,
             leave,
-            (rack, cur, cap),
+            (rack, items, after),
             best,
             keep,
             &mut |kept, gap| {
@@ -1651,6 +1623,32 @@ fn weights_by_share(
     let start = lat.size_start(keep);
     let end = lat.size_start(keep + 1);
     let ranks = u32::try_from(start)?..u32::try_from(end)?;
+    // so few racks that to sort them is less than to read a table of the
+    // leaves of the size are listed
+    let sorting = racks.len() * racks.len().checked_ilog2().unwrap_or(0) as usize;
+    if !all_tie && sorting < end - start {
+        if *from == 0 {
+            weighed.clear();
+        }
+        for (&(kept, gap, ln_prior), &tied) in racks[*from..].iter().zip(&tied[*from..]) {
+            let weight = |ln_prior: f64| ln_prior.exp() * fuzz_ln_weight(gap, g0, fuzz).exp();
+            if tied {
+                lat.unrank_in_lattice(kept as usize, rack);
+                census::best_keeps_in_lattice(lat, leave, rack, keep, ties);
+                let weight = weight(ln_share(ln_prior, ties.len()));
+                weighed.extend(ties.iter().map(|&kept| (kept, *from, weight)));
+            } else {
+                weighed.push((kept, *from, weight(ln_prior)));
+            }
+            *from += 1;
+            if paused_after(*from, pause) {
+                return Ok(false);
+            }
+        }
+        weighed.retain(|&(_, _, weight)| weight > 0.0);
+        sum_by_leave(weighed);
+        return Ok(true);
+    }
     if *from == 0 {
         let sets = if all_tie {
             lat.size_start(lat.rack_size() + 1) - start
@@ -1801,14 +1799,13 @@ impl ReplyLane {
     }
 }
 
-// the scratch an exchange's keeps are summed in: a rack, a keep, the tiles
-// from each letter on (as each_keep walks them), and each keep's weight by its
-// place among the leaves of its size
+// the scratch an exchange's keeps are summed in: a rack, a keep, each keep's
+// weight by its place among the leaves of its size, and a rack's letters with
+// the tiles from each on (as each_keep walks them)
 #[derive(Default)]
 struct KeepScratch {
     rack: Vec<u8>,
     keep: Vec<u8>,
-    cap: Vec<usize>,
     by_keep: Vec<f64>,
     ties: Vec<u32>, // the leaves a rack could keep that are worth the most
     items: Vec<(u8, u8)>,
@@ -4031,8 +4028,8 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
         None => {
             let kept = if lean_exchange {
                 least_gap.set(least_gap.get().min(gap.max(0)));
-                tied.push(kept == TIED);
-                if kept == TIED { rank } else { kept }
+                tied.push(kept == census::TIED);
+                if kept == census::TIED { rank } else { kept }
             } else {
                 kept
             };
@@ -4054,8 +4051,12 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
         }
         _ => None,
     };
+    let any_rack = carried_from.is_none() && known.is_none();
     let mut add = |rank: u32, ln_prior: f64, gap: i32, kept: u32| {
         num_weighed += 1;
+        if any_rack {
+            return add(rank, ln_prior, gap, kept);
+        }
         let ln_prior = match (carried_from, known) {
             (Some(from), _) => held_ln_prior(lat, ln_binom, from, held_scratch, rank),
             (None, Some(known)) => {
@@ -5760,7 +5761,7 @@ mod tests {
         each_keep(
             &lat,
             &leave,
-            (&[0, 2, 1], &mut [0u8; 3], &mut [0usize; 4]),
+            (&[0, 2, 1], &mut Vec::new(), &mut Vec::new()),
             4112,
             1,
             &mut |kept, gap| keeps.push((lat.tally(kept as usize).unwrap(), gap)),
@@ -5871,8 +5872,8 @@ mod tests {
                     leave,
                     (
                         &lat.tally(rank as usize).unwrap(),
-                        &mut vec![0u8; lat.num_letters()],
-                        &mut vec![0usize; lat.num_letters() + 1],
+                        &mut Vec::new(),
+                        &mut Vec::new(),
                     ),
                     best,
                     4,
