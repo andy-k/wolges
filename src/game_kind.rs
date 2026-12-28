@@ -93,10 +93,13 @@ where
 
 pub type ScorerOf<K> = <<K as GameKind>::Moves as movegen::Moves>::Scorer;
 
-pub struct Words;
+// words, by the generator that a program is built with
+pub struct Words<M = movegen::KurniaMoveGenerator>(std::marker::PhantomData<fn() -> M>);
 
-impl GameKind for Words {
-    type Moves = movegen::KurniaMoveGenerator;
+impl<G: movegen::LaneBits + 'static, const JUMPS: bool, const ANY_SIDE: bool> GameKind
+    for Words<movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>>
+{
+    type Moves = movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>;
 
     const PROGRAM: &'static str = "wolges";
     const VERSION: &'static str = crate::VERSION;
