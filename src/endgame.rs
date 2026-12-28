@@ -218,6 +218,82 @@ type Bucket = [std::sync::atomic::AtomicU64; 8];
 
 type Segments = [Vec<Bucket>; usize::BITS as usize + 1];
 
+// an Arc of the segments, made where the allocator has the room
+struct SharedSegments(std::ptr::NonNull<Counted>);
+
+struct Counted {
+    count: std::sync::atomic::AtomicUsize,
+    segments: Segments,
+}
+
+// SAFETY: as an Arc of Segments, which is Send and Sync
+unsafe impl Send for SharedSegments {}
+// SAFETY: as above
+unsafe impl Sync for SharedSegments {}
+
+impl SharedSegments {
+    fn try_new(segments: Segments) -> Option<Self> {
+        let layout = std::alloc::Layout::new::<Counted>();
+        // SAFETY: Counted is not of size 0
+        let made = std::ptr::NonNull::new(unsafe { std::alloc::alloc(layout) })?.cast::<Counted>();
+        // SAFETY: made is Counted's layout, not yet written
+        unsafe {
+            made.write(Counted {
+                count: std::sync::atomic::AtomicUsize::new(1),
+                segments,
+            })
+        };
+        Some(Self(made))
+    }
+
+    #[inline(always)]
+    fn counted(&self) -> &Counted {
+        // SAFETY: held while any share of it is
+        unsafe { self.0.as_ref() }
+    }
+
+    #[inline(always)]
+    fn get_mut(&mut self) -> Option<&mut Segments> {
+        if self
+            .counted()
+            .count
+            .load(std::sync::atomic::Ordering::Acquire)
+            != 1
+        {
+            return None;
+        }
+        // SAFETY: the one share, borrowed mutably
+        Some(unsafe { &mut self.0.as_mut().segments })
+    }
+}
+
+impl std::ops::Deref for SharedSegments {
+    type Target = Segments;
+
+    #[inline(always)]
+    fn deref(&self) -> &Segments {
+        &self.counted().segments
+    }
+}
+
+impl Clone for SharedSegments {
+    fn clone(&self) -> Self {
+        (self.counted().count).fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self(self.0)
+    }
+}
+
+impl Drop for SharedSegments {
+    fn drop(&mut self) {
+        if (self.counted().count).fetch_sub(1, std::sync::atomic::Ordering::Release) != 1 {
+            return;
+        }
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        // SAFETY: the last share; made by try_new with Box's layout
+        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+    }
+}
+
 // the positions the search has valued, in buckets of four entries, 64 bytes
 // each, a cache line's size (not aligned to one). An entry is two words: the
 // position's key, mixed with the second word, then, from the low bits up, the
@@ -231,15 +307,15 @@ type Segments = [Vec<Bucket>; usize::BITS as usize + 1];
 // at split a step (advance), its entries whose bit m is set moving to the
 // bucket added at the end
 struct Table {
-    segments: std::sync::Arc<Segments>, // each as long as its buckets made
-    len: usize,                         // buckets in the table
-    mask: u64,                          // 2^m - 1
-    split: u64,                         // the buckets below this one are split
-    held: usize,                        // entries in use
-    generation: u64,                    // the solve storing now
-    target: usize,                      // the buckets a growing is to reach, else 0
-    keeping: bool,                      // room reserved past len is kept
-    halved: bool,                       // it gave room back, and grows no more
+    segments: SharedSegments, // each as long as its buckets made
+    len: usize,               // buckets in the table
+    mask: u64,                // 2^m - 1
+    split: u64,               // the buckets below this one are split
+    held: usize,              // entries in use
+    generation: u64,          // the solve storing now
+    target: usize,            // the buckets a growing is to reach, else 0
+    keeping: bool,            // room reserved past len is kept
+    halved: bool,             // it gave room back, and grows no more
 }
 
 // the error a search a limit stopped returns: a unit, so it is made with no
@@ -307,11 +383,12 @@ impl Table {
 
     // a bucket to start with; the table grows as the search fills it
     #[inline(always)]
-    fn new() -> Self {
+    fn try_new() -> Option<Self> {
         let mut segments: Segments = std::array::from_fn(|_| Vec::new());
+        segments[0].try_reserve_exact(1).ok()?;
         segments[0].push(empty_bucket());
-        Self {
-            segments: std::sync::Arc::new(segments),
+        Some(Self {
+            segments: SharedSegments::try_new(segments)?,
             len: 1,
             mask: 0,
             split: 0,
@@ -320,12 +397,17 @@ impl Table {
             target: 0,
             keeping: true,
             halved: false,
-        }
+        })
+    }
+
+    #[cfg(test)]
+    fn new() -> Self {
+        Self::try_new().unwrap()
     }
 
     #[inline(always)]
     fn own_segments(&mut self) -> &mut Segments {
-        std::sync::Arc::get_mut(&mut self.segments).expect("a lent table is given back")
+        self.segments.get_mut().expect("a lent table is given back")
     }
 
     // the table for another thread of its solve
@@ -408,10 +490,16 @@ impl Table {
     #[inline(always)]
     fn remake_or_new(&mut self, buckets: usize) {
         if !self.remake(buckets) {
-            *self = Self {
-                keeping: self.keeping,
-                ..Self::new()
-            };
+            // one bucket, in the room it has
+            let segments = self.own_segments();
+            for segment in &mut segments[1..] {
+                *segment = Vec::new();
+            }
+            segments[0].truncate(1);
+            segments[0][0] = empty_bucket();
+            (self.len, self.held, self.generation, self.target) = (1, 0, 0, 0);
+            self.halved = false;
+            self.set_split();
         }
     }
 
@@ -2535,11 +2623,12 @@ where
         game_config: &game_config::GameConfig,
         movegen: M,
         run_letter_bits: Option<kwg::SharedBits>,
-    ) -> Self {
+    ) -> Option<Self> {
+        let table = Table::try_new()?;
         let dim = game_config.board_layout().dim();
         let held_kept = 2 * (std::mem::size_of::<Candidate>() + std::mem::size_of::<u128>())
             + dim.rows.max(dim.cols) as usize;
-        Self {
+        Some(Self {
             clock: None,
             t0: None,
             dur_movegen: Default::default(),
@@ -2577,7 +2666,7 @@ where
                 outs: Vec::new(),
                 others: Vec::new(),
             },
-            table: Table::new(),
+            table,
             spare_table: None,
             can_grow: true,
             was_full: false,
@@ -2623,7 +2712,7 @@ where
             deepest: COMPLETE,
             verdicts: Vec::new(),
             split_moves: Vec::new(),
-        }
+        })
     }
 
     // the buffer as new made it, for a solver kept from one bag search to the
@@ -3719,7 +3808,7 @@ type ProgressFn = Box<dyn FnMut(&Progress) -> error::Returns<()> + Send>;
 // a solver's table kept apart from it (take_table), to be given back only to a
 // solver of the game_config, kwg, and arm_tables it was made with, by address
 pub struct KeptTable {
-    table: Box<Table>,
+    table: Option<Box<Table>>, // none where it had no room
     made_with: [usize; 3],
     stopped: Option<Box<Stopped>>, // a pass a limit stopped, for the next step
     line: Option<Box<Line>>,       // the line its solver read last
@@ -4003,7 +4092,7 @@ where
             scoreless: [0, 0],
             root_moves: None,
             first: None,
-            work_buffer: WorkBuffer::new(game_config, movegen, run_letter_bits),
+            work_buffer: WorkBuffer::new(game_config, movegen, run_letter_bits).ok_or(Refused)?,
             progress: None,
             names_passes: false,
             helpers: Vec::new(),
@@ -4239,7 +4328,7 @@ where
             (Some(&self.klv), limits.memory.clone()),
         )
         .map_err(|e| {
-            if e.is::<MemoryRefused>() {
+            if e.is::<MemoryRefused>() || e.is::<Refused>() {
                 limits.stop_refused()
             } else {
                 e
@@ -9225,9 +9314,10 @@ where
         if kept.made_with != self.made_with() {
             return Err(kept);
         }
-        let mut table = kept.table;
-        std::mem::swap(&mut self.work_buffer.table, &mut *table);
-        self.work_buffer.spare_table = Some(table);
+        if let Some(mut table) = kept.table {
+            std::mem::swap(&mut self.work_buffer.table, &mut *table);
+            self.work_buffer.spare_table = Some(table);
+        }
         self.work_buffer.line = kept.line;
         self.restore_paused_depth(kept.stopped.map(|stopped| *stopped));
         Ok(())
@@ -9240,13 +9330,20 @@ where
     pub fn take_table(&mut self) -> KeptTable {
         // the box the last table given back came in, holding the table it
         // displaced, made as new makes one (in place when it can be)
-        let mut table =
-            (self.work_buffer.spare_table.take()).unwrap_or_else(|| Box::new(Table::new()));
+        let spare = self.work_buffer.spare_table.take();
+        let Some(mut table) = spare.or_else(|| Table::try_new().map(Box::new)) else {
+            return KeptTable {
+                table: None,
+                made_with: self.made_with(),
+                stopped: None,
+                line: None,
+            };
+        };
         table.renew();
         std::mem::swap(&mut self.work_buffer.table, &mut *table);
         KeptTable {
             stopped: self.take_depth().map(Box::new),
-            table,
+            table: Some(table),
             made_with: self.made_with(),
             line: self.work_buffer.line.take(),
         }
@@ -9599,7 +9696,7 @@ where
             let stopped =
                 !progress.state.done && (result.as_ref()).is_ok_and(|result| result.out_of_memory);
             let tables = (progress.state.tables.iter_mut().flatten())
-                .map(|kept| &mut *kept.table)
+                .filter_map(|kept| kept.table.as_deref_mut())
                 .chain(std::iter::once(&mut sub.work_buffer.table));
             if !stopped || !limits.makes_room(tables) {
                 break result;
@@ -10902,7 +10999,7 @@ where
         };
         // a thread with no room for its solver takes no task
         let none_of = |e: error::BoxAnyError| -> error::Returns<Share> {
-            if e.is::<MemoryRefused>() {
+            if e.is::<MemoryRefused>() || e.is::<Refused>() {
                 Ok((Vec::new(), false))
             } else {
                 Err(e)
@@ -13236,7 +13333,7 @@ fn line_stopped<T>(
     found: error::Returns<T>,
     limits: &BagLimits,
 ) -> error::Returns<Result<T, Stop>> {
-    let refused = found.as_ref().is_err_and(|e| e.is::<MemoryRefused>());
+    let refused = (found.as_ref()).is_err_and(|e| e.is::<MemoryRefused>() || e.is::<Refused>());
     if limits.stopped.get() || refused {
         if refused || limits.out_of_memory() {
             return Ok(Err(Stop::Memory));
@@ -25418,7 +25515,8 @@ mod tests {
     fn stores_grow_the_table_till_the_time_limit_passes() {
         let gc = game_config::make_english_game_config();
         let mut work_buffer =
-            super::WorkBuffer::<_, false>::new(&gc, movegen::KurniaMoveGenerator::new(&gc), None);
+            super::WorkBuffer::<_, false>::new(&gc, movegen::KurniaMoveGenerator::new(&gc), None)
+                .unwrap();
         work_buffer.table.generation = 1;
         let entry = super::Entry {
             value: equity::Equity::ZERO,
@@ -26091,7 +26189,11 @@ mod tests {
                 other.work_buffer.table.held, 0,
                 "{name} was given the table"
             );
-            assert_eq!(kept.table.held, held, "{name}: the table came back short");
+            assert_eq!(
+                kept.table.as_ref().unwrap().held,
+                held,
+                "{name}: the table came back short"
+            );
         }
         let vocab = crate::movegen::Vocab::bare(&kwg);
         let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
