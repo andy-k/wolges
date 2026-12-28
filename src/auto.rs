@@ -185,8 +185,10 @@ where
     endgame::Arm<LEAN_ONLY>: Arms<K::Moves>,
 {
     let klv = klv0;
-    let mut fen_parser =
-        display::BoardFenParser::new(game_config.alphabet(), game_config.board_layout());
+    let mut fen_parser = display::BoardFenParser::new(
+        game_config.alphabet().recorded(),
+        game_config.board_layout(),
+    );
     let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
     let mut ps = play_scorer::PlayScorer::new();
     let vocab = movegen::Vocab::new(
@@ -382,7 +384,7 @@ where
                 let fen_str = format!(
                     "{}",
                     display::BoardFenner::new(
-                        game_config.alphabet(),
+                        game_config.alphabet().recorded(),
                         game_config.board_layout(),
                         &game_state.board_tiles,
                     )
@@ -661,7 +663,7 @@ where
                     writer,
                     "{}",
                     display::BoardFenner::new(
-                        alphabet,
+                        alphabet.recorded(),
                         game_config.board_layout(),
                         &game_state.board_tiles,
                     ),
