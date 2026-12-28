@@ -7,14 +7,20 @@ use super::{
     kwg, move_filter, move_picker, movegen, opponent, parallelism, play_scorer, sim, simmer, stats,
     streams, win_pct,
 };
+use super::{
+    game_kind::{Arms, GameKind, ScorerOf, Words},
+    movegen::Moves as _,
+    play_scorer::Scores as _,
+};
 use rand::SeedableRng as _;
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::Duration;
 
-type Sim = sim::Sim<'static, kwg::Node24, kwg::Node24>;
-type Solver = endgame::EndgameSolver<'static, kwg::Node24, kwg::Node24>;
+type Sim<M, const LEAN: bool> = sim::Sim<'static, kwg::Node24, kwg::Node24, M, LEAN>;
+type Solver<M, const LEAN: bool> =
+    endgame::EndgameSolver<'static, kwg::Node24, kwg::Node24, LEAN, M>;
 type Seed = streams::Seed<simmer::DefaultRng>;
 
 // a file's bytes by its name, none where there is no such file
@@ -49,9 +55,6 @@ const RESULTS: &[&str] = &[
     "leavetiles",
     "pegtiles",
 ];
-
-// the WinPctTable that is no file
-const OWN_WIN_PCT: &str = "wolges";
 
 fn said(code: &str) -> impl Fn(error::BoxAnyError) -> String + '_ {
     move |e| format!("{code} {e}")
@@ -250,20 +253,56 @@ fn no_leaves() -> Said<Leaves> {
     Ok(("none".to_string(), Arc::new(klv)))
 }
 
+// the lexica of a kind of game before any is read: one of no words, for one
+// that takes none
+fn no_graph<K: GameKind, const LEAN: bool>(
+    game_config: &game_config::GameConfig,
+) -> error::Returns<Vec<Lexicon<K::Moves, LEAN>>>
+where
+    endgame::Arm<LEAN>: Arms<K::Moves>,
+{
+    if K::TAKES_GRAPH {
+        return Ok(Vec::new());
+    }
+    let none = Arc::new(kwg::Kwg::from_bytes_alloc(kwg::EMPTY_KBWG_BYTES)?);
+    Ok(vec![Lexicon::of(game_config, String::new(), &none)?])
+}
+
 fn stem(path: &str) -> Option<&str> {
     std::path::Path::new(path).file_stem()?.to_str()
 }
 
 // a word graph read, and what is made of it once
-struct Lexicon {
+struct Lexicon<M: movegen::Moves, const LEAN: bool>
+where
+    endgame::Arm<LEAN>: endgame::ArmPool,
+{
     path: String,
     vocab: movegen::Vocab<kwg::Node24>,
     walk: movegen::Vocab<kwg::Node24>, // vocab without its tables
     run_letters: kwg::RunBits,
-    solver: Option<Box<Solver>>,
+    solver: Option<Box<Solver<M, LEAN>>>,
 }
 
-impl Lexicon {
+impl<M: movegen::Moves, const LEAN: bool> Lexicon<M, LEAN>
+where
+    endgame::Arm<LEAN>: endgame::ArmPool,
+{
+    fn of(
+        game_config: &game_config::GameConfig,
+        path: String,
+        kwg: &Arc<kwg::Kwg<kwg::Node24>>,
+    ) -> error::Returns<Self> {
+        let vocab = movegen::Vocab::new(game_config, kwg, movegen::Tables::Anagrams)?;
+        Ok(Self {
+            path,
+            walk: vocab.without_tables(),
+            vocab,
+            run_letters: kwg.run_bits_if(|_| true),
+            solver: None,
+        })
+    }
+
     fn name(&self) -> Said<&str> {
         stem(&self.path).ok_or_else(|| "data-not-found lexicon".to_string())
     }
@@ -335,7 +374,7 @@ impl Position {
     }
 
     // the side to move's play made, checked already, and its points
-    fn make(
+    fn make<S: play_scorer::Scores>(
         &mut self,
         game_config: &game_config::GameConfig,
         (play, hidden, withdrawn): (movegen::Play, bool, bool),
@@ -367,7 +406,7 @@ impl Position {
             };
             let left = state.players[mover].rack.len() - used;
             // only the order of the bag is drawn
-            state.play(game_config, &mut simmer::DefaultRng::seed_from_u64(0), play)?;
+            state.play_of::<S, _>(game_config, &mut simmer::DefaultRng::seed_from_u64(0), play)?;
             let drawn = state.players[mover].rack.split_off(left);
             state.bag.return_tiles(&drawn);
         }
@@ -406,8 +445,11 @@ struct SimSearch {
     said_at: Duration,
 }
 
-struct EndgameSearch {
-    solver: Box<Solver>,
+struct EndgameSearch<M: movegen::Moves, const LEAN: bool>
+where
+    endgame::Arm<LEAN>: endgame::ArmPool,
+{
+    solver: Box<Solver<M, LEAN>>,
     state: game_state::GameState,
     only: Option<endgame::RootMoves>,
     top: usize,
@@ -441,9 +483,12 @@ struct Line {
     text: String, // all of its info line but its kind and rank
 }
 
-struct PegSearch {
-    solver: Box<Solver>,
-    progress: Box<endgame::PegBagProgress>,
+struct PegSearch<M: movegen::Moves, const LEAN: bool>
+where
+    endgame::Arm<LEAN>: endgame::ArmPool,
+{
+    solver: Box<Solver<M, LEAN>>,
+    progress: Box<endgame::PegBagProgress<LEAN>>,
     board: Vec<u8>,
     top: usize,
     also: Vec<movegen::Play>,
@@ -463,15 +508,21 @@ struct Inferring {
     known: bool,       // whether those tiles are known
 }
 
-enum Search {
+enum Search<M: movegen::Moves, const LEAN: bool>
+where
+    endgame::Arm<LEAN>: endgame::ArmPool,
+{
     Asked(Box<Go>),
     Infer(Box<(Go, Inferring)>), // go's mode infer or sim
     Sim(SimSearch),
-    Endgame(Box<EndgameSearch>),
-    Peg(Box<PegSearch>),
+    Endgame(Box<EndgameSearch<M, LEAN>>),
+    Peg(Box<PegSearch<M, LEAN>>),
 }
 
-impl Search {
+impl<M: movegen::Moves, const LEAN: bool> Search<M, LEAN>
+where
+    endgame::Arm<LEAN>: endgame::ArmPool,
+{
     // how far a pre-endgame is
     fn place(&self) -> Option<(i8, usize)> {
         match self {
@@ -482,28 +533,40 @@ impl Search {
 }
 
 // what the last search left for result
-enum Last {
+enum Last<M: movegen::Moves, const LEAN: bool>
+where
+    endgame::Arm<LEAN>: endgame::ArmPool,
+{
     None,
     Infer,
     Sim,
-    Peg(Box<PegSearch>),
+    Peg(Box<PegSearch<M, LEAN>>),
 }
 
 // a search under way, since when on the clock, till when, and its threads
-struct Running {
-    search: Search,
+struct Running<M: movegen::Moves, const LEAN: bool>
+where
+    endgame::Arm<LEAN>: endgame::ArmPool,
+{
+    search: Search<M, LEAN>,
     stuck: u32, // the steps in a row that got it no further
     t0: Duration,
     deadline: Option<Duration>,
     threads: usize,
 }
 
-enum Stepped {
-    Going(Search),
+enum Stepped<M: movegen::Moves, const LEAN: bool>
+where
+    endgame::Arm<LEAN>: endgame::ArmPool,
+{
+    Going(Search<M, LEAN>),
     Done(Option<String>), // the best move
 }
 
-pub struct Engine {
+pub struct Engine<K: GameKind = Words, const LEAN: bool = false>
+where
+    endgame::Arm<LEAN>: Arms<K::Moves>,
+{
     given: Arc<game_config::GameConfig>, // the program's, before any ld
     ld: Option<String>,                  // the tiles in use, if not given's
     game_config: Arc<game_config::GameConfig>,
@@ -512,7 +575,7 @@ pub struct Engine {
     clock: endgame::Clock,
     stop: Arc<AtomicBool>,
     data_path: Vec<String>,
-    lexica: Vec<Lexicon>,
+    lexica: Vec<Lexicon<K::Moves, LEAN>>,
     lexicon: Option<usize>, // the one in use
     asked_lexicon: Option<String>,
     asked_leaves: Option<String>,
@@ -520,19 +583,22 @@ pub struct Engine {
     win_pct: Option<(String, Arc<win_pct::WinPctTable>)>,
     challenge_rule: &'static str,
     threads: usize,
-    move_generator: movegen::KurniaMoveGenerator,
-    play_scorer: play_scorer::PlayScorer,
+    move_generator: K::Moves,
+    play_scorer: ScorerOf<K>,
     infer_tables: Option<infer::InferTables>,
-    sim: Option<Box<Sim>>,
+    sim: Option<Box<Sim<K::Moves, LEAN>>>,
     sim_of: Option<usize>, // the threads sim was made for, none if it is stale
     read: Option<(usize, inferred::Inferred)>, // the player inferred, and what
-    last: Last,
+    last: Last<K::Moves, LEAN>,
     rows: Vec<SimRow>,
     position: Option<Position>,
-    running: Option<Running>,
+    running: Option<Running<K::Moves, LEAN>>,
 }
 
-impl Engine {
+impl<K: GameKind, const LEAN: bool> Engine<K, LEAN>
+where
+    endgame::Arm<LEAN>: Arms<K::Moves>,
+{
     // the search under way ends soon after stop is raised
     pub fn new(
         game_config: Arc<game_config::GameConfig>,
@@ -545,16 +611,16 @@ impl Engine {
             clock,
             stop,
             data_path: Vec::new(),
-            lexica: Vec::new(),
-            lexicon: None,
+            lexica: no_graph::<K, LEAN>(&game_config)?,
+            lexicon: (!K::TAKES_GRAPH).then_some(0),
             asked_lexicon: None,
             asked_leaves: None,
             klv: ("none".to_string(), Arc::new(klv::Klv::empty()?)),
             win_pct: None,
             challenge_rule: "five_point",
             threads: parallelism::available(),
-            move_generator: movegen::KurniaMoveGenerator::new(&game_config),
-            play_scorer: play_scorer::PlayScorer::new(),
+            move_generator: K::Moves::new_in(&game_config),
+            play_scorer: ScorerOf::<K>::new(),
             infer_tables: None,
             sim: None,
             sim_of: None,
@@ -616,18 +682,22 @@ impl Engine {
 
     fn handshake(&self, say: &mut Say<'_>) {
         say(&format!(
-            "id name wolges {}",
-            crate::VERSION.replace(' ', "-")
+            "id name {} {}",
+            K::PROGRAM,
+            K::VERSION.replace(' ', "-")
         ));
         say(concat!("id author ", env!("CARGO_PKG_AUTHORS")));
         say("id protocol siu 0.3");
         say("capability gen sim infer endgame peg auto stream stop seed top");
         say(&format!("results {}", RESULTS.join(" ")));
         say("option name DataPath type string");
-        say("option name Lexicon type string");
+        if K::TAKES_GRAPH {
+            say("option name Lexicon type string");
+        }
         say("option name Leaves type string");
         say(&format!(
-            "option name WinPctTable type string default {OWN_WIN_PCT}"
+            "option name WinPctTable type string default {}",
+            K::PROGRAM
         ));
         let mut rules = format!(
             "option name ChallengeRule type combo default {}",
@@ -664,8 +734,8 @@ impl Engine {
                     .map(String::from)
                     .collect();
             }
-            "lexicon" if value.is_empty() => self.asked_lexicon = None,
-            "lexicon" => {
+            "lexicon" if K::TAKES_GRAPH && value.is_empty() => self.asked_lexicon = None,
+            "lexicon" if K::TAKES_GRAPH => {
                 let read = self.read_lexicon(&value, files);
                 // it may be for tiles an ld has yet to name
                 if read.is_ok() || self.read_file(&value, WORDS, files).is_ok() {
@@ -692,7 +762,7 @@ impl Engine {
             }
             "winpcttable" => {
                 self.win_pct = match value.as_str() {
-                    "" | OWN_WIN_PCT => None,
+                    name if name.is_empty() || name == K::PROGRAM => None,
                     _ => {
                         let (_, bytes) = self.read_file(&value, &["csv"], files)?;
                         let table = win_pct::WinPctTable::from_csv(&bytes[..])
@@ -761,7 +831,7 @@ impl Engine {
             return Ok(at);
         }
         let (path, bytes) = self.read_file(name, WORDS, files)?;
-        let made = (|| -> error::Returns<Lexicon> {
+        let made = (|| -> error::Returns<Lexicon<K::Moves, LEAN>> {
             let game_config = &self.game_config;
             let kwg = kwg::kbwg_from_bytes_alloc(bytes, path.ends_with(".kbwg"))?;
             let alphabet_len = game_config.alphabet().len();
@@ -769,14 +839,7 @@ impl Engine {
                 return Err(format!("tiles past these rules' {alphabet_len}").into());
             }
             let kwg = movegen::graph_for_rules(game_config, &Arc::new(kwg))?;
-            let vocab = movegen::Vocab::new(game_config, &kwg, movegen::Tables::Anagrams)?;
-            Ok(Lexicon {
-                path: path.clone(),
-                walk: vocab.without_tables(),
-                vocab,
-                run_letters: kwg.run_bits_if(|_| true),
-                solver: None,
-            })
+            Lexicon::of(game_config, path.clone(), &kwg)
         })();
         self.lexica
             .push(made.map_err(|e| format!("data-not-found {path} {e}"))?);
@@ -807,7 +870,10 @@ impl Engine {
             keys: &[],
         };
         let given = &self.given;
-        let made = options.applied_to((**given).clone(), &|_| Err("no file".into()));
+        let made = match (&ld, K::TAKES_GRAPH) {
+            (Some(ld), false) => Err(format!("{ld} is not these tiles").into()),
+            _ => options.applied_to((**given).clone(), &|_| Err("no file".into())),
+        };
         let (made, kept) = match made {
             Ok(made) if !made.alphabet().is_as(given.alphabet()) => ((ld, Arc::new(made)), Ok(())),
             Ok(_) => ((None, Arc::clone(given)), Ok(())),
@@ -822,13 +888,13 @@ impl Engine {
                 None => "info string the tiles are again the program's own".to_string(),
             });
             self.forget();
-            self.move_generator = movegen::KurniaMoveGenerator::new(&game_config);
-            self.play_scorer = play_scorer::PlayScorer::new();
+            self.move_generator = K::Moves::new_in(&game_config);
+            self.play_scorer = ScorerOf::<K>::new();
             self.written = Arc::new(game_config.alphabet().bracketed());
             self.game_config = game_config;
             self.ld = ld;
-            self.lexica.clear();
-            self.lexicon = None;
+            self.lexica = no_graph::<K, LEAN>(&self.game_config).map_err(said("bad-position"))?;
+            self.lexicon = (!K::TAKES_GRAPH).then_some(0);
             self.infer_tables = None;
             (self.sim, self.sim_of) = (None, None);
             self.klv = no_leaves()?;
@@ -850,7 +916,14 @@ impl Engine {
         }
     }
 
-    fn lexicon(&self) -> Said<&Lexicon> {
+    fn lexicon_name(&self) -> Said<&str> {
+        match K::TAKES_GRAPH {
+            true => self.lexicon()?.name(),
+            false => Ok("none"),
+        }
+    }
+
+    fn lexicon(&self) -> Said<&Lexicon<K::Moves, LEAN>> {
         (self.lexicon.map(|at| &self.lexica[at]))
             .ok_or_else(|| "data-not-found lexicon".to_string())
     }
@@ -888,7 +961,7 @@ impl Engine {
         let (alphabet, layout) = (game_config.alphabet(), game_config.board_layout());
         let read = cgp::Cgp::read(&line.join(" "), alphabet, layout).map_err(bad)?;
         let named = match read.op("lex") {
-            Some([name, ..]) => match self.read_lexicon(name, files) {
+            Some([name, ..]) if K::TAKES_GRAPH => match self.read_lexicon(name, files) {
                 Ok(at) => Some(at),
                 Err(e) => {
                     say(&format!("info string {e}"));
@@ -979,7 +1052,7 @@ impl Engine {
         let mut state = game_state::GameState::new(game_config);
         for (square, &tile) in state.board_tiles.iter_mut().zip(&read.board) {
             if tile != 0 {
-                let off = if tile & 0x80 != 0 { 0 } else { tile };
+                let off = ScorerOf::<K>::held_tile(tile);
                 (state.bag.remove_tile(off))
                     .ok_or("the board holds more of a tile than the rules' set")?;
                 *square = tile;
@@ -1041,7 +1114,7 @@ impl Engine {
         if let cgp::Move::Place(place) = last {
             place.take_off(dim, &mut before.state.board_tiles)?;
             for &(tile, _) in place.tiles.iter().filter(|(_, through)| !through) {
-                let off = if tile & 0x80 != 0 { 0 } else { tile };
+                let off = ScorerOf::<K>::held_tile(tile);
                 before.state.bag.return_tile(off);
             }
         }
@@ -1069,7 +1142,7 @@ impl Engine {
             && position.state.players[last.player].rack.is_empty()
         {
             let (player, mut tiles) = (last.player, Vec::new());
-            inferred::placed_tiles(&last.play, &mut tiles);
+            inferred::placed_tiles_of::<ScorerOf<K>>(&last.play, &mut tiles);
             position.set_rack(player, &tiles, rack_size)?;
         }
         if !read.racks[0].is_empty() {
@@ -1131,7 +1204,9 @@ impl Engine {
         let mut needed = Vec::new();
         match &play {
             movegen::Play::Exchange { tiles } => needed.extend_from_slice(tiles),
-            movegen::Play::Place { .. } => inferred::placed_tiles(&play, &mut needed),
+            movegen::Play::Place { .. } => {
+                inferred::placed_tiles_of::<ScorerOf<K>>(&play, &mut needed)
+            }
         }
         for tile in needed {
             match spare.iter().position(|&held| held == tile) {
@@ -1225,10 +1300,14 @@ impl Engine {
         };
         let points = (equity::Points::new(points).checked_scaled()).ok_or("score overflow")?;
         let play = self.read_made(&mut position, &read, rack_size)?;
-        position.make(game_config, play, points)?;
+        position.make::<ScorerOf<K>>(game_config, play, points)?;
         if lost && !position.over {
             let pass = self.play_of(&position, &cgp::Move::Pass)?;
-            position.make(game_config, (pass, false, false), equity::Equity::ZERO)?;
+            position.make::<ScorerOf<K>>(
+                game_config,
+                (pass, false, false),
+                equity::Equity::ZERO,
+            )?;
         }
         self.position = Some(position);
         Ok(())
@@ -1337,13 +1416,19 @@ impl Engine {
         }
     }
 
-    fn begin(&mut self, mut go: Go, times: &Times, say: &mut Say<'_>) -> Said<Stepped> {
-        let win_pct = (self.win_pct.as_ref()).map_or(OWN_WIN_PCT, |(name, _)| name);
+    fn begin(
+        &mut self,
+        mut go: Go,
+        times: &Times,
+        say: &mut Say<'_>,
+    ) -> Said<Stepped<K::Moves, LEAN>> {
+        let win_pct = (self.win_pct.as_ref()).map_or(K::PROGRAM, |(name, _)| name);
         say(&format!(
-            "info string provenance engine=wolges/{} leaves={} winpct={win_pct} lexicon={}",
-            crate::VERSION.replace(' ', "-"),
+            "info string provenance engine={}/{} leaves={} winpct={win_pct} lexicon={}",
+            K::PROGRAM,
+            K::VERSION.replace(' ', "-"),
             self.klv.0,
-            self.lexicon()?.name()?,
+            self.lexicon_name()?,
         ));
         let position = self.position()?;
         let ends = position.state.players.len() == 2 && self.opponent_bag_size(position)?.1 == 0;
@@ -1393,7 +1478,7 @@ impl Engine {
         let mut rows = Vec::<(movegen::Play, f64)>::new();
         if go.only.is_empty() {
             self.generate(go.top.unwrap_or(1), movegen::PassPolicy::AsACandidate)?;
-            let plays = self.move_generator.plays.iter();
+            let plays = self.move_generator.plays().iter();
             rows.extend(plays.map(|valued| (valued.play.clone(), valued.equity.as_f64())));
         }
         for word in go.only.iter().chain(&go.also) {
@@ -1423,19 +1508,22 @@ impl Engine {
         let state = &self.position.as_ref().ok_or("no-position")?.state;
         let player = state.current_player();
         self.move_generator
-            .gen_moves_unfiltered(&movegen::GenMovesParams {
-                board_snapshot: &movegen::BoardSnapshot::new(
-                    &state.board_tiles,
-                    &self.game_config,
-                    &lexicon.vocab,
-                    &self.klv.1,
-                ),
-                rack: &player.rack,
-                max_gen,
-                num_exchanges_by_this_player: player.num_exchanges,
-                pass_policy,
-                dynamic_leaves: None,
-            })
+            .gen_best::<LEAN, _, _>(
+                &movegen::GenMovesParams {
+                    board_snapshot: &movegen::BoardSnapshot::new(
+                        &state.board_tiles,
+                        &self.game_config,
+                        &lexicon.vocab,
+                        &self.klv.1,
+                    ),
+                    rack: &player.rack,
+                    max_gen,
+                    num_exchanges_by_this_player: player.num_exchanges,
+                    pass_policy,
+                    dynamic_leaves: None,
+                },
+                None,
+            )
             .map_err(said("bad-position"))
     }
 
@@ -1455,7 +1543,7 @@ impl Engine {
         }
         if only.is_empty() {
             self.generate(1, movegen::PassPolicy::AsACandidate)?;
-            let valued = self.move_generator.plays.first();
+            let valued = self.move_generator.plays().first();
             best = valued.map(|valued| (0.0, valued.play.clone()));
         }
         let Some((_, play)) = best else {
@@ -1492,7 +1580,7 @@ impl Engine {
         let (score, taken) = match play {
             movegen::Play::Exchange { tiles } => (equity::Equity::ZERO, &tiles[..]),
             movegen::Play::Place { score, .. } => {
-                inferred::placed_tiles(play, &mut placed);
+                inferred::placed_tiles_of::<ScorerOf<K>>(play, &mut placed);
                 (*score, &placed[..])
             }
         };
@@ -1585,7 +1673,7 @@ impl Engine {
         }
         let mut placed_back = Vec::new();
         if last.withdrawn {
-            inferred::placed_tiles(&last.play, &mut placed_back);
+            inferred::placed_tiles_of::<ScorerOf<K>>(&last.play, &mut placed_back);
         }
         let leaves = std::mem::replace(&mut inferring.leaves, infer::PackedLeaves::new());
         let made = inferred::Inferred::of(
@@ -1604,7 +1692,7 @@ impl Engine {
         mut search: Box<(Go, Inferring)>,
         (times, threads): (&Times, usize),
         say: &mut Say<'_>,
-    ) -> Said<Stepped> {
+    ) -> Said<Stepped<K::Moves, LEAN>> {
         let sim = search.0.mode == Mode::Sim;
         // a sim's inference may take half the time
         let deadline = (times.deadline).map(|end| match sim {
@@ -1658,7 +1746,12 @@ impl Engine {
         )
     }
 
-    fn begin_sim(&mut self, go: &Go, times: &Times, threads: usize) -> Said<Stepped> {
+    fn begin_sim(
+        &mut self,
+        go: &Go,
+        times: &Times,
+        threads: usize,
+    ) -> Said<Stepped<K::Moves, LEAN>> {
         let only = self.read_plays(&go.only)?;
         let also = self.read_plays(&go.also)?;
         let bad = said("bad-position");
@@ -1698,7 +1791,7 @@ impl Engine {
         let kept = self.sim.take().filter(|_| self.sim_of == Some(threads));
         let mut sim = match kept {
             Some(mut sim) => sim.again(game_config, params).map(|()| sim),
-            None => Sim::new(
+            None => Sim::<K::Moves, LEAN>::new(
                 sim::SimRun {
                     game_config,
                     vocab: &lexicon.vocab,
@@ -1729,7 +1822,7 @@ impl Engine {
                 go.candidates.unwrap_or(move_picker::SIMMER_FIELD),
             )
             .map_err(&bad)?;
-            for valued in &self.move_generator.plays {
+            for valued in self.move_generator.plays() {
                 sim.add(None, (&valued.play, false, valued.equity.as_f64()), false);
             }
         }
@@ -1754,7 +1847,7 @@ impl Engine {
         mut search: SimSearch,
         (times, threads): (&Times, usize),
         say: &mut Say<'_>,
-    ) -> Said<Stepped> {
+    ) -> Said<Stepped<K::Moves, LEAN>> {
         let mut sim = self.sim.take().ok_or("no-position")?;
         let mut stepped = false;
         let reason = loop {
@@ -1847,7 +1940,7 @@ impl Engine {
     }
 
     // the candidates, the leader first
-    fn read_rows(&mut self, sim: &mut Sim) {
+    fn read_rows(&mut self, sim: &mut Sim<K::Moves, LEAN>) {
         let plies = sim.listed_plies();
         let mean_and_error = |stats: &stats::Stats| {
             let count = stats.count();
@@ -1948,7 +2041,7 @@ impl Engine {
         let state = &position.state;
         (self
             .game_config
-            .tiles_off_board_into(&state.board_tiles, &mut unseen))
+            .tiles_off_board_of::<ScorerOf<K>>(&state.board_tiles, &mut unseen))
         .and_then(|()| (self.game_config).take_rack(&mut unseen, &state.current_player().rack))
         .map_err(said("bad-position"))?;
         let left = (unseen
@@ -1989,28 +2082,28 @@ impl Engine {
             .map_err(said("bad-move"))
     }
 
-    fn take_solver(&mut self) -> error::Returns<Box<Solver>> {
+    fn take_solver(&mut self) -> error::Returns<Box<Solver<K::Moves, LEAN>>> {
         let lexicon = &mut self.lexica[self.lexicon.ok_or("no lexicon")?];
         if let Some(mut solver) = lexicon.solver.take() {
             solver.renew_for_another_solve(None);
             return Ok(solver);
         }
         self.game_config.supports(game_config::Op::Endgame)?;
-        Ok(Box::new(Solver::with_generator_shared(
+        Ok(Box::new(Solver::<K::Moves, LEAN>::with_generator_shared(
             &self.game_config,
             &lexicon.vocab,
             lexicon.run_letters.of(lexicon.vocab.words())?,
-            movegen::KurniaMoveGenerator::new(&self.game_config),
+            K::Moves::new_in(&self.game_config),
         )?))
     }
 
-    fn keep_solver(&mut self, solver: Box<Solver>) {
+    fn keep_solver(&mut self, solver: Box<Solver<K::Moves, LEAN>>) {
         if let Some(at) = self.lexicon {
             self.lexica[at].solver = Some(solver);
         }
     }
 
-    fn begin_endgame(&mut self, go: &Go) -> Said<Stepped> {
+    fn begin_endgame(&mut self, go: &Go) -> Said<Stepped<K::Moves, LEAN>> {
         let mut state = self.position()?.state.clone();
         if state.players.len() != 2 {
             return Err("unsupported-mode two players only".to_string());
@@ -2060,10 +2153,10 @@ impl Engine {
 
     fn step_endgame(
         &mut self,
-        mut search: Box<EndgameSearch>,
+        mut search: Box<EndgameSearch<K::Moves, LEAN>>,
         times: &Times,
         say: &mut Say<'_>,
-    ) -> Said<Stepped> {
+    ) -> Said<Stepped<K::Moves, LEAN>> {
         loop {
             match self.solve_pass(&mut search, times, say) {
                 Ok(false) if times.is_past(times.until) => {
@@ -2110,7 +2203,7 @@ impl Engine {
     // whether the search is over
     fn solve_pass(
         &mut self,
-        search: &mut EndgameSearch,
+        search: &mut EndgameSearch<K::Moves, LEAN>,
         times: &Times,
         say: &mut Say<'_>,
     ) -> error::Returns<bool> {
@@ -2264,7 +2357,12 @@ impl Engine {
         Ok(over || won)
     }
 
-    fn begin_peg(&mut self, go: &Go, times: &Times, say: &mut Say<'_>) -> Said<Stepped> {
+    fn begin_peg(
+        &mut self,
+        go: &Go,
+        times: &Times,
+        say: &mut Say<'_>,
+    ) -> Said<Stepped<K::Moves, LEAN>> {
         let position = self.position()?;
         let (state, bad) = (position.state.clone(), said("bad-position"));
         if state.players.len() != 2 {
@@ -2291,7 +2389,7 @@ impl Engine {
             .saturating_sub(mine.rack.len())
             .min(bag_size);
         let stop = || is_raised(&self.stop) || times.is_past(times.deadline);
-        let progress = endgame::PegBagProgress::new_until::<crate::play_scorer::PlayScorer>(
+        let progress = endgame::PegBagProgress::<LEAN>::new_until::<ScorerOf<K>>(
             &self.game_config,
             endgame::PegBagPosition {
                 mover: state.turn,
@@ -2349,10 +2447,10 @@ impl Engine {
 
     fn step_peg(
         &mut self,
-        mut search: Box<PegSearch>,
+        mut search: Box<PegSearch<K::Moves, LEAN>>,
         (times, threads): (&Times, usize),
         say: &mut Say<'_>,
-    ) -> Said<Stepped> {
+    ) -> Said<Stepped<K::Moves, LEAN>> {
         let cut = Arc::new(AtomicBool::new(false));
         let limits = endgame::Limits {
             time: times.left(),
@@ -2664,7 +2762,7 @@ impl Engine {
         let state = &self.position()?.state;
         (self
             .game_config
-            .tiles_off_board_into(&state.board_tiles, &mut unseen))
+            .tiles_off_board_of::<ScorerOf<K>>(&state.board_tiles, &mut unseen))
         .and_then(|()| (self.game_config).take_rack(&mut unseen, &state.current_player().rack))
         .map_err(said("bad-position"))?;
         for word in args {
@@ -2815,11 +2913,14 @@ fn no_orderings() -> [endgame::BigInt; 3] {
 }
 
 // as Engine::with_orderings; false if the search has not valued the play
-fn each_ordering(
-    progress: &mut endgame::PegBagProgress,
+fn each_ordering<const LEAN: bool>(
+    progress: &mut endgame::PegBagProgress<LEAN>,
     play: &movegen::Play,
     f: &mut impl FnMut(&[u8], &[u8], usize, (&endgame::BigInt, i128)),
-) -> bool {
+) -> bool
+where
+    endgame::Arm<LEAN>: endgame::ArmPool,
+{
     let Some(outcomes) = (progress.outcomes())
         .find(|(valued, _)| *valued == play)
         .map(|(_, outcomes)| outcomes.to_vec())
@@ -2852,7 +2953,12 @@ fn each_order(tiles: &mut Vec<u8>, at: usize, f: &mut impl FnMut(&[u8])) {
     }
 }
 
-fn set_up(solver: &mut Solver, state: &game_state::GameState) {
+fn set_up<M: movegen::Moves, const LEAN: bool>(
+    solver: &mut Solver<M, LEAN>,
+    state: &game_state::GameState,
+) where
+    endgame::Arm<LEAN>: endgame::ArmPool,
+{
     solver.init_players_after_scoreless_turns(
         &state.board_tiles,
         state.players.iter().map(|player| &player.rack[..]),
@@ -2862,12 +2968,15 @@ fn set_up(solver: &mut Solver, state: &game_state::GameState) {
 }
 
 // the moves of only (or all) that these lines do not have
-fn left_of<'l>(
-    solver: &mut Solver,
+fn left_of<'l, M: movegen::Moves, const LEAN: bool>(
+    solver: &mut Solver<M, LEAN>,
     turn: u8,
     only: &mut Option<endgame::RootMoves>,
     (left, lines): (&'l mut Option<endgame::RootSteering>, &[Line]),
-) -> error::Returns<Option<&'l mut endgame::RootSteering>> {
+) -> error::Returns<Option<&'l mut endgame::RootSteering>>
+where
+    endgame::Arm<LEAN>: endgame::ArmPool,
+{
     if left.is_none() {
         let Some(plays) = solver.root_plays(turn, only)? else {
             return Ok(None);
