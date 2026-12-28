@@ -12433,8 +12433,8 @@ pub trait Moves: Sized + Send + 'static {
         self
     }
 
-    // each placement of the whole rack on the lanes, to found as (down, lane,
-    // score)
+    // the placements of the whole rack on the lanes, each lane's best among
+    // them, to found as (down, lane, score)
     #[cfg(not(target_family = "wasm"))]
     fn gen_outs<N: kwg::Node, L: kwg::Node>(
         &mut self,
