@@ -7873,8 +7873,9 @@ where
     // above, for one the generator would not make), naming the best; of how
     // many moves, only where the generator gave them all. The generator is
     // asked for its best move, then twice as many each time, until the last it
-    // gives does not beat the move, or it gives fewer than asked. None, where
-    // its equity cannot be counted
+    // gives does not beat the move, or it gives fewer than asked (or for them
+    // all at once, where a game's lists take as long whatever is asked). None,
+    // where its equity cannot be counted
     fn standing(&mut self, play: &movegen::Play) -> error::Returns<Option<String>> {
         let Some(ranked) = self.ranked(play)? else {
             return Ok(None);
@@ -7918,7 +7919,10 @@ where
             return Ok(None);
         };
         let equity = equity::Equity::new(equity);
-        let mut asked = 1;
+        let mut asked = match K::LISTS_AT_ONCE {
+            true => usize::MAX,
+            false => 1,
+        };
         loop {
             self.move_generator.gen_best_within::<LEAN, _, _>(
                 &movegen::GenMovesParams {
