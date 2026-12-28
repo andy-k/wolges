@@ -9701,6 +9701,9 @@ where
             state.play_of::<ScorerOf<K>, _>(&self.game_config, &mut rng, play)?;
             state.next_turn()?;
         }
+        if solver.line_cut() {
+            text.push("the line is cut short: out of memory".to_string());
+        }
         Ok(text)
     }
 
