@@ -8467,7 +8467,9 @@ where
             paused += waited;
             Ok(waited)
         };
-        driver.pick_a_move_with_preempty(
+        let preempty = bot.preempty_mode()?;
+        self.move_generator.begin_within(self.memory.clone());
+        let picked = driver.pick_a_move_with_preempty(
             &mut gen_moves,
             &mut self.move_generator,
             board_snapshot,
@@ -8475,9 +8477,15 @@ where
             rack,
             (
                 move_picker::Opponents::Given(&kept, &packed, &mut look),
-                &bot.preempty_mode()?,
+                &preempty,
             ),
-        )?;
+        );
+        let refused = self.move_generator.out_of_memory();
+        self.move_generator.begin_within(None);
+        if refused {
+            return Err(endgame::Refused.into());
+        }
+        picked?;
         if let move_picker::MovePicker::Simmer(simmer) = &*driver {
             let num_candidates = simmer.num_begun();
             rollouts += first as usize * num_candidates;
