@@ -11097,19 +11097,30 @@ fn gen_woadwage_place_moves<
                 idx_l -= 1;
                 continue;
             }
-            let extend = match (fast, parts) {
-                (true, true) => extend::<LEAVES, BAG_TERM, true, true, _, _, _>,
-                (true, false) => extend::<LEAVES, BAG_TERM, true, false, _, _, _>,
-                (false, true) => extend::<LEAVES, BAG_TERM, false, true, _, _, _>,
-                (false, false) => extend::<LEAVES, BAG_TERM, false, false, _, _, _>,
-            };
-            extend(
-                &mut env,
-                &start,
-                &woadwage::StackedStep::new(),
-                idx_l,
-                single_tile_plays,
-            );
+            let (env, begun) = (&mut env, &woadwage::StackedStep::new());
+            if parts {
+                let extend = match fast {
+                    true => extend::<LEAVES, BAG_TERM, true, true, _, _, _>,
+                    false => extend::<LEAVES, BAG_TERM, false, true, _, _, _>,
+                };
+                extend(env, &start, begun, idx_l, single_tile_plays);
+            } else if fast {
+                extend::<LEAVES, BAG_TERM, true, false, _, _, _>(
+                    env,
+                    &start,
+                    begun,
+                    idx_l,
+                    single_tile_plays,
+                );
+            } else {
+                extend::<LEAVES, BAG_TERM, false, false, _, _, _>(
+                    env,
+                    &start,
+                    begun,
+                    idx_l,
+                    single_tile_plays,
+                );
+            }
             if parts && env.params.spell.left(nth - 1) {
                 break;
             }
