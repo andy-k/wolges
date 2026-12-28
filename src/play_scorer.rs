@@ -58,6 +58,10 @@ pub trait Scores: Send + 'static {
         leave_scale: i32,
         recounted_score: i32,
     ) -> error::Returns<i32>;
+
+    // with an empty bag, the points a player loses by keeping tiles that make
+    // these
+    fn kept_penalty(points: i32) -> i32;
 }
 
 impl Scores for PlayScorer {
@@ -115,6 +119,11 @@ impl Scores for PlayScorer {
             leave_scale,
             recounted_score,
         )
+    }
+
+    #[inline(always)]
+    fn kept_penalty(points: i32) -> i32 {
+        10 + 2 * points
     }
 }
 
@@ -672,7 +681,7 @@ impl PlayScorer {
                         i32::from(count) * i32::from(game_config.alphabet().score(tile))
                     })
                     .sum::<i32>();
-                let kept_tiles_penalty = 10 + 2 * kept_tiles_worth;
+                let kept_tiles_penalty = Self::kept_penalty(kept_tiles_worth);
                 recounted_equity -= kept_tiles_penalty * equity::SCALE;
             } else {
                 let mut unplayed_tiles_worth = 0;
