@@ -1380,7 +1380,7 @@ pub struct OpenCandidate<'c> {
 // whether an error is a sim's running out of memory
 #[inline]
 pub fn is_out_of_memory(e: &error::BoxAnyError) -> bool {
-    e.to_string() == "out_of_memory"
+    e.is::<endgame::Refused>() || e.to_string() == "out_of_memory"
 }
 
 // take in rows of iterations for the candidates, by iteration and then by

@@ -790,6 +790,13 @@ impl<M: movegen::Moves> KeptSolverOf<M, true> for endgame::Arm<true> {
     }
 }
 
+// the best of a generation, which finds a pass at the least: none found, it
+// had no room
+#[inline(always)]
+fn best_of<M: movegen::Moves>(move_generator: &M) -> error::Returns<&movegen::ValuedMove> {
+    (move_generator.plays().first()).ok_or_else(|| endgame::Refused.into())
+}
+
 impl<M: movegen::Moves, const LEAN_ONLY: bool> Searcher<M, LEAN_ONLY>
 where
     endgame::Arm<LEAN_ONLY>: DefaultSlot<M>,
@@ -2628,7 +2635,7 @@ where
                 copy_within(
                     &self.room,
                     &mut next_play,
-                    &self.move_generator.plays()[0].play,
+                    &best_of(&self.move_generator)?.play,
                 );
             }
             if generated && self.searcher.until.is_some() && picks_read > self.searcher.picked.len()
@@ -2956,6 +2963,7 @@ where
                 dynamic_leaves: None,
             },
         )?;
+        best_of(&self.move_generator)?;
         let (board_after, reach) = &mut self.positional_buffers;
         term.add_to_plays(
             game_config,
@@ -2969,7 +2977,7 @@ where
             &player.rack,
             self.game_state.bag.len(),
         )?;
-        let picked = &self.move_generator.plays()[0];
+        let picked = best_of(&self.move_generator)?;
         if ply == 1 {
             self.reply_equity = Some(picked.equity);
         }
@@ -3052,14 +3060,14 @@ where
             if !self.start_board.is_of(&self.initial_game_state.board_tiles) {
                 self.move_generator.save_board_state(&mut self.start_board);
             }
-            match self.move_generator.plays()[0].play {
+            let best = best_of(&self.move_generator)?;
+            match best.play {
                 movegen::Play::Place { down, lane, .. } => {
                     if down {
                         self.lane_cols_taken |= 1 << lane;
                     } else {
                         self.lane_rows_taken |= 1 << lane;
                     }
-                    let best = &self.move_generator.plays()[0];
                     let copy = (self.lane_bests.room_for(&self.room, 1))
                         .then(|| self.room.take(endgame::play_bytes(&best.play)))
                         .flatten();
@@ -3110,7 +3118,7 @@ where
         )? {
             return Ok(None);
         }
-        let masked = &self.move_generator.plays()[0];
+        let masked = best_of(&self.move_generator)?;
         let forced_pass =
             matches!(masked.play, movegen::Play::Exchange { ref tiles } if tiles.is_empty());
         let chosen = match off {
@@ -3213,7 +3221,7 @@ where
         )? {
             return Ok(None);
         }
-        let found = &self.move_generator.plays()[0];
+        let found = best_of(&self.move_generator)?;
         let equity = found.equity.raw();
         let (most, by, forced_pass) = match &found.play {
             // one worth less than was asked for may not be the best
@@ -3324,7 +3332,7 @@ where
             self.move_generator.plays_mut(),
             (board_after, reach),
         )?;
-        let best = &self.move_generator.plays()[0];
+        let best = best_of(&self.move_generator)?;
         let mut reply = movegen::ValuedMove {
             equity: best.equity,
             play: movegen::Play::Exchange {
