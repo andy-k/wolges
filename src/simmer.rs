@@ -405,7 +405,11 @@ fn copy_within(room: &endgame::Room, to: &mut movegen::Play, from: &movegen::Pla
 }
 
 #[inline(always)]
-fn set_rack_tally_from_leave(rack_tally: &mut [u8], rack: &[u8], play: &movegen::Play) {
+fn set_rack_tally_from_leave<S: play_scorer::Scores>(
+    rack_tally: &mut [u8],
+    rack: &[u8],
+    play: &movegen::Play,
+) {
     rack_tally.iter_mut().for_each(|m| *m = 0);
     rack.iter().for_each(|&tile| rack_tally[tile as usize] += 1);
     match &play {
@@ -416,10 +420,8 @@ fn set_rack_tally_from_leave(rack_tally: &mut [u8], rack: &[u8], play: &movegen:
         }
         movegen::Play::Place { word, .. } => {
             word.iter().for_each(|&tile| {
-                if tile & 0x80 != 0 {
-                    rack_tally[0] -= 1;
-                } else if tile != 0 {
-                    rack_tally[tile as usize] -= 1;
+                if tile != 0 {
+                    rack_tally[S::held_tile(tile) as usize] -= 1;
                 }
             });
         }
@@ -2425,7 +2427,7 @@ where
                     },
                 );
             }
-            set_rack_tally_from_leave(
+            set_rack_tally_from_leave::<M::Scorer>(
                 &mut self.rack_tally,
                 &self.game_state.current_player().rack,
                 &next_play,
