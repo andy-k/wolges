@@ -7691,7 +7691,7 @@ where
 
     // advance_top, and the node it finds to enter entered. This and enter_node
     // are not inlined, for a page's first call
-    #[inline(never)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn advance(&mut self) -> error::Returns<Option<Searched>> {
         match self.advance_top()? {
             Advance::Enter(node) => self.enter_node(node, None),
@@ -7701,7 +7701,7 @@ where
 
     // a node entered: its value at once (at depth 0, or from the table), or
     // its frame pushed, its moves generated and ordered
-    #[inline(never)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn enter_node(&mut self, node: Enter, root: Option<bool>) -> error::Returns<Option<Searched>> {
         let Enter {
             ply,
