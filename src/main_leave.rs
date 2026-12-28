@@ -2542,7 +2542,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
     // choose rack_size), so a forced snapshot costs no more than a sampled
     // one.
     let group_racks = (1..=u64::from(rack_size)).fold(1u64, |ways, i| {
-        ways * (group_size as u64 - u64::from(rack_size) + i) / i
+        ways.saturating_mul(group_size as u64 - u64::from(rack_size) + i) / i
     });
     let mut forced = Vec::<bites::Bites>::new();
     let mut forced_len = 0u64;
@@ -2844,7 +2844,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
             break;
         }
         let passes = deficit.div_ceil(forced.len() as u64);
-        forced_len = forced.len() as u64 * passes;
+        forced_len = (forced.len() as u64).saturating_mul(passes);
         forced_next.store(0, std::sync::atomic::Ordering::Relaxed);
         let mut rng = seed.wrapping_add(round).mixed().rng();
         for i in (1..forced.len()).rev() {
