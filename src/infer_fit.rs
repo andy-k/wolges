@@ -191,7 +191,7 @@ where
         PlayerPicker::Dynamic | PlayerPicker::SimmerDynamicRoot
     ) {
         Some((
-            census::AddTable::new_with_threads(&lat, threads, false),
+            census::AddTable::new_with_threads(&lat, threads, false)?,
             census::full_rack_values(&lat, &klv)?,
         ))
     } else {
@@ -433,7 +433,7 @@ where
                                     1,
                                     &mut weigh,
                                     &mut |rank, ln_prior, gap, _| weighed_one(rank, ln_prior.exp(), gap),
-                                );
+                                )?;
                             }
                             let (true_prior, true_gap) = seen.ok_or_else(|| {
                                 format!(

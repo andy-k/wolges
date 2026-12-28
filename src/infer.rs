@@ -998,8 +998,9 @@ pub fn weigh_racks(
     threads: usize,
     scratch: &mut WeighScratch,
     f: &mut impl FnMut(u32, f64, i32, u32),
-) {
-    weigh_racks_from::<false>(is, pool, (tiles, move_value), threads, scratch, f, None);
+) -> error::Returns<()> {
+    weigh_racks_from::<false>(is, pool, (tiles, move_value), threads, scratch, f, None)?;
+    Ok(())
 }
 
 // weigh_racks, or, SPLIT, census::TIED for the leave of an exchange's rack
@@ -1015,7 +1016,7 @@ fn weigh_racks_from<const SPLIT: bool>(
     scratch: &mut WeighScratch,
     f: &mut impl FnMut(u32, f64, i32, u32),
     from: Option<(&mut usize, Pause<'_>)>,
-) -> bool {
+) -> error::Returns<bool> {
     let threads = if cfg!(target_family = "wasm") {
         1
     } else {
@@ -1093,7 +1094,7 @@ fn weigh_racks_from<const SPLIT: bool>(
         each_tally_of_size(avail, cap, 0, left, cur, &mut |drawn| {
             weigh(drawn, rack, f);
         });
-        return true;
+        return Ok(true);
     }
     let threads = threads.max(1);
     cur.clear();
@@ -1166,7 +1167,7 @@ fn weigh_racks_from<const SPLIT: bool>(
         on_lane(lane);
     } else {
         let on_lane = &on_lane;
-        parallelism::fill_all((lanes[..threads].iter_mut()).map(|lane| move || on_lane(lane)));
+        parallelism::fill_all((lanes[..threads].iter_mut()).map(|lane| move || on_lane(lane)))?;
     }
     order.clear();
     for (at, lane) in lanes[..threads].iter().enumerate() {
@@ -1179,7 +1180,7 @@ fn weigh_racks_from<const SPLIT: bool>(
         }
     }
     *first += order.len();
-    *first >= lefts.len()
+    Ok(*first >= lefts.len())
 }
 
 // what every leave of keep tiles is worth, where there are several, all worth
@@ -3432,14 +3433,19 @@ fn sort_by_rank(
 // its own, so that every weight takes its values in the parts' order on any
 // number of threads
 #[inline]
-fn add_parts(weights: &mut [f64], start: usize, parts: &[Vec<(u32, f64)>], threads: usize) {
+fn add_parts(
+    weights: &mut [f64],
+    start: usize,
+    parts: &[Vec<(u32, f64)>],
+    threads: usize,
+) -> error::Returns<()> {
     if threads <= 1 || parts.len() <= 1 {
         for part in parts {
             for &(rank, value) in part {
                 weights[rank as usize - start] += value;
             }
         }
-        return;
+        return Ok(());
     }
     let span = weights.len().div_ceil(threads);
     let slices = (start..).step_by(span).zip(weights.chunks_mut(span));
@@ -3454,7 +3460,7 @@ fn add_parts(weights: &mut [f64], start: usize, parts: &[Vec<(u32, f64)>], threa
                 }
             }
         }
-    }));
+    }))
 }
 
 // how far carry_exchange is
@@ -3587,9 +3593,9 @@ fn carry_exchange<const LEAN: bool>(
                     );
                     (*list, *spare) = (taken, taken_spare);
                 }
-            }));
+            }))?;
         }
-        add_parts(weights, start, &lists[..round.len()], threads);
+        add_parts(weights, start, &lists[..round.len()], threads)?;
         for sum in &sums[..round.len()] {
             at.total += sum;
         }
@@ -3712,7 +3718,7 @@ fn carry_exchange<const LEAN: bool>(
                 walk(one);
             } else {
                 let walk = &walk;
-                parallelism::fill_all(round.iter_mut().map(|job| move || walk(job)));
+                parallelism::fill_all(round.iter_mut().map(|job| move || walk(job)))?;
             }
             at.drawn += 1;
             if paused() {
@@ -4224,7 +4230,7 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
             weigh,
             &mut add,
             pause.map(|pause| (&mut partway.weighed, pause)),
-        );
+        )?;
         partway.g0 = least_gap.get();
         if !whole {
             partway.racks = num_weighed;
@@ -4958,7 +4964,7 @@ fn reply_sums(
                 });
             }
         }
-    }));
+    }))?;
     for lane in &lanes[..threads] {
         sums.add(&lane.sums);
     }
@@ -5197,7 +5203,7 @@ pub fn reply_to<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
                     }
                 }
             }
-        }));
+        }))?;
         kept_sums.resize_with(kept.len(), ReplySums::default);
         for lane in &mut replies[..workers] {
             if let Some(e) = lane.failed.take() {
@@ -5968,7 +5974,8 @@ mod tests {
                     &mut |kept, gap| listed.push((kept, gap, ln_prior)),
                 );
             },
-        );
+        )
+        .unwrap();
         let mut by_list = Vec::new();
         weights_by_leave(
             &listed,
@@ -7027,7 +7034,8 @@ mod tests {
                     by_sheet.push((rank, ln_prior.to_bits(), gap, kept));
                 },
                 None,
-            );
+            )
+            .unwrap();
             assert!(by_sheet.iter().any(|&(_, _, gap, _)| gap != by_sheet[0].2));
             let mut by_generation = Vec::new();
             weigh_racks_by_generation::<true, _, _, _>(
@@ -7146,7 +7154,8 @@ mod tests {
                     &mut |rank, ln_prior, gap, kept| {
                         got.push((rank, ln_prior.to_bits(), gap, kept));
                     },
-                );
+                )
+                .unwrap();
                 got
             };
             let one = weighed_on(1);

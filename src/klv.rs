@@ -2712,7 +2712,7 @@ mod tests {
         let num_letters = 3usize;
         let rack_size = 3usize;
         let lat = census::MultisetLattice::new(num_letters, rack_size).unwrap();
-        let add = census::AddTable::new(&lat, false);
+        let add = census::AddTable::new(&lat, false).unwrap();
 
         let mut full_v = vec![0i32; lat.len()];
         for (idx, slot) in full_v.iter_mut().enumerate() {
@@ -2841,7 +2841,7 @@ mod tests {
     #[inline]
     fn apply_dynamic_leaves_kept_finds_a_rack_once() {
         let lat = census::MultisetLattice::new(3, 3).unwrap();
-        let add = census::AddTable::new(&lat, false);
+        let add = census::AddTable::new(&lat, false).unwrap();
         let mut full_v = vec![0i32; lat.len()];
         for (idx, slot) in full_v.iter_mut().enumerate() {
             let h = (idx as i32).wrapping_mul(2654435761u32 as i32);
@@ -2919,7 +2919,7 @@ mod tests {
         // racks of 2 tiles of letters 0 and 1; the rack holds letter 1 and two
         // of letter 2: only the leaves with no letter 2 are dynamic
         let lat = census::MultisetLattice::new(2, 2).unwrap();
-        let add = census::AddTable::new(&lat, false);
+        let add = census::AddTable::new(&lat, false).unwrap();
         let full_v = (0..lat.len() as i32)
             .map(|i| 1000 * i - 2000)
             .collect::<Vec<_>>();

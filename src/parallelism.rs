@@ -49,7 +49,8 @@ fn start_job<'s, T: Send + 's, F: FnOnce() -> T + Send + 's>(
 }
 
 // what the jobs make, in their order, a thread each but the last, which is run
-// here, as are those the system gives no thread; else the first error
+// here, as are those the system gives no thread; else the first error, a panic
+// one too. What a job that panics was writing is not to be read again
 #[inline]
 pub fn run_all<T: Send, F: FnOnce() -> error::Returns<T> + Send>(
     jobs: impl Iterator<Item = F>,
@@ -68,27 +69,33 @@ pub fn run_all<T: Send, F: FnOnce() -> error::Returns<T> + Send>(
                 Err(job) => here.extend(job),
             }
         }
-        let here = here.into_iter().map(|job| job()).collect::<Vec<_>>();
+        let panicked = || Err("a thread panicked".into());
+        let here = (here.into_iter())
+            .map(|job| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
+                    .unwrap_or_else(|_| panicked())
+            })
+            .collect::<Vec<_>>();
         let made = (handles.into_iter())
             .map(|handle| match handle.join() {
                 Ok(Some(made)) => made,
-                _ => Err("a thread panicked".into()),
+                _ => panicked(),
             })
             .collect::<Vec<_>>();
         made.into_iter().chain(here).collect()
     })
 }
 
-// the jobs run, a thread each, those the system gives no thread run here
+// the jobs run as run_all runs them
 #[inline]
-pub(crate) fn fill_all<F: FnOnce() + Send>(jobs: impl Iterator<Item = F>) {
-    std::thread::scope(|s| {
-        for job in jobs {
-            if let Err(Some(job)) = start_job(s, job) {
-                job();
-            }
+pub(crate) fn fill_all<F: FnOnce() + Send>(jobs: impl Iterator<Item = F>) -> error::Returns<()> {
+    run_all(jobs.map(|job| {
+        move || {
+            job();
+            Ok(())
         }
-    });
+    }))?;
+    Ok(())
 }
 
 // the numbers from next up to end, each claimed by one thread; a thread that
@@ -187,6 +194,31 @@ fn in_its_groups() -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    // a job that panics is an error wherever it runs, and leaves no other to
+    // wait for what it claims
+    #[test]
+    #[inline]
+    fn a_job_that_panics_is_an_error() {
+        for (jobs, bad) in [(1, 0), (4, 0), (4, 1), (4, 3)] {
+            let next = &std::sync::atomic::AtomicU64::new(0);
+            let made = super::run_all((0..jobs).map(|job| {
+                move || {
+                    let claims = super::Claims { next, end: 1000 };
+                    assert_ne!(job, bad);
+                    while claims.next().is_some() {}
+                    Ok(job)
+                }
+            }));
+            assert_eq!(made.unwrap_err().to_string(), "a thread panicked");
+            let filled = super::fill_all((0..jobs).map(|job| move || assert_ne!(job, bad)));
+            assert_eq!(filled.unwrap_err().to_string(), "a thread panicked");
+        }
+        assert_eq!(
+            super::run_all((0..4).map(|job| move || Ok(job))).unwrap(),
+            [0, 1, 2, 3]
+        );
+    }
+
     #[test]
     #[inline]
     fn every_processor_std_counts_is_counted() {

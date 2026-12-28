@@ -680,15 +680,7 @@ impl RackTable {
                     );
                 }
             };
-            std::thread::scope(|scope| -> error::Returns<()> {
-                for _ in 1..threads {
-                    if (std::thread::Builder::new().spawn_scoped(scope, work)).is_err() {
-                        break;
-                    }
-                }
-                work();
-                Ok(())
-            })?;
+            crate::parallelism::fill_all((0..threads.max(1)).map(|_| work))?;
         }
         table.data = data.into_boxed_slice();
         table.data_start = data_start;

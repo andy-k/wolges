@@ -30755,7 +30755,7 @@ pub(crate) mod tests {
             let lattices = [None, Some((rack, 3, 0))].map(|lattice| {
                 lattice.map(|(num_letters, rack_size, min_keep)| {
                     let lat = crate::census::MultisetLattice::new(num_letters, rack_size).unwrap();
-                    let add = crate::census::AddTable::new(&lat, false);
+                    let add = crate::census::AddTable::new(&lat, false).unwrap();
                     let full_v = (0..lat.len() as i32)
                         .map(|idx| idx.wrapping_mul(-1640531535).rem_euclid(20000) - 5000)
                         .collect::<Vec<_>>();

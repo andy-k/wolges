@@ -1514,7 +1514,7 @@ mod tests {
         .unwrap();
         let lattice =
             census::MultisetLattice::new(gc.alphabet().len() as usize, rack.len()).unwrap();
-        let add = census::AddTable::new(&lattice, false);
+        let add = census::AddTable::new(&lattice, false).unwrap();
         let values = lattice.dense(0).unwrap();
         let dynamic = klv::DynamicLeavesRef {
             lat: &lattice,
