@@ -39,6 +39,7 @@ pub mod game_timers;
 pub mod glance;
 pub mod hooks;
 pub mod infer;
+pub mod infer_fit;
 pub mod inferred;
 pub mod interned;
 pub mod jumbled_woadwage;
