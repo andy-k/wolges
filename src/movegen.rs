@@ -707,17 +707,24 @@ impl BagTerm {
 }
 
 pub trait BoardBuf<T: Clone>: std::ops::DerefMut<Target = [T]> + Clone {
-    fn copy_in(&mut self, from: &[T]);
+    // false where the allocator refuses another size's room
+    fn copy_in(&mut self, from: &[T]) -> bool;
 }
 
 impl<T: Clone> BoardBuf<T> for Box<[T]> {
     #[inline(always)]
-    fn copy_in(&mut self, from: &[T]) {
+    fn copy_in(&mut self, from: &[T]) -> bool {
         if self.len() == from.len() {
             self.clone_from_slice(from);
         } else {
-            *self = from.into();
+            let mut made = Vec::new();
+            if made.try_reserve_exact(from.len()).is_err() {
+                return false;
+            }
+            made.extend_from_slice(from);
+            *self = made.into_boxed_slice();
         }
+        true
     }
 }
 
@@ -751,8 +758,9 @@ impl<T, const N: usize> std::ops::DerefMut for Squares<T, N> {
 
 impl<T: Clone, const N: usize> BoardBuf<T> for Squares<T, N> {
     #[inline(always)]
-    fn copy_in(&mut self, from: &[T]) {
+    fn copy_in(&mut self, from: &[T]) -> bool {
         self.0.clone_from_slice(from);
+        true
     }
 }
 
@@ -14212,8 +14220,8 @@ impl BoardState {
 }
 
 #[inline(always)]
-fn copy_board_part<T: Clone, B: BoardBuf<T>>(to: &mut B, from: &[T]) {
-    to.copy_in(from);
+fn copy_board_part<T: Clone, B: BoardBuf<T>>(to: &mut B, from: &[T]) -> bool {
+    to.copy_in(from)
 }
 
 impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool, S: BoardStore>
@@ -14335,78 +14343,86 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         } else {
             endgame::Reserved::NONE
         };
-        copy_board_part(&mut state.board_tiles, &w.prev_board_tiles);
-        copy_board_part(&mut state.transposed_board_tiles, &w.transposed_board_tiles);
+        let mut held = copy_board_part(&mut state.board_tiles, &w.prev_board_tiles);
+        held &= copy_board_part(&mut state.transposed_board_tiles, &w.transposed_board_tiles);
         state.counts = (
             w.num_tiles_on_board,
             w.board_tile_score,
             w.prev_tile_count,
             w.prev_tile_score,
         );
-        copy_board_part(&mut state.allowed[0], &w.allowed_for_across_plays);
-        copy_board_part(&mut state.allowed[1], &w.allowed_for_down_plays);
-        copy_board_part(&mut state.cross_scores[0], &w.cross_score_for_across_plays);
-        copy_board_part(&mut state.cross_scores[1], &w.cross_score_for_down_plays);
-        copy_board_part(
+        held &= copy_board_part(&mut state.allowed[0], &w.allowed_for_across_plays);
+        held &= copy_board_part(&mut state.allowed[1], &w.allowed_for_down_plays);
+        held &= copy_board_part(&mut state.cross_scores[0], &w.cross_score_for_across_plays);
+        held &= copy_board_part(&mut state.cross_scores[1], &w.cross_score_for_down_plays);
+        held &= copy_board_part(
             &mut state.cached_cross_sets[0],
             &w.cached_cross_set_for_across_plays,
         );
-        copy_board_part(
+        held &= copy_board_part(
             &mut state.cached_cross_sets[1],
             &w.cached_cross_set_for_down_plays,
         );
-        copy_board_part(
+        held &= copy_board_part(
             &mut state.cross_set_buffers[0],
             &w.cross_set_buffer_for_across_plays,
         );
-        copy_board_part(
+        held &= copy_board_part(
             &mut state.cross_set_buffers[1],
             &w.cross_set_buffer_for_down_plays,
         );
-        copy_board_part(
+        held &= copy_board_part(
             &mut state.word_multipliers[0],
             &w.remaining_word_multipliers_for_across_plays,
         );
-        copy_board_part(
+        held &= copy_board_part(
             &mut state.word_multipliers[1],
             &w.remaining_word_multipliers_for_down_plays,
         );
-        copy_board_part(
+        held &= copy_board_part(
             &mut state.tile_multipliers[0],
             &w.remaining_tile_multipliers_for_across_plays,
         );
-        copy_board_part(
+        held &= copy_board_part(
             &mut state.tile_multipliers[1],
             &w.remaining_tile_multipliers_for_down_plays,
         );
-        copy_board_part(
+        held &= copy_board_part(
             &mut state.face_values[0],
             &w.face_value_scores_for_across_plays,
         );
-        copy_board_part(
+        held &= copy_board_part(
             &mut state.face_values[1],
             &w.face_value_scores_for_down_plays,
         );
-        copy_board_part(
+        held &= copy_board_part(
             &mut state.perpendicular_word_multipliers[0],
             &w.perpendicular_word_multipliers_for_across_plays,
         );
-        copy_board_part(
+        held &= copy_board_part(
             &mut state.perpendicular_word_multipliers[1],
             &w.perpendicular_word_multipliers_for_down_plays,
         );
-        copy_board_part(
+        held &= copy_board_part(
             &mut state.perpendicular_scores[0],
             &w.perpendicular_scores_for_across_plays,
         );
-        copy_board_part(
+        held &= copy_board_part(
             &mut state.perpendicular_scores[1],
             &w.perpendicular_scores_for_down_plays,
         );
+        // a state not whole is restored from no more
+        if !held {
+            *state = BoardState::default();
+            return;
+        }
         if w.rcs_pending_rows != G::from(0)
             || w.rcs_pending_cols != G::from(0)
             || w.rcs_lanes.len() < w.board_cols as usize
             || w.room.memory.is_some()
+            || (state.rcs_lanes)
+                .try_reserve(w.rcs_lanes.len().saturating_sub(state.rcs_lanes.len()))
+                .is_err()
         {
             state.rcs_lanes.clear();
         } else {
