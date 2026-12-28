@@ -2962,22 +2962,34 @@ impl RackSum {
     }
 
     fn total_of<'a>(sums: impl Iterator<Item = &'a Self>) -> error::Returns<Self> {
-        let mut total = Self::new();
+        let (mut millipoints, mut count) = (0i128, 0u128);
         for sum in sums {
-            total.add(sum)?;
+            millipoints += i128::from(sum.millipoints);
+            count += u128::from(sum.count);
         }
-        Ok(total)
+        Ok(Self {
+            millipoints: total_millipoints(millipoints)?,
+            count: u64::try_from(count).map_err(|_| COUNT_TOO_BIG)?,
+        })
     }
 }
 
+const SUM_TOO_BIG: &str = "a sum does not fit in i64 millipoints";
+const COUNT_TOO_BIG: &str = "a count does not fit in u64";
+
 #[inline(always)]
 fn add_millipoints(a: i64, b: i64) -> error::Returns<i64> {
-    Ok((a.checked_add(b)).ok_or("a sum does not fit in i64 millipoints")?)
+    Ok((a.checked_add(b)).ok_or(SUM_TOO_BIG)?)
 }
 
 #[inline(always)]
 fn add_counts(a: u64, b: u64) -> error::Returns<u64> {
-    Ok((a.checked_add(b)).ok_or("a count does not fit in u64")?)
+    Ok((a.checked_add(b)).ok_or(COUNT_TOO_BIG)?)
+}
+
+#[inline(always)]
+fn total_millipoints(total: i128) -> error::Returns<i64> {
+    Ok(i64::try_from(total).map_err(|_| SUM_TOO_BIG)?)
 }
 
 #[inline]
@@ -3440,7 +3452,7 @@ fn resummarize_summaries<const SORT_MODE: char, Readable: std::io::Read, W: std:
         row_count = add_counts(row_count, x.count)?;
     }
     let total_loss = |losses: &fash::MyHashMap<bites::Bites, i64>| {
-        (losses.values()).try_fold(0, |sum, &lost| add_millipoints(sum, lost))
+        total_millipoints(losses.values().map(|&lost| i128::from(lost)).sum())
     };
 
     writeln!(
