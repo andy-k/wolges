@@ -7056,7 +7056,7 @@ fn best_split(
             } else {
                 split.leave[kept_idx as usize]
             };
-            let value = split.sheet[played_idx as usize] + keep_value;
+            let value = split.sheet[played_idx as usize].saturating_add(keep_value);
             if value > *best {
                 *best = value;
             }
@@ -7780,7 +7780,7 @@ fn print_rack_keeps<L: kwg::Node>(
                 "  {kept:<16} {:>10.3} {:>10.3} {:>9.3}",
                 f64::from(static_value) / scale,
                 f64::from(dynamic) / scale,
-                f64::from(dynamic - static_value) / scale,
+                (f64::from(dynamic) - f64::from(static_value)) / scale,
             )?;
         }
     }
