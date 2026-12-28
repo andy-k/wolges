@@ -59,6 +59,7 @@ pub mod notation;
 pub mod opponent;
 pub mod parallelism;
 pub mod play_scorer;
+pub mod players;
 #[cfg(not(target_family = "wasm"))]
 pub mod preempty;
 pub mod prob;
