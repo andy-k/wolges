@@ -6,6 +6,7 @@
 // values a board
 
 use super::{bites, census, equity, error, game_config, klv, kwg, movegen, play_scorer};
+use play_scorer::Scores as _;
 
 // how far, in points of equity, a sim takes the opponent's last move to fall
 // short of their best when it weighs the racks that could have made it
@@ -805,11 +806,9 @@ pub fn weigh_racks_by_generation<
     const LEAN: bool,
     N: kwg::Node,
     L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
+    M: movegen::Moves,
 >(
-    move_generator: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+    move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     is: &InferSheet<'_>,
     pool: &[u8],
@@ -858,12 +857,8 @@ pub fn weigh_racks_by_generation<
             pass_policy: movegen::PassPolicy::OnlyWhenForced,
             dynamic_leaves: None,
         };
-        if LEAN {
-            move_generator.gen_moves_unfiltered_lean(&params)?;
-        } else {
-            move_generator.gen_moves_unfiltered(&params)?;
-        }
-        let top = &move_generator.plays[0];
+        move_generator.gen_best::<LEAN, _, _>(&params, None)?;
+        let top = move_generator.plays().first().ok_or("no move generated")?;
         let mut best = match &top.play {
             movegen::Play::Exchange { tiles } if tiles.is_empty() => {
                 i32::MIN / 4
@@ -911,14 +906,8 @@ pub fn weigh_racks_by_generation<
 // best it can score played, floored at 0 when it could be exchanged instead.
 // Playing nothing is no entry at all: weigh_racks weighs a pass itself.
 #[inline]
-pub fn infer_sheet_for<
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
-    move_generator: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+pub fn infer_sheet_for<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    move_generator: &mut M,
     board_tiles: &[u8],
     tables: SpellTables<'_, N, L>,
     pool: &[u8],
@@ -931,8 +920,7 @@ pub fn infer_sheet_for<
     let rack_size = lat.rack_size();
     sheet.clear();
     sheet.resize(lat.len(), if can_exchange { 0 } else { i32::MIN / 4 });
-    build_sheet_spell_once(
-        move_generator,
+    move_generator.fill_sheet(
         board_tiles,
         tables,
         SpellPool {
@@ -941,8 +929,7 @@ pub fn infer_sheet_for<
             rack_size,
             phase: BoardPhase::of_board(board_tiles, game_config),
         },
-        scratch.0,
-        scratch.1,
+        scratch,
         sheet,
     )?;
     sheet[lat.size_start(0)] = i32::MIN / 4;
@@ -953,8 +940,8 @@ pub fn infer_sheet_for<
 // exchanges; and its value as the census sheet values it: its score, with the
 // opening's adjustment
 #[inline]
-pub fn move_tiles_and_value<N: kwg::Node, L: kwg::Node>(
-    scorer: &mut play_scorer::PlayScorer,
+pub fn move_tiles_and_value<S: play_scorer::Scores, N: kwg::Node, L: kwg::Node>(
+    scorer: &mut S,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     play: &movegen::Play,
     placed: &mut [u8],
@@ -973,7 +960,7 @@ pub fn move_tiles_and_value<N: kwg::Node, L: kwg::Node>(
         } => {
             for &tile in word.iter() {
                 if tile != 0 {
-                    placed[if tile & 0x80 != 0 { 0 } else { tile as usize }] += 1;
+                    placed[usize::from(S::held_tile(tile))] += 1;
                 }
             }
             let game_config = board_snapshot.game_config;
@@ -1203,7 +1190,6 @@ pub struct InferTables {
     keeps: KeepScratch,
     held: HeldScratch,
     carry: CarryScratch,
-    scorer: play_scorer::PlayScorer,
     replies: Vec<ReplyLane>,
     reply_sums: Vec<ReplySums>, // reply_to's, a kept leave each
 }
@@ -1276,7 +1262,6 @@ impl InferTables {
             keeps: KeepScratch::default(),
             held: HeldScratch::default(),
             carry: CarryScratch::default(),
-            scorer: play_scorer::PlayScorer::new(),
             replies: Vec::new(),
             reply_sums: Vec::new(),
         }
@@ -1303,14 +1288,8 @@ fn generates_each_rack<N: kwg::Node>(
 // a rack's best play's equity, as move generation's first values it (a pass
 // only when it has no other play), in points; its tiles written in rack_tiles
 #[inline]
-fn best_generated<
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const J: bool,
-    const A: bool,
->(
-    move_generator: &mut movegen::KurniaMoveGenerator<G, J, A>,
+fn best_generated<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     tally: &[u8],
     rack_tiles: &mut Vec<u8>,
@@ -1319,15 +1298,16 @@ fn best_generated<
     for (tile, &count) in (0u8..).zip(tally) {
         rack_tiles.extend(std::iter::repeat_n(tile, usize::from(count)));
     }
-    move_generator.gen_moves_unfiltered_lean(&movegen::GenMovesParams {
+    let params = movegen::GenMovesParams {
         board_snapshot,
         rack: rack_tiles,
         max_gen: 1,
         num_exchanges_by_this_player: 0,
         pass_policy: movegen::PassPolicy::OnlyWhenForced,
         dynamic_leaves: None,
-    })?;
-    Ok(move_generator.plays.first().map_or(0.0, |best| {
+    };
+    move_generator.gen_best::<true, _, _>(&params, None)?;
+    Ok(move_generator.plays().first().map_or(0.0, |best| {
         f64::from(best.equity.raw()) / f64::from(equity::SCALE)
     }))
 }
@@ -1354,16 +1334,10 @@ pub fn draw_size(
 // tiles the racks come from and each rack read from it, as an inference
 // chooses; in the tables' rooms
 #[inline]
-pub fn draw_value_best<
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const J: bool,
-    const A: bool,
->(
+pub fn draw_value_best<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     tables: &mut InferTables,
     room: &mut crate::simmer::DrawValueRoom,
-    move_generator: &mut movegen::KurniaMoveGenerator<G, J, A>,
+    move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     (kept, bag): (&[u8], &[u8]),
 ) -> error::Returns<()> {
@@ -1401,15 +1375,9 @@ pub fn draw_value_generates<N: kwg::Node>(
 // draw_value_best with each rack generated, its tiles written in a rack the
 // caller keeps (for rules no census sheet is made for)
 #[inline]
-pub fn draw_value_generated<
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const J: bool,
-    const A: bool,
->(
+pub fn draw_value_generated<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     (room, rack_tiles): (&mut crate::simmer::DrawValueRoom, &mut Vec<u8>),
-    move_generator: &mut movegen::KurniaMoveGenerator<G, J, A>,
+    move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     (kept, bag): (&[u8], &[u8]),
 ) -> error::Returns<()> {
@@ -1421,16 +1389,10 @@ pub fn draw_value_generated<
 
 // draw_value_best, each rack generated, else read from the census sheet
 #[inline]
-fn draw_value_valued<
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const J: bool,
-    const A: bool,
->(
+fn draw_value_valued<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     tables: &mut InferTables,
     room: &mut crate::simmer::DrawValueRoom,
-    move_generator: &mut movegen::KurniaMoveGenerator<G, J, A>,
+    move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     (kept, bag): (&[u8], &[u8]),
     generate: bool,
@@ -2595,22 +2557,16 @@ fn carry_exchange<const LEAN: bool>(
 // they kept), a pass (unless InferOptions' weigh_passes), or no rack from the
 // pool could have made the move. The racks are weighed on this many threads.
 #[inline]
-pub fn kept_leaves<
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
+pub fn kept_leaves<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     tables: &mut InferTables,
-    move_generator: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+    move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     watcher_rack: &[u8],
     play: &movegen::Play,
     fuzz: f64,
     threads: usize,
 ) -> error::Returns<Vec<(Vec<u8>, f64)>> {
-    kept_leaves_impl::<false, _, _, _, JUMPS, ANY_SIDE>(
+    kept_leaves_impl::<false, _, _, M>(
         tables,
         move_generator,
         board_snapshot,
@@ -2624,22 +2580,16 @@ pub fn kept_leaves<
 // as kept_leaves, by the lean arm alone, so that a build that runs only that
 // arm (the wasm) need not carry the other
 #[inline]
-pub fn kept_leaves_lean<
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
+pub fn kept_leaves_lean<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     tables: &mut InferTables,
-    move_generator: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+    move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     watcher_rack: &[u8],
     play: &movegen::Play,
     fuzz: f64,
     threads: usize,
 ) -> error::Returns<Vec<(Vec<u8>, f64)>> {
-    kept_leaves_impl::<true, _, _, _, JUMPS, ANY_SIDE>(
+    kept_leaves_impl::<true, _, _, M>(
         tables,
         move_generator,
         board_snapshot,
@@ -2651,16 +2601,9 @@ pub fn kept_leaves_lean<
 }
 
 #[inline(always)]
-fn kept_leaves_impl<
-    const LEAN: bool,
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
+fn kept_leaves_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     tables: &mut InferTables,
-    move_generator: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+    move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     watcher_rack: &[u8],
     play: &movegen::Play,
@@ -2668,7 +2611,7 @@ fn kept_leaves_impl<
     threads: usize,
 ) -> error::Returns<Vec<(Vec<u8>, f64)>> {
     let mut leaves = PackedLeaves::new();
-    kept_leaves_packed_impl::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
+    kept_leaves_packed_impl::<LEAN, _, _, M>(
         tables,
         move_generator,
         board_snapshot,
@@ -2699,22 +2642,16 @@ pub struct InferOptions {
 // inference allocates nothing once the tables' scratch and the list have
 // grown (on one thread)
 #[inline]
-pub fn kept_leaves_packed_into<
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
+pub fn kept_leaves_packed_into<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     tables: &mut InferTables,
-    move_generator: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+    move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     watcher_rack: &[u8],
     play: &movegen::Play,
     options: InferOptions,
     leaves: &mut PackedLeaves,
 ) -> error::Returns<()> {
-    kept_leaves_packed_impl::<false, _, _, _, JUMPS, ANY_SIDE>(
+    kept_leaves_packed_impl::<false, _, _, M>(
         tables,
         move_generator,
         board_snapshot,
@@ -2730,22 +2667,16 @@ pub fn kept_leaves_packed_into<
 // before the move, and where carried is given, what the mover's next inference
 // is to start from left in it
 #[inline]
-pub fn kept_leaves_carried_into<
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
+pub fn kept_leaves_carried_into<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     tables: &mut InferTables,
-    move_generator: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+    move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     watcher_rack: &[u8],
     (play, held): (&movegen::Play, Held<'_>),
     options: InferOptions,
     (leaves, carried): (&mut PackedLeaves, Option<&mut Carried>),
 ) -> error::Returns<()> {
-    kept_leaves_packed_impl::<false, _, _, _, JUMPS, ANY_SIDE>(
+    kept_leaves_packed_impl::<false, _, _, M>(
         tables,
         move_generator,
         board_snapshot,
@@ -2759,16 +2690,16 @@ pub fn kept_leaves_carried_into<
 
 // kept_leaves_carried_into, going on from partway and stopping when told to
 // pause: whether it is done
-pub(crate) fn kept_leaves_carried_in_steps<N: kwg::Node, L: kwg::Node>(
+pub(crate) fn kept_leaves_carried_in_steps<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     tables: &mut InferTables,
-    move_generator: &mut movegen::KurniaMoveGenerator,
+    move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     watcher_rack: &[u8],
     (play, held): (&movegen::Play, Held<'_>),
     (options, partway, pause): (InferOptions, &mut Partway, Pause<'_>),
     (leaves, carried): (&mut PackedLeaves, Option<&mut Carried>),
 ) -> error::Returns<bool> {
-    kept_leaves_packed_impl::<false, _, _, _, true, true>(
+    kept_leaves_packed_impl::<false, _, _, _>(
         tables,
         move_generator,
         board_snapshot,
@@ -2783,22 +2714,16 @@ pub(crate) fn kept_leaves_carried_in_steps<N: kwg::Node, L: kwg::Node>(
 // exchange's carry is of its racks each with its one keep, as the lean arm
 // weighs them
 #[inline]
-pub fn kept_leaves_carried_into_lean<
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
+pub fn kept_leaves_carried_into_lean<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     tables: &mut InferTables,
-    move_generator: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+    move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     watcher_rack: &[u8],
     (play, held): (&movegen::Play, Held<'_>),
     options: InferOptions,
     (leaves, carried): (&mut PackedLeaves, Option<&mut Carried>),
 ) -> error::Returns<()> {
-    kept_leaves_packed_impl::<true, _, _, _, JUMPS, ANY_SIDE>(
+    kept_leaves_packed_impl::<true, _, _, M>(
         tables,
         move_generator,
         board_snapshot,
@@ -2812,22 +2737,16 @@ pub fn kept_leaves_carried_into_lean<
 
 // as kept_leaves_packed_into, by the lean arm alone, as kept_leaves_lean
 #[inline]
-pub fn kept_leaves_packed_lean<
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
+pub fn kept_leaves_packed_lean<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     tables: &mut InferTables,
-    move_generator: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+    move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     watcher_rack: &[u8],
     play: &movegen::Play,
     options: InferOptions,
 ) -> error::Returns<PackedLeaves> {
     let mut leaves = PackedLeaves::new();
-    kept_leaves_packed_impl::<true, _, _, _, JUMPS, ANY_SIDE>(
+    kept_leaves_packed_impl::<true, _, _, M>(
         tables,
         move_generator,
         board_snapshot,
@@ -2840,16 +2759,9 @@ pub fn kept_leaves_packed_lean<
 }
 
 #[inline]
-fn kept_leaves_packed_impl<
-    const LEAN: bool,
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
+fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     tables: &mut InferTables,
-    move_generator: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+    move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     watcher_rack: &[u8],
     (play, held): (&movegen::Play, Held<'_>),
@@ -2898,10 +2810,9 @@ fn kept_leaves_packed_impl<
         keeps,
         held: held_scratch,
         carry: carry_scratch,
-        scorer,
         ..
     } = tables;
-    game_config.tiles_off_board_into(board_tiles, pool)?;
+    game_config.tiles_off_board_of::<M::Scorer>(board_tiles, pool)?;
     game_config.take_rack(pool, watcher_rack)?;
     let pool_size: usize = pool.iter().map(|&c| c as usize).sum();
     if pool_size <= rack_size {
@@ -2910,7 +2821,8 @@ fn kept_leaves_packed_impl<
     let bag = pool_size - rack_size;
     placed.clear();
     placed.resize(num_letters, 0);
-    let (exchanged, move_value) = move_tiles_and_value(scorer, board_snapshot, play, placed)?;
+    let (exchanged, move_value) =
+        move_tiles_and_value(&mut M::Scorer::new(), board_snapshot, play, placed)?;
     if placed.iter().zip(pool.iter()).any(|(&p, &u)| p > u) {
         return_error!("the move places tiles the watcher holds or the board has".into());
     }
@@ -2984,7 +2896,7 @@ fn kept_leaves_packed_impl<
     };
     let generates = generates_each_rack(board_snapshot.vocab, num_racks, board_tiles);
     if partway.stage == Stage::Begin && generates {
-        weigh_racks_by_generation::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
+        weigh_racks_by_generation::<LEAN, _, _, M>(
             move_generator,
             board_snapshot,
             &InferSheet {
@@ -3318,15 +3230,9 @@ fn reply_sums(
 // the pool holds no more than a rack, or the mover's draw empties the bag (an
 // endgame, the solver's). The racks are weighed on this many threads.
 #[inline]
-pub fn reply_to<
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
+pub fn reply_to<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     tables: &mut InferTables,
-    move_generator: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+    move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     mover_rack: &[u8],
     kept: &PackedLeaves,
@@ -3353,7 +3259,7 @@ pub fn reply_to<
         reply_sums: kept_sums,
         ..
     } = tables;
-    game_config.tiles_off_board_into(board_snapshot.board_tiles, pool)?;
+    game_config.tiles_off_board_of::<M::Scorer>(board_snapshot.board_tiles, pool)?;
     game_config.take_rack(pool, mover_rack)?;
     let pool_size: usize = pool.iter().map(|&c| c as usize).sum();
     if pool_size <= rack_size {
@@ -3393,7 +3299,7 @@ pub fn reply_to<
                 if tile != 0 {
                     board_tiles[strider.at_in_lane(i)] = tile;
                     *used
-                        .get_mut(if tile & 0x80 != 0 { 0 } else { tile as usize })
+                        .get_mut(usize::from(M::Scorer::held_tile(tile)))
                         .ok_or("no such tile")? += 1;
                 }
             }
@@ -4379,9 +4285,13 @@ mod tests {
             _ => top.equity.raw(),
         };
         let mut placed = vec![0u8; rack.len()];
-        let (exchanged, value) =
-            move_tiles_and_value(&mut tiny.tables.scorer, &board_snapshot, play, &mut placed)
-                .unwrap();
+        let (exchanged, value) = move_tiles_and_value(
+            &mut play_scorer::PlayScorer::new(),
+            &board_snapshot,
+            play,
+            &mut placed,
+        )
+        .unwrap();
         let worth = |kept: &[u8]| leave[lat.rank(kept).unwrap() as usize];
         match exchanged {
             Some(n) => tallies_of(rack, rack_tiles.len() - n)
@@ -5193,7 +5103,7 @@ mod tests {
             );
             assert!(by_sheet.iter().any(|&(_, _, gap, _)| gap != by_sheet[0].2));
             let mut by_generation = Vec::new();
-            weigh_racks_by_generation::<true, _, _, _, true, true>(
+            weigh_racks_by_generation::<true, _, _, _>(
                 &mut move_generator,
                 &board_snapshot,
                 &is,
