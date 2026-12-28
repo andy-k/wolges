@@ -395,18 +395,23 @@ pub fn count_tallies_of_size(avail: &[u8], m: usize) -> usize {
 // the same, counted in ways, whose memory is kept
 #[inline]
 pub fn count_tallies_of_size_in(avail: &[u8], m: usize, ways: &mut Vec<usize>) -> usize {
-    // ways[k] is the tallies of k tiles from the letters read so far
+    count_tallies_up_to(avail.iter().copied(), m, ways);
+    ways[m]
+}
+
+// ways[k]: how many tallies of k tiles avail holds, for k up to m
+#[inline(always)]
+fn count_tallies_up_to(avail: impl Iterator<Item = u8>, m: usize, ways: &mut Vec<usize>) {
     ways.clear();
     ways.resize(m + 1, 0);
     ways[0] = 1;
-    for &a in avail {
+    for a in avail {
         for k in (1..=m).rev() {
             ways[k] += (1..=(a as usize).min(k))
                 .map(|c| ways[k - c])
                 .sum::<usize>();
         }
     }
-    ways[m]
 }
 
 // every tally of m tiles that avail holds, by the counts of its first k
@@ -834,12 +839,6 @@ fn each_share(keeps: &[u32], ln_chance: f64, mut f: impl FnMut(f64, u32)) {
         f(ln_share, kept);
     }
 }
-
-// the most racks an inference generates one by one instead of building the
-// census sheet: one for when the anagram tables are loaded, one for the lean
-// arm, whose racks each take more than twice as long
-const GENERATE_EACH_RACK_UPTO: usize = 2000;
-const GENERATE_EACH_RACK_UPTO_LEAN: usize = 800;
 
 // weigh_racks, single-threaded, each rack's best equity found by generating
 // the rack's own moves on the board instead of reading the census sheet (is's
@@ -1355,21 +1354,29 @@ impl InferTables {
     }
 }
 
-// whether the racks are valued by generating each (few racks on a board with
-// tiles: each costs less than the census sheet's build), else by the sheet, as
-// an inference and a draw's value choose
+// whether the racks are valued by generating each, else by the census sheet,
+// as an inference and a draw's value choose: generated while the racks times
+// the racks (with the anagram tables, times the sets of tiles a rack holds if
+// fewer) are no more than the sets of up to a rack's tiles the pool holds
 #[inline]
 fn generates_each_rack<N: kwg::Node>(
     vocab: &movegen::Vocab<N>,
     num_racks: usize,
-    board_tiles: &[u8],
+    (pool, rack_size): (impl Iterator<Item = u8>, usize),
+    ways: &mut Vec<usize>,
 ) -> bool {
-    let generate_upto = if vocab.anagrams().is_some() {
-        GENERATE_EACH_RACK_UPTO
-    } else {
-        GENERATE_EACH_RACK_UPTO_LEAN
+    count_tallies_up_to(pool, rack_size, ways);
+    let sets = ways
+        .iter()
+        .fold(0usize, |sets, &count| sets.saturating_add(count));
+    let each = match vocab.anagrams() {
+        Some(_) => u32::try_from(rack_size)
+            .ok()
+            .and_then(|size| 1usize.checked_shl(size))
+            .map_or(num_racks, |sets| num_racks.min(sets)),
+        None => num_racks,
     };
-    num_racks <= generate_upto && board_tiles.iter().any(|&tile| tile != 0)
+    num_racks.saturating_mul(each) <= sets
 }
 
 // a rack's best play's equity, as move generation's first values it (a pass
@@ -1416,10 +1423,9 @@ pub fn draw_size(
 // every draw to kept from bag prepared in room (DrawValueRoom::prepare_by), as
 // many tiles as draw_size says, each rack valued by its best play's equity on
 // the board, in points, as move generation's first play values it (a pass, its
-// leave, only when it has no other play): each rack generated while the draws
-// are few on a board with tiles, else the census sheet built once over the
-// tiles the racks come from and each rack read from it, as an inference
-// chooses; in the tables' rooms
+// leave, only when it has no other play): each rack generated, or the census
+// sheet built once over the tiles the racks come from and each rack read from
+// it, as an inference chooses; in the tables' rooms
 #[inline]
 pub fn draw_value_best<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     tables: &mut InferTables,
@@ -1432,8 +1438,8 @@ pub fn draw_value_best<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     let generate = M::infers_by_rack()
         || draw_value_generates(
             board_snapshot.vocab,
-            board_snapshot.board_tiles,
-            (bag, k),
+            usize::from(board_snapshot.game_config.rack_size()),
+            (kept, bag, k),
             &mut tables.weigh.ways,
         );
     draw_value_valued(
@@ -1446,18 +1452,19 @@ pub fn draw_value_best<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     )
 }
 
-// whether draw_value_best values the draws of k tiles from bag by generating
-// each rack, as an inference chooses (else by the census sheet), counting them
-// in ways
+// whether draw_value_best values the draws of k tiles from bag to kept by
+// generating each rack, as an inference chooses (else by the census sheet),
+// counting them in ways
 #[inline]
 pub fn draw_value_generates<N: kwg::Node>(
     vocab: &movegen::Vocab<N>,
-    board_tiles: &[u8],
-    (bag, k): (&[u8], u8),
+    rack_size: usize,
+    (kept, bag, k): (&[u8], &[u8], u8),
     ways: &mut Vec<usize>,
 ) -> bool {
     let num_racks = count_tallies_of_size_in(bag, usize::from(k), ways);
-    generates_each_rack(vocab, num_racks, board_tiles)
+    let pool = kept.iter().zip(bag).map(|(&kept, &bag)| kept + bag);
+    generates_each_rack(vocab, num_racks, (pool, rack_size), ways)
 }
 
 // draw_value_best with each rack generated, its tiles written in a rack the
@@ -3022,7 +3029,12 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
             )
         }
     };
-    let generates = generates_each_rack(board_snapshot.vocab, num_racks, board_tiles);
+    let generates = generates_each_rack(
+        board_snapshot.vocab,
+        num_racks,
+        (pool.iter().copied(), rack_size),
+        &mut weigh.ways,
+    );
     if partway.stage == Stage::Begin && generates {
         weigh_racks_by_generation::<LEAN, _, _, M>(
             move_generator,
@@ -4971,23 +4983,13 @@ mod tests {
 
     // a carried leave of nothing, weighing 1, out of what is unseen now,
     // weighs each rack as any rack the unseen tiles could make does, bit for
-    // bit, on a board whose racks the sheet values (70 on it) and on one where
-    // each is generated (85)
+    // bit
     #[test]
     #[inline]
     fn a_carried_leave_of_nothing_weighs_each_rack_as_any_rack_does() {
         let english = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(tiny_kwg());
         let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
-        let racks_on = |on_board| {
-            let mut pool = english
-                .tiles_off_board(&board_of(&english, on_board))
-                .unwrap();
-            english.take_rack(&mut pool, &[26]).unwrap();
-            count_tallies_of_size(&pool, 7)
-        };
-        assert!(racks_on(70) > GENERATE_EACH_RACK_UPTO);
-        assert!(racks_on(85) <= GENERATE_EACH_RACK_UPTO_LEAN);
         for (on_board, play) in [
             (70, exchange_of(0)),
             (70, exchange_of(3)),
@@ -5215,24 +5217,16 @@ mod tests {
         // on the lean arm an exchange carries, from each rack it weighed with
         // its one keep, that keep drawn up to a rack out of the bag the rack
         // was dealt from (the draw came before the tiles thrown back went in):
-        // by every rack and draw, to a millionth of a millionth, on a board
-        // whose racks are each generated (85 on it) and on one whose racks the
-        // sheet values (70); and the keeps it lists are those it lists with no
-        // carry asked for
+        // by every rack and draw, to a millionth of a millionth; and the keeps
+        // it lists are those it lists with no carry asked for
         let english = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(tiny_kwg());
         let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
         let num_letters = english.alphabet().len() as usize;
         let rack_size = english.rack_size() as usize;
         let fuzz = equity_fuzz(FUZZ).unwrap();
-        for (on_board, thrown, generated) in [(85, 3, true), (70, 1, false)] {
+        for (on_board, thrown) in [(85, 3), (70, 1)] {
             let board_tiles = board_of(&english, on_board);
-            {
-                let mut pool = english.tiles_off_board(&board_tiles).unwrap();
-                english.take_rack(&mut pool, &[26]).unwrap();
-                let racks = count_tallies_of_size(&pool, rack_size);
-                assert_eq!(racks <= GENERATE_EACH_RACK_UPTO_LEAN, generated, "{racks}");
-            }
             let vocab_view = crate::movegen::Vocab::bare(&kwg).with_tables(None);
             let board_snapshot =
                 movegen::BoardSnapshot::new(&board_tiles, &english, &vocab_view, &klv);
@@ -6451,7 +6445,16 @@ mod tests {
             word: [20, 0][..].into(),
             score: equity::Equity::ZERO,
         };
-        let cases: [(&[u8], &[u8], &movegen::Play, bool); 8] = [
+        let empty = vec![0u8; mid.len()];
+        let six = movegen::Play::Place {
+            down: false,
+            lane: 7,
+            idx: 5,
+            word: [20, 5, 1, 20, 5, 1][..].into(),
+            score: equity::Equity::ZERO,
+        };
+        let cases: [(&[u8], &[u8], &movegen::Play, bool); 10] = [
+            (&empty, &[26], &six, false),
             (&mid, &[26], &ta, false),
             (&wide, &[26], &ta, false),
             (&mid, &[26], &exchange_of(2), true),
@@ -6459,6 +6462,7 @@ mod tests {
             (&wide, &[26], &exchange_of(3), false),
             (&mid, &[26], &ta, true),
             (&wide, &[26], &exchange_of(0), true),
+            (&empty, &[26], &six, true),
             (&mid, &[26], &exchange_of(2), false),
         ];
         let (mut generated, mut sheeted) = (false, false);
@@ -6486,7 +6490,12 @@ mod tests {
                         - placed.iter().map(|&c| c as usize).sum::<usize>(),
                 ),
             };
-            if num_racks <= GENERATE_EACH_RACK_UPTO_LEAN && board_tiles.iter().any(|&t| t != 0) {
+            if generates_each_rack(
+                &crate::movegen::Vocab::bare(&kwg),
+                num_racks,
+                (pool.iter().copied(), usize::from(game_config.rack_size())),
+                &mut Vec::new(),
+            ) {
                 generated = true;
             } else {
                 sheeted = true;
