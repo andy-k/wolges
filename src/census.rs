@@ -845,38 +845,36 @@ impl AddTable {
 
         let num_threads = num_threads.max(1).min(rows.max(1));
         let chunk_rows = rows.div_ceil(num_threads);
-        std::thread::scope(|s| {
-            for (ci, add_chunk) in add.chunks_mut(chunk_rows * n).enumerate() {
-                let base = ci * chunk_rows;
-                s.spawn(move || {
-                    let steps = lat.steps();
-                    let mut tally = vec![0u8; n];
-                    let mut left = vec![0usize; n];
-                    let mut after = vec![0usize; n + 1];
-                    for (j, row) in add_chunk.chunks_exact_mut(n).enumerate() {
-                        let idx = base + j;
-                        lat.unrank_in_lattice(idx, &mut tally);
-                        let size: usize = tally.iter().map(|&c| usize::from(c)).sum();
-                        let mut rem = size;
-                        for (t, &c) in tally.iter().enumerate().take(n - 1) {
-                            left[t] = rem;
-                            rem -= usize::from(c);
-                        }
-                        for t in (0..n - 1).rev() {
-                            after[t] = after[t + 1] + steps.of(t, left[t], tally[t].into());
-                        }
-                        let mut before = lat.size_start(size + 1);
-                        for (t, slot) in row.iter_mut().enumerate().take(n - 1) {
-                            let c = usize::from(tally[t]);
-                            *slot =
-                                (before + steps.of(t, left[t] + 1, c + 1) + after[t + 1]) as u32;
-                            before += steps.of(t, left[t] + 1, c);
-                        }
-                        row[n - 1] = (before + after[n]) as u32;
+        let fills = (add.chunks_mut(chunk_rows * n).enumerate()).map(|(ci, add_chunk)| {
+            let base = ci * chunk_rows;
+            move || {
+                let steps = lat.steps();
+                let mut tally = vec![0u8; n];
+                let mut left = vec![0usize; n];
+                let mut after = vec![0usize; n + 1];
+                for (j, row) in add_chunk.chunks_exact_mut(n).enumerate() {
+                    let idx = base + j;
+                    lat.unrank_in_lattice(idx, &mut tally);
+                    let size: usize = tally.iter().map(|&c| usize::from(c)).sum();
+                    let mut rem = size;
+                    for (t, &c) in tally.iter().enumerate().take(n - 1) {
+                        left[t] = rem;
+                        rem -= usize::from(c);
                     }
-                });
+                    for t in (0..n - 1).rev() {
+                        after[t] = after[t + 1] + steps.of(t, left[t], tally[t].into());
+                    }
+                    let mut before = lat.size_start(size + 1);
+                    for (t, slot) in row.iter_mut().enumerate().take(n - 1) {
+                        let c = usize::from(tally[t]);
+                        *slot = (before + steps.of(t, left[t] + 1, c + 1) + after[t + 1]) as u32;
+                        before += steps.of(t, left[t] + 1, c);
+                    }
+                    row[n - 1] = (before + after[n]) as u32;
+                }
             }
         });
+        crate::parallelism::fill_all(fills);
         let by_letter = if letter_passes {
             Self::letters(&add, n, by_letter_threads)
         } else {
@@ -895,18 +893,18 @@ impl AddTable {
         let rows = add.len() / n;
         let mut by_letter = vec![0u32; rows * n];
         let per_thread = n.div_ceil(num_threads.max(1));
-        std::thread::scope(|s| {
-            for (ci, letters) in by_letter.chunks_mut((per_thread * rows).max(1)).enumerate() {
-                s.spawn(move || {
+        let fills =
+            (by_letter.chunks_mut((per_thread * rows).max(1)).enumerate()).map(|(ci, letters)| {
+                move || {
                     for (j, letter) in letters.chunks_exact_mut(rows).enumerate() {
                         let t = ci * per_thread + j;
                         for (idx, slot) in letter.iter_mut().enumerate() {
                             *slot = add[idx * n + t];
                         }
                     }
-                });
-            }
-        });
+                }
+            });
+        crate::parallelism::fill_all(fills);
         by_letter
     }
 
