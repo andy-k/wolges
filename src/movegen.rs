@@ -763,7 +763,9 @@ pub trait BoardStore {
     // none of them, and room told so, where the allocator refuses them
     fn filled<T: Clone>(room: &endgame::Room, len: usize, value: T) -> Self::Of<T>;
 
-    #[inline(always)]
+    // kept apart for a page's first call
+    #[cfg_attr(target_family = "wasm", inline(never))]
+    #[cfg_attr(not(target_family = "wasm"), inline(always))]
     fn filled_in<T: Clone>(room: &endgame::Room, len: usize, value: T) -> Self::Of<T> {
         let bytes = if Self::SQUARES == 0 {
             len * std::mem::size_of::<T>()
@@ -7588,6 +7590,27 @@ fn gen_jumbled_place_moves<
     if params.jumbled.splits.out_of_memory || params.jumbled.halted || stops_walk(params.threshold)
     {
         return;
+    }
+    // each walk kept apart for a page's first call
+    if cfg!(target_family = "wasm") {
+        type Walk<'a, C, N, L> =
+            fn(&'a mut GenPlaceMovesParams<'a, C, N, L>, bool, (Option<bool>, Option<Stop<'a>>));
+        let walk: Walk<'a, CallbackType, N, L> = match params.jumbled.walk {
+            JUMBLED_EVERY_ARRANGEMENT => {
+                gen_jumbled_place_moves_walk::<BAG_TERM, JUMBLED_EVERY_ARRANGEMENT, _, _, _>
+            }
+            JUMBLED_ONCE_PER_SCORE => {
+                gen_jumbled_place_moves_walk::<BAG_TERM, JUMBLED_ONCE_PER_SCORE, _, _, _>
+            }
+            JUMBLED_BEST_PER_RACK_TILES => {
+                gen_jumbled_place_moves_walk::<BAG_TERM, JUMBLED_BEST_PER_RACK_TILES, _, _, _>
+            }
+            _ => {
+                gen_jumbled_place_moves_walk::<BAG_TERM, JUMBLED_ONCE_PER_RACK_TILES, _, _, _>
+                    as Walk<'a, CallbackType, N, L>
+            }
+        };
+        return walk(params, single_tile_plays, (opening, None));
     }
     match params.jumbled.walk {
         JUMBLED_EVERY_ARRANGEMENT => {
