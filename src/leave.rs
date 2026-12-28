@@ -3184,6 +3184,13 @@ fn generate_neighbors<FoundNeighbor: FnMut(&[u8])>(
         if insed == deled {
             found_neighbor(v);
         }
+    } else if insed && deled {
+        let ol = v.len();
+        for (tile, &freq) in (idx..).zip(&freqs[idx as usize..]) {
+            v.extend(std::iter::repeat_n(tile, usize::from(freq)));
+        }
+        found_neighbor(v);
+        v.truncate(ol);
     } else {
         let ol = v.len();
         let freq = freqs[idx as usize];
