@@ -6714,7 +6714,10 @@ impl<K: PageKind> Endgame<K> {
         let lead = points(equity::Equity::new(self.lead));
         let value = solved.value.map(points);
         Ok(EndgameAnswer {
-            stopped: stopped_by(solved.exact, solved.out_of_memory),
+            stopped: match solver.line_cut() {
+                true => Some("memory"),
+                false => stopped_by(solved.exact, solved.out_of_memory),
+            },
             part: None,
             out_of_memory_in: solved.out_of_memory_in_moves.then_some("moves"),
             bag: 0,

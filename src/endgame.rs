@@ -947,8 +947,9 @@ struct BoundWork {
 // and the deepest finished pass), and the move and value it starts with. While
 // the three stay and a stopped solve answers with that move, if any, it is the
 // line again, read without the table, whose entries along it a later pass may
-// replace
+// replace. One cut short for memory is read again
 struct Line {
+    cut: bool,
     of: (u64, u8, i8),
     start: Option<(u32, equity::Equity)>,
     plies: Vec<(equity::Equity, movegen::Play)>,
@@ -8836,6 +8837,11 @@ where
         Ok(())
     }
 
+    #[inline]
+    pub(crate) fn line_cut(&self) -> bool {
+        (self.work_buffer.line.as_ref()).is_some_and(|line| line.cut)
+    }
+
     // the first move of the line collect_pv_rooted reads, none where it reads
     // none, with no copy of the line
     fn first_of_pv_rooted(&mut self, player_idx: u8) -> error::Returns<Option<movegen::Play>> {
@@ -8855,7 +8861,7 @@ where
         let of = self.line_of(player_idx);
         let start = self.work_buffer.answer;
         let found = if (self.work_buffer.line.as_ref()).is_some_and(|line| {
-            line.of == of && start.is_none_or(|start| line.start == Some(start))
+            !line.cut && line.of == of && start.is_none_or(|start| line.start == Some(start))
         }) {
             Ok(())
         } else {
@@ -8887,7 +8893,12 @@ where
         let found = self.collect_pv_of(player_idx, &mut plies, search);
         self.work_buffer.check_limits = check_limits;
         let start = found?;
-        let line = Line { of, start, plies };
+        let line = Line {
+            cut: self.work_buffer.movegen_cut || self.work_buffer.memory_cut,
+            of,
+            start,
+            plies,
+        };
         self.work_buffer.line = Some(match kept {
             Some(mut kept) => {
                 *kept = line;
