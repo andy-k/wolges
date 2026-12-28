@@ -9362,7 +9362,7 @@ where
                 found = true;
                 break;
             }
-            place += class_count_of(split_bag, class, group);
+            place += class_count_of(split_bag, class);
         }
         if !found || order.len() < class {
             return Err("a line: no such order of the bag".into());
@@ -11209,11 +11209,13 @@ where
 
     // how many grouped orders a class's moves are listed over
     // (PegBagProgress::class_orders), over every split
-    pub fn class_count(&mut self, class: usize) -> usize {
-        let group = &mut self.line_room.group;
+    pub fn class_count(&self, class: usize) -> usize {
         let mut count = 0usize;
         for (_, bag, _) in &self.splits {
-            count = count.saturating_add(class_count_of(bag, class, group));
+            count = count.saturating_add(class_count_of(bag, class));
+            if count == usize::MAX {
+                break;
+            }
         }
         count
     }
@@ -13038,7 +13040,7 @@ fn reply_items(
             let mut all = 0usize;
             for (_, bag, _) in splits {
                 limits.stop_if_passed(table)?;
-                all = all.saturating_add(class_count_of(bag, class, group));
+                all = all.saturating_add(class_count_of(bag, class));
                 if all.saturating_sub(items.len()) > fits {
                     break;
                 }
@@ -14846,15 +14848,31 @@ fn next_group(bag: &[u8], group: &mut [u8]) -> bool {
 }
 
 // how many grouped orders a class's moves are listed over in a split of this
-// bag (a count per tile), group the scratch
-fn class_count_of(bag: &[u8], class: usize, group: &mut Vec<u8>) -> usize {
-    let mut count = 0usize;
-    let mut more = first_group(bag, class.min(bag_len_of(bag)), group);
-    while more {
-        count = count.saturating_add(orders_left(bag, group));
-        more = next_group(bag, group);
+// bag (a count per tile): the orders of as many of its tiles as the class
+// leaves, each leaving one first group
+fn class_count_of(bag: &[u8], class: usize) -> usize {
+    let left = bag_len_of(bag).saturating_sub(class);
+    let most = usize::from(bag.iter().copied().max().unwrap_or(0)).min(left);
+    // each count of tiles so far, and the ways to choose up to most of them
+    let mut orders = vec![0u128; left + 1];
+    let mut choices = vec![0u128; (left + 1) * (most + 1)];
+    orders[0] = 1;
+    for n in 0..=left {
+        choices[n * (most + 1)] = 1;
+        for c in 1..=most.min(n) {
+            let above = (n - 1) * (most + 1) + c;
+            choices[n * (most + 1) + c] = choices[above].saturating_add(choices[above - 1]);
+        }
     }
-    count
+    for &count in bag.iter().filter(|&&count| count != 0) {
+        for n in (1..=left).rev() {
+            let choices = &choices[n * (most + 1)..][..=most];
+            orders[n] = (1..=n.min(count.into())).fold(orders[n], |sum, c| {
+                sum.saturating_add(orders[n - c].saturating_mul(choices[c]))
+            });
+        }
+    }
+    usize::try_from(orders[left]).unwrap_or(usize::MAX)
 }
 
 // the place of a first group (a count per tile) among first_group's of a bag,
@@ -17201,7 +17219,7 @@ where
             later: Vec::new(),
         };
         for (opp_rack, bag, _) in splits {
-            let count = class_count_of(bag, class, &mut walk.r.group);
+            let count = class_count_of(bag, class);
             let asked = walk.base < at.end && at.start < walk.base + count;
             let base = walk.base;
             if asked && walk.results.outcomes[base..base + count].contains(&UNWALKED) {
@@ -27163,6 +27181,31 @@ mod tests {
             assert!(line(&mut egs, &mut progress, &none_drawn, &at_once).is_none());
             assert!(line(&mut egs, &mut progress, &one, &none) == before);
         }
+    }
+
+    // a class's grouped orders counted as their groups list them
+    #[test]
+    fn a_split_counts_its_grouped_orders_as_it_lists_them() {
+        for bag in [
+            &[0, 1, 1, 1][..],
+            &[2, 0, 3, 1, 2],
+            &[1, 1, 1, 1, 1, 1, 1],
+            &[4],
+            &[0, 0, 0],
+        ] {
+            let len = super::bag_len_of(bag);
+            for class in 0..=len + 1 {
+                let (mut group, mut listed) = (Vec::new(), 0);
+                let mut more = super::first_group(bag, class.min(len), &mut group);
+                while more {
+                    listed += super::orders_left(bag, &group);
+                    more = super::next_group(bag, &mut group);
+                }
+                assert_eq!(super::class_count_of(bag, class), listed, "{bag:?} {class}");
+            }
+        }
+        assert_eq!(super::class_count_of(&[12; 27], 3), usize::MAX);
+        assert_eq!(super::class_count_of(&[255], 3), 1);
     }
 
     // groups go on along a line: with the tiles A to G in the bag, a move
