@@ -2306,6 +2306,35 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
     ),
 ];
 
+// a heading of help, and its rows: each command, and what it does
+pub type HelpSection = (&'static str, Vec<(&'static str, &'static str)>);
+
+// help's sections for a kind of game: less the rows of the commands it lacks,
+// and with its own in place of those it words its own way
+pub fn help_rows<K: GameKind>() -> Vec<HelpSection> {
+    let rows_of = |rows: &[(&'static str, &'static str)]| {
+        (rows.iter())
+            .filter(|(form, _)| !lacks::<K>(form.split(' ')))
+            .map(|&(form, what)| {
+                let own = K::HELP.iter().find(|(of, _, _)| *of == form);
+                own.map_or((form, what), |&(_, form, what)| (form, what))
+            })
+            .filter(|(form, _)| !form.is_empty())
+            .collect()
+    };
+    (COMMANDS.iter())
+        .map(|(heading, rows)| (*heading, rows_of(rows)))
+        .collect()
+}
+
+// whether a kind of game lacks the command these words name
+fn lacks<'w, K: GameKind>(words: impl Iterator<Item = &'w str> + Clone) -> bool {
+    (K::LACKS.iter()).any(|lacked| {
+        let mut words = words.clone();
+        lacked.split(' ').all(|word| words.next() == Some(word))
+    })
+}
+
 impl<K: GameKind, const LEAN: bool> Session<K, LEAN>
 where
     endgame::Arm<LEAN>: Arms<K::Moves>,
@@ -2322,7 +2351,7 @@ where
         // both come back to this one
         let none = std::sync::Arc::new(klv::Klv::<kwg::Node24>::empty()?);
         let (events, inbox) = std::sync::mpsc::channel();
-        Ok(Self {
+        let mut session = Self {
             game_config: std::sync::Arc::clone(game_config),
             spare_state: Default::default(),
             played_line: String::new(),
@@ -2453,7 +2482,12 @@ where
                 Vec::new(),
                 Vec::new(),
             ),
-        })
+        };
+        if !K::TAKES_GRAPH {
+            let none = kwg::Kwg::from_bytes_alloc(kwg::EMPTY_KBWG_BYTES)?;
+            session.use_kwg("", std::sync::Arc::new(none))?;
+        }
+        Ok(session)
     }
 
     // a line's words, split from line, read as the command they are, with the
@@ -2530,6 +2564,13 @@ where
     ) -> error::Returns<Option<Command>> {
         let mut commands =
             (self.commands.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        if lacks::<K>(words.iter().map(String::as_str)) {
+            let what = format!("unrecognized subcommand '{}'", words[0]);
+            let refused = commands.error(clap::error::ErrorKind::InvalidSubcommand, what);
+            let text = refused.to_string();
+            let text = text.strip_prefix("error: ").unwrap_or(&text);
+            return Err(text.trim_end().to_string().into());
+        }
         match commands::parse_with_runs(&mut commands, words, runs) {
             Ok(read) => Ok(Some(read)),
             Err(commands::Refused::Help(text)) => {
@@ -11515,7 +11556,7 @@ pub mod tests {
             None,
             std::sync::Arc::new(rules),
             printer,
-            commands::shared_commands(),
+            commands::shared_commands::<Words>(),
         )
         .unwrap();
         session
@@ -12726,7 +12767,7 @@ pub mod tests {
             None,
             std::sync::Arc::new(rules),
             None,
-            commands::shared_commands(),
+            commands::shared_commands::<Words>(),
         )
         .unwrap();
         session
@@ -14360,7 +14401,7 @@ pub mod tests {
             None,
             std::sync::Arc::new(rules),
             None,
-            commands::shared_commands(),
+            commands::shared_commands::<Words>(),
         )
         .unwrap();
         session
@@ -19004,7 +19045,7 @@ pub mod tests {
             GcgSource::Web(url) => ("web", url),
             GcgSource::File(path) => ("file", std::path::Path::new(&path).display().to_string()),
         };
-        let commands = &mut super::commands::shell_commands();
+        let commands = &mut super::commands::shell_commands::<Words>();
         let mut source = |line: &str| {
             let words = format!("gcg load {line}");
             let words = words.split(' ').map(String::from).collect::<Vec<_>>();

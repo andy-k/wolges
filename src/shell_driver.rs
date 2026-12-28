@@ -217,7 +217,7 @@ where
                 }
                 write_help(
                     &mut session.out(),
-                    shell_session::COMMANDS,
+                    &shell_session::help_rows::<K>(),
                     word.as_deref(),
                     width,
                 )?;
@@ -424,9 +424,9 @@ where
 // each row wrapped at its spaces to width columns, its later lines indented
 // two, a word longer than a line on a line of its own; unwrapped where the
 // width is zero (not a terminal)
-pub fn write_help(
+pub fn write_help<'h>(
     out: &mut impl Write,
-    sections: &[(&str, &[(&str, &str)])],
+    sections: &[(&str, impl AsRef<[(&'h str, &'h str)]>)],
     word: Option<&str>,
     width: usize,
 ) -> error::Returns<()> {
@@ -434,7 +434,7 @@ pub fn write_help(
     let mut found = false;
     for (heading, commands) in sections {
         let mut headed = false;
-        for (command, what) in *commands {
+        for (command, what) in commands.as_ref() {
             let what = shell_session::help_text(what);
             if let Some(lower) = &lower
                 && !command.to_lowercase().contains(lower)
@@ -606,7 +606,7 @@ where
         rules,
         parts,
     } = options;
-    let commands = shell_session::commands::shared_commands();
+    let commands = shell_session::commands::shared_commands::<K>();
     let mut rl = rlhelper::new_rl_editor(
         std::sync::Arc::clone(&commands),
         shell_session::commands::SHORT_FORMS,
