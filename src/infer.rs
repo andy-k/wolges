@@ -3519,11 +3519,69 @@ impl ReplySums {
         let n = i128::from(deals);
         Reply {
             mean: self.equity as f64 / deals as f64 / scale,
-            variance: (n * self.squares - self.equity * self.equity) as f64
-                / (deals as f64 * deals as f64)
+            variance: match n.checked_mul(self.squares) {
+                Some(squares) => (squares - self.equity * self.equity) as f64,
+                None => n as f64 * self.squares as f64 - (self.equity as f64).powi(2),
+            } / (deals as f64 * deals as f64)
                 / (scale * scale),
             bingo: self.bingos as f64 / deals as f64,
         }
+    }
+}
+
+// whether a u64 counts every deal of k of n tiles
+fn counts_deals(n: usize, k: usize) -> bool {
+    (0..k)
+        .try_fold(1u64, |c, i| {
+            Some(c.checked_mul((n - i) as u64)? / (i + 1) as u64)
+        })
+        .is_some()
+}
+
+// a reply to a rack that holds the kept tiles, of a pool with more deals than
+// a u64 counts: as reply_sums sums it, in floats
+fn reply_in_floats(
+    lat: &census::MultisetLattice,
+    (sheet, leave): (&[i32], &[i32]),
+    ReplyTallies { pool, kept }: ReplyTallies<'_>,
+    scratch: &mut WeighScratch,
+) -> Reply {
+    let left = scratch.begin(pool, &MoveTiles::Placed(kept), lat.rack_size());
+    let WeighScratch {
+        avail,
+        cap,
+        cur,
+        rack,
+        ..
+    } = scratch;
+    let choose =
+        |n: u8, k: u8| (0..k).fold(1.0, |ways, i| ways * f64::from(n - i) / f64::from(i + 1));
+    let (mut deals, mut equity, mut squares, mut bingos) = (0.0, 0.0, 0.0, 0.0);
+    each_tally_of_size(avail, cap, 0, left, cur, &mut |drawn| {
+        for (r, (&d, &k)) in rack.iter_mut().zip(drawn.iter().zip(kept)) {
+            *r = d + k;
+        }
+        let ways = (avail.iter().zip(drawn))
+            .map(|(&n, &k)| choose(n, k))
+            .product::<f64>();
+        let rank = lat.rank_in_lattice(rack) as usize;
+        let mut best = census::best_equity_of(lat, sheet, leave, rack).raw();
+        if best < i32::MIN / 8 {
+            best = leave[rank];
+        }
+        let best = f64::from(best) / f64::from(equity::SCALE);
+        deals += ways;
+        equity += ways * best;
+        squares += ways * best * best;
+        if sheet[rank] > 0 {
+            bingos += ways;
+        }
+    });
+    let mean = equity / deals;
+    Reply {
+        mean,
+        variance: squares / deals - mean * mean,
+        bingo: bingos / deals,
     }
 }
 
@@ -3820,7 +3878,12 @@ pub fn reply_to<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     };
     tally.clear();
     tally.resize(num_letters, 0);
+    let counted = counts_deals(pool_size, rack_size);
     if kept.is_empty() {
+        if !counted {
+            let tallies = ReplyTallies { pool, kept: tally };
+            return Ok(Some(reply_in_floats(lat, (sheet, leave), tallies, weigh)));
+        }
         return Ok(Some(reply_holding(tally)?));
     }
     for i in 0..kept.len() {
@@ -3839,7 +3902,17 @@ pub fn reply_to<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
         threads.min(kept.len())
     };
     kept_sums.clear();
-    if workers > 1 {
+    let mut replied = Vec::new();
+    if !counted {
+        for i in 0..kept.len() {
+            tally.iter_mut().for_each(|c| *c = 0);
+            for &tile in kept.leave(i) {
+                tally[tile as usize] += 1;
+            }
+            let tallies = ReplyTallies { pool, kept: tally };
+            replied.push(reply_in_floats(lat, (sheet, leave), tallies, weigh));
+        }
+    } else if workers > 1 {
         // each leave's sums on whichever thread takes it, each on one thread:
         // the sums are exact, so the replies are the same in any order
         if replies.len() < workers {
@@ -3906,9 +3979,8 @@ pub fn reply_to<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
             )?);
         }
     }
-    let (mut weight, mut mean, mut square, mut bingo) = (0.0, 0.0, 0.0, 0.0);
     for (i, sums) in kept_sums.iter().enumerate() {
-        let (n, w) = (kept.leave(i).len(), kept.weight(i));
+        let n = kept.leave(i).len();
         let deals = binom(pool_size - n, rack_size - n);
         if sums.deals != deals {
             return_error!(format!(
@@ -3916,7 +3988,11 @@ pub fn reply_to<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
                 sums.deals
             ));
         }
-        let reply = sums.reply(deals);
+        replied.push(sums.reply(deals));
+    }
+    let (mut weight, mut mean, mut square, mut bingo) = (0.0, 0.0, 0.0, 0.0);
+    for (i, reply) in replied.iter().enumerate() {
+        let w = kept.weight(i);
         weight += w;
         mean += w * reply.mean;
         square += w * (reply.variance + reply.mean * reply.mean);
