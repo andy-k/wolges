@@ -691,6 +691,8 @@ pub enum Sim {
     Against(Held),
     Show {
         n: usize,
+        #[arg(long, help = "each mean's standard error beside it")]
+        errors: bool,
     },
     Fresh {
         iterations: u64,

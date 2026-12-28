@@ -2005,7 +2005,10 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "sim set --plies N|end, sim set [--known TILES] [--inferred N] [--kept LEAVE WEIGHT ...]",
                 "change the sim's plies or what the opponent holds, its results kept",
             ),
-            ("sim show N", "show the sim's N best candidates"),
+            (
+                "sim show N [--errors]",
+                "show the sim's N best candidates; with --errors, each mean's standard error beside it",
+            ),
             (
                 "sim fresh ITERS",
                 "run the candidates still running, and no others, ITERS more iterations unpruned, then list them best first by what those iterations alone found",
