@@ -2152,6 +2152,12 @@ mod tests {
     use wolges::{board_layout, build};
 
     #[test]
+    #[inline]
+    fn the_command_line_is_sound() {
+        <super::Cli as clap::CommandFactory>::command().debug_assert();
+    }
+
+    #[test]
     fn study_plays_its_games_under_every_rules() {
         let mut words = [
             "AE", "AI", "AN", "AR", "AS", "AT", "EA", "EN", "ER", "ES", "ET", "IN", "IS", "IT",

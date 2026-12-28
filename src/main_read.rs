@@ -3477,6 +3477,12 @@ mod tests {
 
     #[test]
     #[inline]
+    fn the_command_line_is_sound() {
+        <super::Cli as clap::CommandFactory>::command().debug_assert();
+    }
+
+    #[test]
+    #[inline]
     fn overflow_changes_nothing_in_a_wmp3() {
         let dir = format!(
             "{}/target/make_wmp-{}",

@@ -773,6 +773,12 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[inline]
+    fn the_command_line_is_sound() {
+        <super::Cli<super::Words> as clap::CommandFactory>::command().debug_assert();
+    }
+
     // one seed plays the same games twice: the positions harvested once the
     // bag is empty the same, line for line
     #[test]
