@@ -19,11 +19,12 @@ use std::str::FromStr;
 
 use super::game_args;
 use super::leave_shared::{
-    BulkGenerator, CompareMoveGenerator, GameRng, RunSeed, boxed_stdout_or_stderr,
-    claim_output_path, compare_hasty_params, lexicon_holds, make_reader, make_writer, read_klv,
-    read_kwg, run_stamp, seed_or_random, use_writer, write_whole, write_whole_by,
+    GameRng, RunSeed, boxed_stdout_or_stderr, claim_output_path, compare_hasty_params,
+    lexicon_holds, make_reader, make_writer, read_klv, read_kwg, run_stamp, seed_or_random,
+    use_writer, write_whole, write_whole_by,
 };
 use super::move_picker::{BotArgs, BotChallenge, BotTables, EndPicker, PlayerPicker, picker_name};
+use super::movegen::BestMove;
 use super::streams::{Streams, census_mix64};
 
 static BASE62: &[u8; 62] = b"\
@@ -31,6 +32,9 @@ static BASE62: &[u8; 62] = b"\
 ABCDEFGHIJKLMNOPQRSTUVWXYZ\
 abcdefghijklmnopqrstuvwxyz\
 ";
+
+// the words' walk for one best move
+type Bulk = <movegen::KurniaMoveGenerator as movegen::Moves>::Best;
 
 type KlvPair = (
     std::sync::Arc<klv::Klv<kwg::Node24>>,
@@ -1849,7 +1853,7 @@ fn generate_autoplay_logs<
                     undersampling_remediation_submission: &undersampling_remediation_submission,
                 };
                 let mut game_id = String::with_capacity(8);
-                let mut move_generator = BulkGenerator::new(&game_config, lean);
+                let mut move_generator = Bulk::new(&game_config, lean);
                 let mut game_state = game_state::GameState::new(&game_config);
                 let mut cur_rack_as_vec = if SUMMARIZE {
                     Vec::with_capacity(game_config.rack_size() as usize)
@@ -2090,7 +2094,7 @@ fn generate_autoplay_logs<
                                 &undersampled_thread_racks[chosen_undersampled_thread_rack_index],
                             );
 
-                            move_generator.gen_moves_unfiltered(&movegen::GenMovesParams {
+                            let play = move_generator.best(&movegen::GenMovesParams {
                                 board_snapshot,
                                 rack: &sample_rack_buf,
                                 max_gen: 1,
@@ -2100,7 +2104,6 @@ fn generate_autoplay_logs<
                                 pass_policy: movegen::PassPolicy::OnlyWhenForced,
                                 dynamic_leaves: None,
                             })?;
-                            let play = &move_generator.plays()[0];
 
                             pool_one(
                                 &mut worker.full_rack_map,
@@ -2134,7 +2137,7 @@ fn generate_autoplay_logs<
                             }
                         }
 
-                        move_generator.gen_moves_unfiltered(&movegen::GenMovesParams {
+                        let play = move_generator.best(&movegen::GenMovesParams {
                             board_snapshot,
                             rack: cur_rack,
                             max_gen: 1,
@@ -2143,8 +2146,6 @@ fn generate_autoplay_logs<
                             dynamic_leaves: None,
                         })?;
 
-                        let plays = move_generator.plays();
-                        let play = &plays[0];
                         if WRITE_LOGS {
                             cur_rack_ser.clear();
                             for &tile in cur_rack.iter() {
@@ -2554,7 +2555,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                 let seed = seed.clone();
                 std::thread::Builder::new().spawn_scoped(s, move || -> error::Returns<()> {
                     let graphs = vocab;
-                    let mut move_generator = BulkGenerator::new(&game_config, lean);
+                    let mut move_generator = Bulk::new(&game_config, lean);
                     let mut game_state = game_state::GameState::new(&game_config);
                     let alphabet = game_config.alphabet();
                     let num_letters = alphabet.len() as usize;
@@ -2637,18 +2638,15 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                                 for i in start..(start + block).min(forced_len) {
                                     let rack =
                                         &forced_racks[(i % forced_racks.len() as u64) as usize];
-                                    move_generator.gen_moves_unfiltered(
-                                        &movegen::GenMovesParams {
-                                            board_snapshot: &board_snapshot,
-                                            rack,
-                                            max_gen: 1,
-                                            num_exchanges_by_this_player: 0,
-                                            pass_policy: movegen::PassPolicy::OnlyWhenForced,
-                                            dynamic_leaves: None,
-                                        },
-                                    )?;
-                                    let millipoints =
-                                        i64::from(move_generator.plays()[0].equity.raw());
+                                    let best = move_generator.best(&movegen::GenMovesParams {
+                                        board_snapshot: &board_snapshot,
+                                        rack,
+                                        max_gen: 1,
+                                        num_exchanges_by_this_player: 0,
+                                        pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                                        dynamic_leaves: None,
+                                    })?;
+                                    let millipoints = i64::from(best.equity.raw());
                                     pool_one(&mut worker.full_rack_map, rack, millipoints);
                                     completed_samples
                                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2708,7 +2706,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                                             if failure.is_some() {
                                                 return;
                                             }
-                                            if let Err(e) = move_generator.gen_moves_unfiltered(
+                                            let best = match move_generator.best(
                                                 &movegen::GenMovesParams {
                                                     board_snapshot: &board_snapshot,
                                                     rack: rack_bytes,
@@ -2719,11 +2717,13 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                                                     dynamic_leaves: None,
                                                 },
                                             ) {
-                                                failure = Some(e);
-                                                return;
-                                            }
-                                            let millipoints =
-                                                i64::from(move_generator.plays()[0].equity.raw());
+                                                Ok(best) => best,
+                                                Err(e) => {
+                                                    failure = Some(e);
+                                                    return;
+                                                }
+                                            };
+                                            let millipoints = i64::from(best.equity.raw());
                                             pool_one(thread_map, rack_bytes, millipoints);
                                             completed_samples
                                                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2749,7 +2749,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                                     &arc_klv1
                                 },
                             );
-                            move_generator.gen_moves_unfiltered(&movegen::GenMovesParams {
+                            let play = move_generator.best(&movegen::GenMovesParams {
                                 board_snapshot: &board_snapshot,
                                 rack: &game_state.current_player().rack,
                                 max_gen: 1,
@@ -2760,7 +2760,6 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                                 dynamic_leaves: None,
                             })?;
 
-                            let play = &move_generator.plays()[0];
                             game_state.play(&game_config, &mut rng, &play.play)?;
                             let game_ended =
                                 game_state.check_game_ended(&game_config, &mut final_scores)?;
@@ -3725,7 +3724,7 @@ struct CensusParams {
 struct CensusWorker {
     game_state: game_state::GameState,
     move_generator: movegen::KurniaMoveGenerator,
-    game_generator: BulkGenerator, // the games' top plays
+    game_generator: Bulk, // the games' top plays
     sheet: Vec<i32>,
     blank_deltas: Vec<(u8, i32)>,
     num_board: Vec<i64>,
@@ -3826,17 +3825,15 @@ fn census_board<N: kwg::Node + Sync + Send>(
                     cg.klv1
                 },
             );
-            w.game_generator
-                .gen_moves_unfiltered(&movegen::GenMovesParams {
-                    board_snapshot,
-                    rack: &w.game_state.current_player().rack,
-                    max_gen: 1,
-                    num_exchanges_by_this_player: w.game_state.current_player().num_exchanges,
-                    pass_policy: movegen::PassPolicy::OnlyWhenForced,
-                    dynamic_leaves: None,
-                })?;
-            w.game_state
-                .play(game_config, &mut rng, &w.game_generator.plays()[0].play)?;
+            let play = w.game_generator.best(&movegen::GenMovesParams {
+                board_snapshot,
+                rack: &w.game_state.current_player().rack,
+                max_gen: 1,
+                num_exchanges_by_this_player: w.game_state.current_player().num_exchanges,
+                pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                dynamic_leaves: None,
+            })?;
+            w.game_state.play(game_config, &mut rng, &play.play)?;
             let ended = w
                 .game_state
                 .check_game_ended(game_config, &mut w.final_scores)?;
@@ -4683,7 +4680,7 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
         workers.push(CensusWorker {
             game_state: game_state::GameState::new(&game_config),
             move_generator: movegen::KurniaMoveGenerator::new(&game_config),
-            game_generator: BulkGenerator::new(&game_config, lean),
+            game_generator: Bulk::new(&game_config, lean),
             sheet: lat.dense(census::UNPLAYABLE.raw())?,
             blank_deltas: Vec::new(),
             num_board: vec![0i64; lo],
@@ -6424,7 +6421,7 @@ struct WinpctTables<'a, N: kwg::Node, L: kwg::Node> {
 #[inline]
 fn winpct_play_game<N: kwg::Node, L: kwg::Node>(
     tables: WinpctTables<'_, N, L>,
-    move_generator: &mut BulkGenerator,
+    move_generator: &mut Bulk,
     game_state: &mut game_state::GameState,
     rng: &mut GameRng,
     snapshots: &mut Vec<(usize, usize, usize, usize, i32)>,
@@ -6451,7 +6448,7 @@ fn winpct_play_game<N: kwg::Node, L: kwg::Node>(
         ));
         let board_snapshot =
             movegen::BoardSnapshot::new(&game_state.board_tiles, game_config, graphs, arc_klv);
-        move_generator.gen_moves_unfiltered(&movegen::GenMovesParams {
+        let play = move_generator.best(&movegen::GenMovesParams {
             board_snapshot: &board_snapshot,
             rack: &game_state.current_player().rack,
             max_gen: 1,
@@ -6459,8 +6456,7 @@ fn winpct_play_game<N: kwg::Node, L: kwg::Node>(
             pass_policy: movegen::PassPolicy::OnlyWhenForced,
             dynamic_leaves: None,
         })?;
-        let play = &move_generator.plays()[0].play;
-        game_state.play(game_config, rng, play)?;
+        game_state.play(game_config, rng, &play.play)?;
         match game_state.check_game_ended(game_config, final_scores)? {
             game_state::CheckGameEnded::NotEnded => {}
             _ => break,
@@ -6518,7 +6514,7 @@ fn generate_winpct_table<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>
                     next: &next_game,
                     end: num_games,
                 };
-                let mut move_generator = BulkGenerator::new(&game_config, lean);
+                let mut move_generator = Bulk::new(&game_config, lean);
                 let mut game_state = game_state::GameState::new(&game_config);
                 let mut final_scores = vec![0i32; game_config.num_players() as usize];
                 let mut acc = win_pct::WinPctAccumulator::new();
@@ -6660,7 +6656,7 @@ fn generate_winpct_eval<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                     next: &next_game,
                     end: num_games,
                 };
-                let mut move_generator = BulkGenerator::new(&game_config, lean);
+                let mut move_generator = Bulk::new(&game_config, lean);
                 let mut game_state = game_state::GameState::new(&game_config);
                 let mut final_scores = vec![0i32; game_config.num_players() as usize];
                 let mut snapshots = Vec::<(usize, usize, usize, usize, i32)>::new();
@@ -8155,7 +8151,7 @@ fn harvest_boards_impl<N: kwg::Node, L: kwg::Node, const LEAN: bool>(
     let mut ticked = 0u64;
     let alphabet = game_config.alphabet();
     let board_layout = game_config.board_layout();
-    let mut generator = CompareMoveGenerator::<LEAN>::new(&game_config);
+    let mut generator = Bulk::new(&game_config, LEAN);
     let mut game_state = game_state::GameState::new(&game_config);
     let mut final_scores = vec![0i32; game_config.num_players() as usize];
     let mut out = std::io::BufWriter::new(make_writer(out_path)?);
@@ -8199,7 +8195,7 @@ fn harvest_boards_impl<N: kwg::Node, L: kwg::Node, const LEAN: bool>(
                 &board_snapshot,
                 game_state.current_player(),
             ))?;
-            game_state.play(&game_config, &mut rng, play)?;
+            game_state.play(&game_config, &mut rng, &play.play)?;
             ply += 1;
             if stride.is_some_and(|stride| ply.is_multiple_of(stride.get())) {
                 fen(&mut out, &game_state.board_tiles)?;
@@ -8468,9 +8464,9 @@ impl<N: kwg::Node, L: kwg::Node> HastyCompare<'_, N, L> {
         }
     }
 
-    fn tail<const LEAN: bool>(
+    fn tail(
         &self,
-        generator: &mut CompareMoveGenerator<LEAN>,
+        generator: &mut Bulk,
         state: &mut game_state::GameState,
         rng: &mut GameRng,
         first: &movegen::Play,
@@ -8483,16 +8479,16 @@ impl<N: kwg::Node, L: kwg::Node> HastyCompare<'_, N, L> {
         loop {
             let board = self.board(state, state.turn as usize ^ swapped);
             let params = compare_hasty_params(&board, state.current_player());
-            let play = generator.best(&params)?;
+            let play = &generator.best(&params)?.play;
             if let Some(result) = self.step(state, rng, play, &mut turns, swapped)? {
                 return Ok(result);
             }
         }
     }
 
-    fn pair<const LEAN: bool>(
+    fn pair(
         &self,
-        generator: &mut CompareMoveGenerator<LEAN>,
+        generator: &mut Bulk,
         state: &mut game_state::GameState,
         mirrored: &mut game_state::GameState,
         rng: &mut GameRng,
@@ -8506,7 +8502,7 @@ impl<N: kwg::Node, L: kwg::Node> HastyCompare<'_, N, L> {
             // while both players pick the same play, the board, racks, and RNG
             // stay in step. The leave tables also agree once the bag empties.
             let result = if self.same_leaves || state.bag.is_empty() {
-                let play = generator.best(&params)?;
+                let play = &generator.best(&params)?.play;
                 self.step(state, rng, play, &mut turns, 0)?
             } else {
                 let [first, second] =
@@ -8801,7 +8797,7 @@ where
                     next: &claimed_pairs,
                     end: num_game_pairs,
                 };
-                let mut generator = CompareMoveGenerator::<LEAN>::new(&game_config);
+                let mut generator = Bulk::new(&game_config, LEAN);
                 let mut paired = movegen::PairedHasty::default();
                 let mut filtered_movegen =
                     bots.each_ref().map(|bot| bot.gen_moves(&game_config, kwg));
@@ -8977,7 +8973,7 @@ where
                                         &board_snapshot,
                                         game_state.current_player(),
                                     );
-                                    generator.best(&params)?
+                                    &generator.best(&params)?.play
                                 } else {
                                     let last =
                                         last_play.as_ref().map(|play| move_picker::LastMove {
@@ -8988,7 +8984,7 @@ where
                                     #[cfg(not(target_family = "wasm"))]
                                     driver.pick_a_move_after_with_preempty(
                                         filtered_movegen,
-                                        &mut generator.general,
+                                        generator.moves(),
                                         &board_snapshot,
                                         &game_state,
                                         &game_state.current_player().rack,
@@ -8997,14 +8993,14 @@ where
                                     #[cfg(target_family = "wasm")]
                                     driver.pick_a_move_after(
                                         filtered_movegen,
-                                        &mut generator.general,
+                                        generator.moves(),
                                         &board_snapshot,
                                         &game_state,
                                         &game_state.current_player().rack,
                                         (last, &mut next_carried),
                                     )?;
                                     std::mem::swap(&mut carried[player], &mut next_carried);
-                                    &generator.general.plays[0].play
+                                    &generator.moves().plays[0].play
                                 };
                                 put_back[player].clear();
                                 if let movegen::Play::Exchange { tiles } = play {

@@ -4,10 +4,9 @@ use super::infer::{
     InferSheet, LnBinom, MoveTiles, SpellTables, WeighScratch, fuzz_ln_weight, infer_sheet_for,
     move_tiles_and_value, weigh_racks,
 };
-use super::leave_shared::{
-    BulkGenerator, GameRng, RunSeed, boxed_stdout_or_stderr, seed_or_random,
-};
+use super::leave_shared::{GameRng, RunSeed, boxed_stdout_or_stderr, seed_or_random};
 use super::move_picker::{PlayerParams, PlayerPicker, picker_name, player_picker};
+use super::movegen::BestMove;
 use super::streams::{Streams, census_mix64};
 use super::{
     census, equity, error, flags, game_config, game_state, klv, kwg, move_filter, move_picker,
@@ -236,7 +235,7 @@ pub fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Sen
                 let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
                 // the watcher's and the hasty mover's moves, only their top
                 // plays
-                let mut top_generator = BulkGenerator::new(game_config, lean);
+                let mut top_generator = movegen::BulkGenerator::<movegen::KurniaMoveGenerator>::new(game_config, lean);
                 let mut filtered_movegen = move_filter::GenMoves::Unfiltered;
                 let mut driver: move_picker::MovePicker<N, L> = player_picker(
                     mover,
@@ -290,7 +289,7 @@ pub fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Sen
                     loop {
                         let is_mover = game_state.turn == 0;
                         let board_snapshot = movegen::BoardSnapshot::new(&game_state.board_tiles, game_config, graphs, klv);
-                        let plays = if !is_mover || matches!(driver, move_picker::MovePicker::Hasty) {
+                        let best = if !is_mover || matches!(driver, move_picker::MovePicker::Hasty) {
                             let gen_params = movegen::GenMovesParams {
                                 board_snapshot: &board_snapshot,
                                 rack: &game_state.current_player().rack,
@@ -301,8 +300,7 @@ pub fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Sen
                                 pass_policy: movegen::PassPolicy::OnlyWhenForced,
                                 dynamic_leaves: None,
                             };
-                            top_generator.gen_moves_unfiltered(&gen_params)?;
-                            top_generator.plays()
+                            top_generator.best(&gen_params)?
                         } else {
                             if let move_picker::MovePicker::Simmer(simmer_driver) = &mut driver {
                                 // https://doi.org/10.1145/2714064.2660195
@@ -324,14 +322,14 @@ pub fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Sen
                                 &game_state,
                                 &game_state.current_player().rack,
                             )?;
-                            &move_generator.plays
+                            &move_generator.plays[0]
                         };
                         let play = match &mut play {
                             Some(play) => {
-                                play.clone_from(&plays[0].play);
+                                play.clone_from(&best.play);
                                 &*play
                             }
-                            None => &*play.insert(plays[0].play.clone()),
+                            None => &*play.insert(best.play.clone()),
                         };
                         // the moves an inference serves: tiles are left in the
                         // bag after the move's own draw (an exchange leaves

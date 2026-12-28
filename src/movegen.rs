@@ -12187,6 +12187,8 @@ pub enum PoolPass<'f> {
 pub trait Moves: Sized + Send + 'static {
     type Scorer: play_scorer::Scores;
 
+    type Best: BestMove<Self>;
+
     fn new_in(game_config: &game_config::GameConfig) -> Self;
 
     fn new_within(
@@ -12334,10 +12336,155 @@ pub trait Moves: Sized + Send + 'static {
     }
 }
 
+// a rack's best move, by the fastest walk a game has, for a program that asks
+// for it over and over: the move gen_best gives for the same params, max_gen 1
+pub trait BestMove<M: Moves>: Sized {
+    fn new(game_config: &game_config::GameConfig, lean: bool) -> Self;
+
+    // the generator itself
+    fn moves(&mut self) -> &mut M;
+
+    fn best<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        params: &GenMovesParams<'_, N, L>,
+    ) -> error::Returns<&ValuedMove>;
+
+    // the best by each of two leave tables, the first of them the board's
+    fn best_for_two<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        params: &GenMovesParams<'_, N, L>,
+        leaves: klv::LeavePair<'_, L>,
+        _: &mut PairedHasty,
+    ) -> error::Returns<[Play; 2]> {
+        let first = self.best(params)?.play.clone();
+        let board = params.board_snapshot;
+        let second = self.best(&GenMovesParams {
+            board_snapshot: &BoardSnapshot::new(
+                board.board_tiles,
+                board.game_config,
+                board.vocab,
+                leaves.table(1),
+            ),
+            pass_policy: params.pass_policy.clone(),
+            dynamic_leaves: params.dynamic_leaves.clone(),
+            ..*params
+        })?;
+        Ok([first, second.play.clone()])
+    }
+}
+
+const NO_MOVE: &str = "the generator listed no move";
+
+// any game's best move, by gen_best
+pub struct ByGenBest<M> {
+    lean: bool,
+    moves: M,
+}
+
+impl<M: Moves> BestMove<M> for ByGenBest<M> {
+    fn new(game_config: &game_config::GameConfig, lean: bool) -> Self {
+        Self {
+            lean,
+            moves: M::new_in(game_config),
+        }
+    }
+
+    #[inline(always)]
+    fn moves(&mut self) -> &mut M {
+        &mut self.moves
+    }
+
+    #[inline]
+    fn best<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        params: &GenMovesParams<'_, N, L>,
+    ) -> error::Returns<&ValuedMove> {
+        if self.lean {
+            self.moves.gen_best::<true, N, L>(params, None)?;
+        } else {
+            self.moves.gen_best::<false, N, L>(params, None)?;
+        }
+        Ok(self.moves.plays().first().ok_or(NO_MOVE)?)
+    }
+}
+
+// words' best move: on the default arm by the inline buffers for a 225- or
+// 441-square board, else by the general generator; on the lean arm by the lean
+// walk made at compile time (the arms' moves are the same, harvest-boards
+// --digest)
+pub struct BulkGenerator<M = KurniaMoveGenerator> {
+    lean: bool,
+    general: M,
+    inline_15: Option<InlineGenerator<225>>,
+    inline_21: Option<InlineGenerator<441>>,
+}
+
+impl<G: LaneBits + 'static, const JUMPS: bool, const ANY_SIDE: bool>
+    BestMove<KurniaMoveGenerator<G, JUMPS, ANY_SIDE>>
+    for BulkGenerator<KurniaMoveGenerator<G, JUMPS, ANY_SIDE>>
+{
+    fn new(game_config: &game_config::GameConfig, lean: bool) -> Self {
+        Self {
+            lean,
+            general: Moves::new_in(game_config),
+            inline_15: (!lean)
+                .then(|| InlineGenerator::try_new(game_config).ok())
+                .flatten(),
+            inline_21: (!lean)
+                .then(|| InlineGenerator::try_new(game_config).ok())
+                .flatten(),
+        }
+    }
+
+    #[inline(always)]
+    fn moves(&mut self) -> &mut KurniaMoveGenerator<G, JUMPS, ANY_SIDE> {
+        &mut self.general
+    }
+
+    #[inline]
+    fn best<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        params: &GenMovesParams<'_, N, L>,
+    ) -> error::Returns<&ValuedMove> {
+        let plays = if self.lean {
+            self.general.gen_moves_unfiltered_lean(params)?;
+            &self.general.plays
+        } else if let Some(g) = &mut self.inline_15 {
+            g.gen_moves_unfiltered(params)?;
+            &g.plays
+        } else if let Some(g) = &mut self.inline_21 {
+            g.gen_moves_unfiltered(params)?;
+            &g.plays
+        } else {
+            self.general.gen_moves_unfiltered(params)?;
+            &self.general.plays
+        };
+        Ok(plays.first().ok_or(NO_MOVE)?)
+    }
+
+    // one walk for both
+    #[inline]
+    fn best_for_two<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        params: &GenMovesParams<'_, N, L>,
+        leaves: klv::LeavePair<'_, L>,
+        pair: &mut PairedHasty,
+    ) -> error::Returns<[Play; 2]> {
+        if let Some(g) = &mut self.inline_15 {
+            g.gen_best_moves_for_two_leaves(params, leaves, pair, false)
+        } else if let Some(g) = &mut self.inline_21 {
+            g.gen_best_moves_for_two_leaves(params, leaves, pair, false)
+        } else {
+            (self.general).gen_best_moves_for_two_leaves(params, leaves, pair, self.lean)
+        }
+    }
+}
+
 impl<G: LaneBits + 'static, const JUMPS: bool, const ANY_SIDE: bool> Moves
     for KurniaMoveGenerator<G, JUMPS, ANY_SIDE>
 {
     type Scorer = play_scorer::PlayScorer;
+    type Best = BulkGenerator<Self>;
 
     #[inline(always)]
     fn new_in(game_config: &game_config::GameConfig) -> Self {
@@ -28138,6 +28285,105 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn a_bulk_generator_plays_as_the_general_generator_does_on_either_arm() {
+            // three whole games on the standard board with a few words: each
+            // turn the bulk generator's play (the inline buffers on the
+            // default arm, the lean walk made at compile time on the lean arm)
+            // is the general generator's, on the same arm
+            let game_config = game_config::make_english_game_config();
+            let mut words = [
+                "AE", "AI", "AN", "AR", "AS", "AT", "EA", "EN", "ER", "ES", "ET", "IN", "IS", "IT",
+                "NA", "NE", "NO", "ON", "OR", "OS", "RE", "SO", "TA", "TE", "TI", "TO", "ANT",
+                "ATE", "EAT", "EON", "ERA", "ETA", "ION", "ITS", "NET", "NIT", "NOR", "NOT", "ONE",
+                "ORE", "RAN", "RAT", "ROE", "SAT", "SEA", "SET", "SIT", "TAN", "TEA", "TEN", "TIE",
+                "TIN", "TOE", "TON", "NOTE", "RAIN", "RATE", "REST", "SEAT", "STAR", "TEAR",
+                "TONE", "STONE", "TEARS",
+            ]
+            .iter()
+            .map(|word| word.bytes().map(|c| c - b'A' + 1).collect::<Vec<u8>>()[..].into())
+            .collect::<Vec<bites::Bites>>();
+            words.sort_unstable();
+            let kwg = std::sync::Arc::new(
+                kwg::kbwg_from_bytes_alloc(
+                    build::build(
+                        build::BuildContent::Gaddawg,
+                        build::BuildLayout::Wolges,
+                        build::BuildOrder::Sorted,
+                        &words,
+                    )
+                    .unwrap()
+                    .to_vec(),
+                    false,
+                )
+                .unwrap(),
+            );
+            let klv = klv::Klv::<kwg::Node24>::empty().unwrap();
+            for (game_config, lean) in [
+                (&game_config, false),
+                (&game_config, true),
+                (&game_config::make_super_english_game_config(), false),
+            ] {
+                let graphs = Vocab::new(
+                    game_config,
+                    &kwg,
+                    if lean {
+                        Tables::RackLengths
+                    } else {
+                        Tables::Anagrams
+                    },
+                )
+                .unwrap();
+                let mut bulk = BulkGenerator::<KurniaMoveGenerator>::new(game_config, lean);
+                let inline = [bulk.inline_15.is_some(), bulk.inline_21.is_some()];
+                let squares = game_config.board_layout().dim().rows == 15;
+                assert_eq!(inline, [!lean && squares, !lean && !squares]);
+                let mut general = KurniaMoveGenerator::new(game_config);
+                let mut turns = 0;
+                for seed in 0..3u64 {
+                    let mut rng =
+                        <rand_xoshiro::Xoshiro256PlusPlus as rand::SeedableRng>::seed_from_u64(
+                            seed,
+                        );
+                    let mut game_state = crate::game_state::GameState::new(game_config);
+                    game_state.reset_and_draw_tiles(game_config, &mut rng);
+                    let mut final_scores = vec![0; 2];
+                    loop {
+                        let board_snapshot =
+                            BoardSnapshot::new(&game_state.board_tiles, game_config, &graphs, &klv);
+                        let params = GenMovesParams {
+                            board_snapshot: &board_snapshot,
+                            rack: &game_state.current_player().rack,
+                            max_gen: 1,
+                            num_exchanges_by_this_player: game_state.current_player().num_exchanges,
+                            pass_policy: PassPolicy::OnlyWhenForced,
+                            dynamic_leaves: None,
+                        };
+                        general.gen_moves_unfiltered(&params).unwrap();
+                        let play = general.plays[0].play.clone();
+                        let best = bulk.best(&params).unwrap();
+                        assert!(best.play == play, "{lean} {seed} {turns}");
+                        assert!(
+                            best.equity == general.plays[0].equity,
+                            "{lean} {seed} {turns}"
+                        );
+                        turns += 1;
+                        game_state.play(game_config, &mut rng, &play).unwrap();
+                        match game_state
+                            .check_game_ended(game_config, &mut final_scores)
+                            .unwrap()
+                        {
+                            crate::game_state::CheckGameEnded::NotEnded => {
+                                game_state.next_turn().unwrap()
+                            }
+                            _ => break,
+                        }
+                    }
+                }
+                assert!(turns > 30, "{lean} {turns}");
+            }
+        }
+
+        #[test]
         #[inline]
         fn a_bag_term_adds_to_each_placement_by_the_bag_it_leaves() {
             let term = every_bag_term();
@@ -28426,7 +28672,7 @@ pub(crate) mod tests {
             let rack = parse_test_rack(gc.alphabet(), rack);
             let klv_bytes = valued_klv_bytes(&rack, |i| !sparse || i % 2 == 0);
             let klv = klv::kbwg_from_bytes_alloc(klv_bytes).unwrap();
-            let vocab_view = crate::movegen::Vocab::new(&gc, &kwg, held_tables(tables)).unwrap();
+            let vocab_view = Vocab::new(&gc, &kwg, held_tables(tables)).unwrap();
             let mut fen_parser = display::BoardFenParser::new(gc.alphabet(), gc.board_layout());
             let mut generators =
                 [klv::DENSE_LEAVES_MOST, 0].map(|dense_most| make(&gc, dense_most));
@@ -28563,7 +28809,7 @@ pub(crate) mod tests {
                 }
                 for klv in &klvs {
                     for (tables, lean) in [(Tables::Anagrams, false), (Tables::None, true)] {
-                        let vocab_view = crate::movegen::Vocab::new(gc, &kwg, tables).unwrap();
+                        let vocab_view = Vocab::new(gc, &kwg, tables).unwrap();
                         let mut generators = [klv::DENSE_LEAVES_MOST, 0].map(|dense_most| {
                             KurniaMoveGenerator::<u128, true, true, false>::new_in_dense(
                                 gc, dense_most,
@@ -28681,7 +28927,7 @@ pub(crate) mod tests {
             let mut leave = rack.clone();
             leave.sort_unstable();
             let alone = [(&leave[..], 69.0)];
-            let vocab_view = crate::movegen::Vocab::new(gc, kwg, held_tables(tables)).unwrap();
+            let vocab_view = Vocab::new(gc, kwg, held_tables(tables)).unwrap();
             let mut fen_parser = display::BoardFenParser::new(gc.alphabet(), gc.board_layout());
             for (lattice, dynamic) in lattices.iter().enumerate() {
                 for (family, klv_bytes) in [
