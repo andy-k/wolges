@@ -3076,6 +3076,8 @@ where
                     }
                 }
             }
+            // the next generation forgets this one's refusal
+            self.searcher.out_of_memory |= self.move_generator.out_of_memory();
             if !self.start_board.is_of(&self.initial_game_state.board_tiles) {
                 self.move_generator.save_board_state(&mut self.start_board);
             }
