@@ -1217,11 +1217,13 @@ impl<G: Growth> StatesDefragger<'_, G> {
                         Accepts(self.states[p].accepts),
                         self.states[p].tile,
                     );
-                    if np == 0 {
+                    dp += 4;
+                    // a next state placed right after this one is written in
+                    // its own turn, with those after it
+                    if np == 0 || self.destination[np as usize] as usize * 4 == dp {
                         break;
                     }
                     p = np as usize;
-                    dp += 4;
                 }
             }
             Ok(())
