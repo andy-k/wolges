@@ -95,10 +95,20 @@ impl Clone for GameState {
     }
 }
 
+// the error of a game whose turns without a score are past what can be counted
+#[derive(Debug)]
+pub struct NeverEnds;
+
+impl std::fmt::Display for NeverEnds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("too many turns without a score")
+    }
+}
+
+impl std::error::Error for NeverEnds {}
+
 fn one_more(turns: u16) -> error::Returns<u16> {
-    Ok(turns
-        .checked_add(1)
-        .ok_or("too many turns without a score")?)
+    Ok(turns.checked_add(1).ok_or(NeverEnds)?)
 }
 
 impl GameState {
