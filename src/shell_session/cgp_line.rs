@@ -1,10 +1,15 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{ChallengeRule, PlayerKind, Session, commands};
+use crate::game_kind::{Arms, GameKind};
+use crate::play_scorer::Scores as _;
 use crate::{cgp, display, equity, error, movegen, text};
 use std::io::Write;
 
-impl Session {
+impl<K: GameKind, const LEAN: bool> Session<K, LEAN>
+where
+    crate::endgame::Arm<LEAN>: Arms<K::Moves>,
+{
     // cgp load CGP (the rest of the line), cgp save, and cgp save FILE
     pub(super) fn cgp_command(&mut self, what: &commands::Cgp) -> error::Returns<()> {
         match what {

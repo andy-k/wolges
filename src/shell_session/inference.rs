@@ -1,6 +1,7 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{Session, infer_tables_for};
+use crate::game_kind::{Arms, GameKind, ScorerOf};
 use crate::{error, infer, inferred, text};
 use std::io::Write;
 
@@ -32,7 +33,10 @@ impl InferScratch {
     }
 }
 
-impl Session {
+impl<K: GameKind, const LEAN: bool> Session<K, LEAN>
+where
+    crate::endgame::Arm<LEAN>: Arms<K::Moves>,
+{
     // the inference of the last mover's last move, as the position shown's sim
     // and reply read it (none before the first move), made whole: its leaves'
     // weights summing to 1, and after an exchange the racks its mover may
@@ -100,7 +104,7 @@ impl Session {
                 leave => writeln!(out, "{}", alphabet.fmt_rack(leave))?,
             }
         }
-        (self.game_config).tiles_off_board_into(&self.state.board_tiles, unseen)?;
+        (self.game_config).tiles_off_board_of::<ScorerOf<K>>(&self.state.board_tiles, unseen)?;
         if !self.public_view {
             (self.game_config).take_rack(unseen, &self.state.current_player().rack)?;
         }

@@ -2,8 +2,12 @@
 
 use super::{KlvRead, Session, commands, no_leaves, rack_source};
 use crate::error;
+use crate::game_kind::{Arms, GameKind};
 
-impl Session {
+impl<K: GameKind, const LEAN: bool> Session<K, LEAN>
+where
+    crate::endgame::Arm<LEAN>: Arms<K::Moves>,
+{
     // evict kwg FILE: a word graph read before forgotten, with the shell's
     // shares of what was built of it: its vocabs, its endgame solvers, its
     // letters' runs, an ended sim's driver, the last threats question that

@@ -1,22 +1,24 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{PlayerKind, Session, commands, completed, coordinates};
+use crate::game_kind::{Arms, GameKind, ScorerOf};
 use crate::{
     display, equity, error, game_config, game_state, glance, klv, kwg, move_filter, move_picker,
     movegen, notation, opponent, sim, text,
 };
+use crate::{movegen::Moves as _, play_scorer::Scores as _};
 use std::fmt::Write as _;
 use std::io::Write;
 
-type Question = crate::threats::Threats<movegen::KurniaMoveGenerator>;
-type Room = crate::threats::ThreatsRoom<movegen::KurniaMoveGenerator>;
+type Question<M> = crate::threats::Threats<M>;
+type Room<M> = crate::threats::ThreatsRoom<M>;
 
 // the last threats question asked, weighed as far as it was: the question, the
 // tables it walks, the board it is of, whose plays they are and after what, as
 // its answer says it, and how it was asked and the position shown it was asked
 // of, so that it is asked again only to go on with it
-pub(super) struct HeldThreats {
-    question: Question,
+pub(super) struct HeldThreats<M: movegen::Moves> {
+    question: Question<M>,
     rules: std::sync::Arc<game_config::GameConfig>,
     vocab: movegen::Vocab<kwg::Node24>,
     no_leaves: std::sync::Arc<klv::Klv<kwg::Node24>>,
@@ -40,18 +42,21 @@ struct Listing {
 
 const USAGE: &str = "threats [MOVE] --count N [--square SQUARE] [--squares] [--grid] [--unseen TILES] [--seed S] [--known TILES] [--kept LEAVE WEIGHT ...], or threats show [--count N] [--square SQUARE] [--squares] [--grid]";
 
-impl HeldThreats {
+impl<M: movegen::Moves> HeldThreats<M> {
     // whether the question walks the graph at this address
     pub(super) fn walks_graph(&self, addr: usize) -> bool {
         std::ptr::from_ref(self.vocab.words()).addr() == addr
     }
 }
 
-impl Session {
+impl<K: GameKind, const LEAN: bool> Session<K, LEAN>
+where
+    crate::endgame::Arm<LEAN>: Arms<K::Moves>,
+{
     pub(super) fn sim_cut_bingo_add(
         &mut self,
-        made: &mut super::rollouts::SimBox,
-        field: &mut movegen::KurniaMoveGenerator,
+        made: &mut super::rollouts::SimBox<K::Moves, LEAN>,
+        field: &mut K::Moves,
     ) -> error::Returns<()> {
         let Some((most, millis)) = self.sim_cut_bingo else {
             return Ok(());
@@ -61,7 +66,7 @@ impl Session {
             &self.state.current_player().rack,
         );
         self.game_config
-            .tiles_off_board_into(&self.state.board_tiles, tally)?;
+            .tiles_off_board_of::<ScorerOf<K>>(&self.state.board_tiles, tally)?;
         if !self.public_view {
             self.game_config.take_rack(tally, rack)?;
         }
@@ -93,7 +98,7 @@ impl Session {
             crate::threats::CutBingo {
                 board_tiles: &self.state.board_tiles,
                 unseen: &self.infer_scratch.unseen,
-                plays: &field.plays,
+                plays: field.plays(),
                 most: most.get(),
                 millis,
                 seed,
@@ -104,14 +109,14 @@ impl Session {
         self.threats_room = Some(room);
         let inexact = cut?;
         if inexact > 0 {
-            let total = field.plays.len();
+            let total = field.plays().len();
             writeln!(
                 self.out(),
                 "sim cutbingo: {inexact} of {total} plays weighed by racks drawn, not all counted"
             )?;
         }
         for &(_, at) in &chances {
-            let valued = &field.plays[at];
+            let valued = &field.plays()[at];
             let held = sim::HeldPlay {
                 play: valued.play.clone(),
                 static_equity: f64::from(valued.equity.raw()) / f64::from(equity::SCALE),
@@ -247,7 +252,8 @@ impl Session {
         };
         if !unseen_typed {
             let (tally, rack) = (&mut self.infer_scratch.unseen, &self.infer_scratch.tiles);
-            self.game_config.tiles_off_board_into(&board, tally)?;
+            self.game_config
+                .tiles_off_board_of::<ScorerOf<K>>(&board, tally)?;
             if !self.public_view {
                 self.game_config.take_rack(tally, rack)?;
             }
@@ -396,7 +402,7 @@ impl Session {
         match &play {
             movegen::Play::Place { word, .. } => {
                 let placed = word.iter().filter(|&&tile| tile != 0);
-                let placed = placed.map(|&tile| if tile & 0x80 != 0 { 0 } else { tile });
+                let placed = placed.map(|&tile| ScorerOf::<K>::held_tile(tile));
                 game_state::use_tiles(rack, placed)?;
             }
             movegen::Play::Exchange { tiles } => {
@@ -409,7 +415,7 @@ impl Session {
     // the question weighed to its end in one step, how far it has got said
     // each REPORT_EVERY (for ps); the pause flag (a job stopped, or Ctrl+C in
     // a file sourced) stops it where it is, its answer then not exact
-    fn weigh_threats(&mut self, held: &mut HeldThreats) -> error::Returns<()> {
+    fn weigh_threats(&mut self, held: &mut HeldThreats<K::Moves>) -> error::Returns<()> {
         if self.pause.load(std::sync::atomic::Ordering::SeqCst) {
             return Ok(());
         }
@@ -455,8 +461,8 @@ impl Session {
 // play there; then, if asked, the board with each empty square's chance of any
 // play there in tenths, rounded down, its tiles as they are; each coordinate
 // flipped if asked
-fn write_answer(
-    held: &mut HeldThreats,
+fn write_answer<M: movegen::Moves>(
+    held: &mut HeldThreats<M>,
     (listing, flipped): (&Listing, bool),
     out: &mut impl Write,
 ) -> error::Returns<()> {

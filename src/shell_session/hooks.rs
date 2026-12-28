@@ -1,10 +1,14 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{Session, coordinates};
+use super::{Session, a_line, coordinates};
+use crate::game_kind::{Arms, GameKind};
 use crate::{display, error, hooks, movegen};
 use std::io::Write;
 
-impl Session {
+impl<K: GameKind, const LEAN: bool> Session<K, LEAN>
+where
+    crate::endgame::Arm<LEAN>: Arms<K::Moves>,
+{
     // each empty square beside a tile on the board shown, row by row, with the
     // letters a tile placed there may be to make a word with the tiles beside
     // it, across and down: none where tiles are beside it that way but no
@@ -22,7 +26,7 @@ impl Session {
             &held_walk,
             &self.klv,
         );
-        hooks::hooks_into(&mut self.move_generator, board_snapshot, &mut self.hooks);
+        K::hooks_into(&mut self.move_generator, board_snapshot, &mut self.hooks);
         if grid {
             return self.hooks_grid(out);
         }
@@ -58,6 +62,7 @@ impl Session {
     // some letter placed there makes a word: across only, down only, or both
     // at once (one letter making both words); the rest a dot
     fn hooks_grid(&self, out: &mut impl Write) -> error::Returns<()> {
+        let [across_only, down_only, both, neither] = K::HOOK_MARKS;
         let layout = self.game_config.board_layout();
         let cols = layout.dim().cols as usize;
         // a square's mark from the last hook there some letter fits, read
@@ -77,12 +82,12 @@ impl Session {
                     let ((across, across_fit), (down, down_fit)) =
                         (way(hook.across), way(hook.down));
                     (across_fit & down_fit != 0).then_some(match (across, down) {
-                        (true, true) => MARK_BOTH,
-                        (true, false) => MARK_ACROSS,
-                        _ => MARK_DOWN,
+                        (true, true) => both,
+                        (true, false) => across_only,
+                        _ => down_only,
                     })
                 })
-                .unwrap_or(MARK_NONE)
+                .unwrap_or(neither)
         };
         display::write_board_marking(
             out,
@@ -94,17 +99,13 @@ impl Session {
         )?;
         writeln!(
             out,
-            "{MARK_ACROSS} a word across only, {MARK_DOWN} down only, {MARK_BOTH} both, {MARK_NONE} no letter"
+            "{across_only} {} across only, {down_only} down only, {both} both, {neither} no {}",
+            a_line::<K>(),
+            K::TILE
         )?;
         Ok(())
     }
 }
-
-// the marks of hooks --grid, none of them a tile's
-const MARK_ACROSS: &str = "-";
-const MARK_DOWN: &str = "|";
-const MARK_BOTH: &str = "+";
-const MARK_NONE: &str = ".";
 
 #[cfg(test)]
 mod tests {

@@ -1,6 +1,7 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{Session, commands, infer_tables_for};
+use crate::game_kind::{Arms, GameKind, ScorerOf};
 use crate::{error, game_config, infer, movegen};
 
 // a draw's value, prepared once for the side that just drew and asked of any
@@ -23,7 +24,10 @@ impl DrawValueHeld {
     }
 }
 
-impl Session {
+impl<K: GameKind, const LEAN: bool> Session<K, LEAN>
+where
+    crate::endgame::Arm<LEAN>: Arms<K::Moves>,
+{
     // draw prepare (--kept and --unseen each optional): every draw to kept
     // from the tiles unseen valued on the board shown, each rack by its best
     // play; kept by default the leave of the last move made (the side that
@@ -78,7 +82,7 @@ impl Session {
                     }
                     match &shown.play {
                         movegen::Play::Exchange { tiles } => gone.extend_from_slice(tiles),
-                        play => crate::inferred::placed_tiles(play, &mut gone),
+                        play => crate::inferred::placed_tiles_of::<ScorerOf<K>>(play, &mut gone),
                     }
                 }
                 for &tile in &gone {
@@ -100,8 +104,10 @@ impl Session {
             Some(typed) => self.typed_tally(typed, &mut unseen_tally)?,
             None => {
                 let mover = mover.ok_or("no move made: give --unseen")?;
-                (self.game_config)
-                    .tiles_off_board_into(&self.state.board_tiles, &mut unseen_tally)?;
+                (self.game_config).tiles_off_board_of::<ScorerOf<K>>(
+                    &self.state.board_tiles,
+                    &mut unseen_tally,
+                )?;
                 for (unseen, &kept) in unseen_tally.iter_mut().zip(&kept_tally) {
                     *unseen = unseen
                         .checked_sub(kept)

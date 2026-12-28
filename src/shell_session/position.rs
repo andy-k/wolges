@@ -1,6 +1,8 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{Game, GameRng, Session, commands};
+use crate::game_kind::{Arms, GameKind};
+use crate::play_scorer::Scores;
 use crate::{alphabet, display, equity, error, game_config, game_state};
 use std::fmt::Write as _;
 
@@ -75,7 +77,7 @@ impl Position {
     // into state, the position, its racks dealt in turn from a bag shuffled by
     // rng: the board's tiles taken out of the bag first, as many of each as
     // the board holds, refused where the rules' set has fewer
-    pub(super) fn deal(
+    pub(super) fn deal<S: Scores>(
         &self,
         game_config: &game_config::GameConfig,
         state: &mut game_state::GameState,
@@ -84,7 +86,7 @@ impl Position {
         state.reset();
         for (square, &tile) in state.board_tiles.iter_mut().zip(self.board.iter()) {
             if tile != 0 {
-                let off = if tile & 0x80 != 0 { 0 } else { tile };
+                let off = S::held_tile(tile);
                 (state.bag.remove_tile(off))
                     .ok_or("the board holds more of a tile than the rules' set")?;
                 *square = tile;
@@ -125,7 +127,10 @@ pub(super) fn command_of_notes(notes: &[&str]) -> Option<String> {
 
 const USAGE: &str = "position FEN --scores POINTS... --turn N --zeros ZEROS --passes PASSES --exchanges EXCHANGES... [--seed SEED] (one score and one exchange count a player)";
 
-impl Session {
+impl<K: GameKind, const LEAN: bool> Session<K, LEAN>
+where
+    crate::endgame::Arm<LEAN>: Arms<K::Moves>,
+{
     // position FEN --scores POINTS... --turn N --zeros ZEROS --passes PASSES
     // --exchanges EXCHANGES... [--seed SEED], a score and an exchange count
     // each player: a new game from a position typed in whole, its racks dealt

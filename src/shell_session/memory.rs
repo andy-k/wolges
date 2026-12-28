@@ -2,6 +2,7 @@
 
 use super::{Session, commands};
 use crate::endgame_watch;
+use crate::game_kind::{Arms, GameKind};
 use crate::{endgame, error, text};
 use std::io::Write;
 
@@ -29,7 +30,10 @@ fn read_cap(gb: f64) -> error::Returns<Option<endgame::MemoryLimit>> {
     endgame_watch::memory_limit(gb)
 }
 
-impl Session {
+impl<K: GameKind, const LEAN: bool> Session<K, LEAN>
+where
+    crate::endgame::Arm<LEAN>: Arms<K::Moves>,
+{
     // memory: the bytes the shell holds, as its allocator counts them, and the
     // caps on an endgame's and a sim's memory. memory endgame GB: an endgame
     // solve's cap from here on. memory reserve MIB: the table an endgame solve
