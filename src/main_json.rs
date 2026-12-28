@@ -51,11 +51,7 @@ fn main() -> error::MainReturns {
     refuse_a_wider_graph(&kwg, &game_config, &cli.kwg)?;
     // the graph these rules generate on, made of it if it is of another kind
     let kwg = movegen::graph_for_rules(&game_config, &kwg)?;
-    let question = serde_json::from_str::<Question>(&if cli.question == "-" {
-        std::io::read_to_string(std::io::stdin())?
-    } else {
-        std::fs::read_to_string(&cli.question)?
-    })?;
+    let question = Question::read(&cli.question)?;
     let ret = answer(&kwg, &klv, &game_config, cli.lean, &question)?;
     writeln!(std::io::stdout(), "{ret}")?;
     Ok(())

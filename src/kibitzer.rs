@@ -381,6 +381,17 @@ pub struct Question {
     pub max_gen: usize,
 }
 
+impl Question {
+    // name: a json file, - for stdin
+    pub fn read(name: &str) -> error::Returns<Self> {
+        Ok(serde_json::from_str(&if name == "-" {
+            std::io::read_to_string(std::io::stdin())?
+        } else {
+            std::fs::read_to_string(name)?
+        })?)
+    }
+}
+
 // the question's best moves as json
 pub fn answer<M: movegen::Moves, N: kwg::Node, L: kwg::Node>(
     game_config: &game_config::GameConfig,
