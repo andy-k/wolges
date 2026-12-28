@@ -73,6 +73,7 @@ pub mod shell_driver;
 pub mod shell_session;
 pub mod sim;
 pub mod simmer;
+pub mod simmer_driver;
 pub mod siu;
 pub mod siu_driver;
 pub mod stats;
