@@ -713,7 +713,7 @@ where
     endgame::Arm<LEAN_ONLY>: DefaultSlot<M>,
 {
     kept: <endgame::Arm<LEAN_ONLY> as DefaultSlot<M>>::Slot,
-    kept_lean: Option<KeptFor<M, true>>,
+    kept_lean: Vec<KeptFor<M, true>>, // as kept, one at most
     run_bits: Option<kwg::RunBits>,
     out_of_memory: bool,
     until: Option<(endgame::Clock, std::time::Duration)>,
@@ -738,14 +738,14 @@ type KeptFor<M, const LEAN: bool> = ([usize; 3], endgame::KeptSolver<kwg::Node24
 pub trait DefaultSlot<M: movegen::Moves> {
     type Slot: Default;
 
-    fn slot(slot: &mut Self::Slot) -> Option<&mut Option<KeptFor<M, false>>>;
+    fn slot(slot: &mut Self::Slot) -> Option<&mut Vec<KeptFor<M, false>>>;
 }
 
 impl<M: movegen::Moves> DefaultSlot<M> for endgame::Arm<false> {
-    type Slot = Option<KeptFor<M, false>>;
+    type Slot = Vec<KeptFor<M, false>>;
 
     #[inline(always)]
-    fn slot(slot: &mut Self::Slot) -> Option<&mut Option<KeptFor<M, false>>> {
+    fn slot(slot: &mut Self::Slot) -> Option<&mut Vec<KeptFor<M, false>>> {
         Some(slot)
     }
 }
@@ -754,7 +754,7 @@ impl<M: movegen::Moves> DefaultSlot<M> for endgame::Arm<true> {
     type Slot = ();
 
     #[inline(always)]
-    fn slot(_: &mut ()) -> Option<&mut Option<KeptFor<M, false>>> {
+    fn slot(_: &mut ()) -> Option<&mut Vec<KeptFor<M, false>>> {
         None
     }
 }
@@ -763,7 +763,7 @@ impl<M: movegen::Moves> DefaultSlot<M> for endgame::Arm<true> {
 trait KeptSolverOf<M: movegen::Moves, const LEAN: bool>: endgame::ArmPool {
     fn kept<const LEAN_ONLY: bool>(
         searcher: &mut Searcher<M, LEAN_ONLY>,
-    ) -> Option<&mut Option<KeptFor<M, LEAN>>>
+    ) -> Option<&mut Vec<KeptFor<M, LEAN>>>
     where
         endgame::Arm<LEAN>: endgame::ArmPool,
         endgame::Arm<LEAN_ONLY>: DefaultSlot<M>;
@@ -773,7 +773,7 @@ impl<M: movegen::Moves> KeptSolverOf<M, false> for endgame::Arm<false> {
     #[inline(always)]
     fn kept<const LEAN_ONLY: bool>(
         searcher: &mut Searcher<M, LEAN_ONLY>,
-    ) -> Option<&mut Option<KeptFor<M, false>>>
+    ) -> Option<&mut Vec<KeptFor<M, false>>>
     where
         endgame::Arm<LEAN_ONLY>: DefaultSlot<M>,
     {
@@ -785,7 +785,7 @@ impl<M: movegen::Moves> KeptSolverOf<M, true> for endgame::Arm<true> {
     #[inline(always)]
     fn kept<const LEAN_ONLY: bool>(
         searcher: &mut Searcher<M, LEAN_ONLY>,
-    ) -> Option<&mut Option<KeptFor<M, true>>>
+    ) -> Option<&mut Vec<KeptFor<M, true>>>
     where
         endgame::Arm<LEAN_ONLY>: DefaultSlot<M>,
     {
@@ -835,7 +835,14 @@ where
             std::ptr::from_ref(words).addr(),
             graphs.tables_addr(),
         ];
-        let kept = endgame::Arm::<LEAN>::kept(self).and_then(Option::take);
+        let kept = match endgame::Arm::<LEAN>::kept(self) {
+            // with room to keep it again
+            Some(kept) => {
+                kept.try_reserve_exact(1).map_err(|_| endgame::Refused)?;
+                kept.pop()
+            }
+            None => None,
+        };
         let mut solver: endgame::EndgameSolver<'a, N, kwg::Node24, LEAN, M> = match (kept, stopped)
         {
             (Some((was_for, kept)), Some(scoreless)) if was_for == made_for => {
@@ -863,7 +870,7 @@ where
         }
         let answer = f(&mut solver);
         if let Some(kept) = endgame::Arm::<LEAN>::kept(self) {
-            *kept = Some((made_for, solver.into_kept()));
+            kept.push((made_for, solver.into_kept()));
         }
         Ok(answer)
     }
@@ -1317,7 +1324,7 @@ where
             endgame_plies: None,
             searcher: Searcher {
                 kept: Default::default(),
-                kept_lean: None,
+                kept_lean: Vec::new(),
                 run_bits: None,
                 out_of_memory: false,
                 until: None,
@@ -1435,7 +1442,7 @@ where
     pub fn reset_for_another_kwg(&mut self) {
         self.move_generator.reset_for_another_kwg();
         self.searcher.kept = Default::default();
-        self.searcher.kept_lean = None;
+        self.searcher.kept_lean = Vec::new();
         self.searcher.run_bits = None;
     }
 
