@@ -8422,7 +8422,8 @@ where
                 (t0.elapsed() - paused).as_secs_f64() * 1000.0,
             )?;
         }
-        Ok(self.move_generator.plays()[0].play.clone())
+        let best = (self.move_generator.plays().first()).ok_or("no move to play")?;
+        Ok(best.play.clone())
     }
 
     // the milliseconds a bot may think about its move: the player to move's
