@@ -3783,7 +3783,8 @@ where
 }
 
 // a solver's sub-solver, kept between its bag searches' solves
-type KeptSub<L, M, const LEAN: bool> = Box<Option<KeptSolver<L, M, LEAN>>>;
+// none or one, its room asked for as it is kept
+type KeptSub<L, M, const LEAN: bool> = Vec<KeptSolver<L, M, LEAN>>;
 
 pub const DEFAULT_ASPIRATION_WINDOW_POINTS: NonZeroU32 = NonZeroU32::new(32).unwrap();
 
@@ -4006,7 +4007,7 @@ where
             progress: None,
             names_passes: false,
             helpers: Vec::new(),
-            kept_sub: Box::new(None),
+            kept_sub: Vec::new(),
             kept_mg: None,
             kept_peg: None,
             kept_reply: None,
@@ -4225,7 +4226,7 @@ where
 
     #[inline]
     fn take_sub(&mut self, limits: &BagLimits) -> error::Returns<Self> {
-        let kept = self.kept_sub.take();
+        let kept = self.kept_sub.pop();
         let (own, helpers) = match kept {
             Some(kept) => (Some(kept.own), kept.helpers),
             None => (None, Vec::new()),
@@ -4251,7 +4252,9 @@ where
     // the solver take_sub gave, kept again in its box
     #[inline(always)]
     fn keep_sub(&mut self, sub: Self) {
-        *self.kept_sub = Some(sub.into_kept());
+        if self.kept_sub.try_reserve_exact(1).is_ok() {
+            self.kept_sub.push(sub.into_kept());
+        }
     }
 
     #[inline(always)]
@@ -29200,17 +29203,7 @@ mod tests {
                 .resume_peg(&mut progress, &super::Limits::NONE, 1, &[])
                 .unwrap()
                 .unwrap();
-            assert!(
-                solver
-                    .kept_sub
-                    .as_ref()
-                    .as_ref()
-                    .unwrap()
-                    .own
-                    .work_buffer
-                    .resumed
-                    > 0
-            );
+            assert!(solver.kept_sub.last().unwrap().own.work_buffer.resumed > 0);
             assert!(resumed.exact && resumed.best_move == whole.best_move);
             assert_eq!(resumed.win_pct, whole.win_pct);
             assert_eq!(resumed.expected_margin, whole.expected_margin);
