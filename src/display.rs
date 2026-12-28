@@ -379,7 +379,7 @@ impl BoardPrinter<'_> {
         } else {
             max_row_num_width
         };
-        let max_tile_width = self.alphabet.widest_label_len();
+        let max_tile_width = self.alphabet.widest_on(self.board_tiles);
         let w = max_col_label_width.max(max_tile_width);
         self.write_column_labels(f, row_label_width, w, false)?;
         write!(f, "{:row_label_width$}+", "")?;
