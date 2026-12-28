@@ -26,6 +26,10 @@ pub struct PlayScorer {
 
 // what a search takes of a game's scorer
 pub trait Scores: Send + 'static {
+    // whether a reply model's endgames go a ply deeper each pass, not each
+    // played out at once
+    const REPLIES_DEEPEN: bool;
+
     fn new() -> Self;
 
     // the rack tile behind a tile a play places or a board holds
@@ -78,6 +82,8 @@ pub trait Scores: Send + 'static {
 }
 
 impl Scores for PlayScorer {
+    const REPLIES_DEEPEN: bool = false;
+
     #[inline(always)]
     fn new() -> Self {
         Self::new()
