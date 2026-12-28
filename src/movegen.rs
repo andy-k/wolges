@@ -2236,9 +2236,12 @@ fn gen_classic_cross_set<'a, N: kwg::Node, L: kwg::Node>(
         bits
     };
 
-    let len = output_strider.len();
+    let len = usize::from(output_strider.len().cast_unsigned());
     let step = output_strider.step() as usize;
     let kwg = board_snapshot.vocab.words();
+    let board_strip = &board_strip[..len];
+    let cross_set_buffer = &mut cross_set_buffer[..len];
+    let cached_cross_sets = &mut cached_cross_sets[..len];
     let mut last_nonempty = len;
     {
         let alphabet = board_snapshot.game_config.alphabet();
@@ -2247,26 +2250,25 @@ fn gen_classic_cross_set<'a, N: kwg::Node, L: kwg::Node>(
         let mut last_empty = len;
 
         let mut chain_valid = true; // right edge is always a valid group start
-        for j in (0..len).rev() {
-            let b = board_strip[j as usize];
+        for (j, (&b, square)) in (board_strip.iter().zip(cross_set_buffer.iter_mut()))
+            .enumerate()
+            .rev()
+        {
             if b != 0 {
                 let b_letter = b & 0x7f;
-                if chain_valid && cross_set_buffer[j as usize].b_letter == b {
-                    p = cross_set_buffer[j as usize].p;
-                    score = cross_set_buffer[j as usize].score;
+                if chain_valid && square.b_letter == b {
+                    p = square.p;
+                    score = square.score;
                 } else {
                     chain_valid = false;
                     p = kwg.seek(p, b_letter);
                     score += alphabet.scaled_score(b).raw();
-                    cross_set_buffer[j as usize] = CrossSetComputation {
-                        score,
-                        b_letter: b,
-                        end_range: last_empty,
-                        p,
-                    };
+                    square.score = score;
+                    square.b_letter = b;
+                    square.p = p;
                 }
 
-                cross_set_buffer[j as usize].end_range = last_empty;
+                square.end_range = last_empty as i8;
                 last_nonempty = j;
             } else {
                 // empty square, reset
@@ -2274,25 +2276,23 @@ fn gen_classic_cross_set<'a, N: kwg::Node, L: kwg::Node>(
                 score = 0; // cumulative face-value score
                 last_empty = j; // last seen empty square
 
-                chain_valid = cross_set_buffer[j as usize].b_letter == 0;
-                cross_set_buffer[j as usize].b_letter = 0;
-                cross_set_buffer[j as usize].end_range = last_nonempty;
+                chain_valid = square.b_letter == 0;
+                square.b_letter = 0;
+                square.end_range = last_nonempty as i8;
             }
         }
     }
+    let cross_set_buffer = &*cross_set_buffer;
 
-    let reuse_cross_set =
-        |cached_cross_sets: &mut [CachedCrossSet], out_idx: i8, p_left, p_right| -> u64 {
-            if cached_cross_sets[out_idx as usize].p_left == p_left
-                && cached_cross_sets[out_idx as usize].p_right == p_right
-            {
-                cached_cross_sets[out_idx as usize].bits
-            } else {
-                cached_cross_sets[out_idx as usize].p_left = p_left;
-                cached_cross_sets[out_idx as usize].p_right = p_right;
-                0 // means unset, because bit 0 should always be set
-            }
-        };
+    let reuse_cross_set = |cached: &mut CachedCrossSet, p_left, p_right| -> u64 {
+        if cached.p_left == p_left && cached.p_right == p_right {
+            cached.bits
+        } else {
+            cached.p_left = p_left;
+            cached.p_right = p_right;
+            0 // means unset, because bit 0 should always be set
+        }
+    };
     let mut wi = 0;
     let mut wp = output_strider.base() as usize;
 
@@ -2300,38 +2300,41 @@ fn gen_classic_cross_set<'a, N: kwg::Node, L: kwg::Node>(
     while j < len {
         if j > 0 {
             // [j-1] has right, no left.
-            let p = cross_set_buffer[j as usize].p;
-            let mut bits = reuse_cross_set(cached_cross_sets, j - 1, -2, p);
+            let p = cross_set_buffer[j].p;
+            let cached = &mut cached_cross_sets[j - 1];
+            let mut bits = reuse_cross_set(cached, -2, p);
             if bits == 0 {
                 bits = 1u64;
                 if p > 0 {
                     let arc = kwg.node_in_run(p).arc_index();
                     bits |= sibling_bits(kwg, arc, true);
                 }
-                cached_cross_sets[j as usize - 1].bits = bits;
+                cached.bits = bits;
             }
-            for i in wi..j - 1 {
-                allowed[wp] = unhooked_letters(board_strip[i as usize]);
+            for &tile in &board_strip[wi.min(j - 1)..j - 1] {
+                allowed[wp] = unhooked_letters(tile);
                 cross_scores[wp] = 0;
                 wp += step;
             }
             allowed[wp] = bits;
-            cross_scores[wp] = cross_set_buffer[j as usize].score;
+            cross_scores[wp] = cross_set_buffer[j].score;
             wi = j;
             wp += step;
         }
         let mut prev_j = j;
-        j = cross_set_buffer[j as usize].end_range;
+        j = cross_set_buffer[j].end_range as usize;
         if j >= len {
             break;
         }
-        while j < len - 1 && cross_set_buffer[j as usize + 1].b_letter != 0 {
+        while j + 1 < len && cross_set_buffer[j + 1].b_letter != 0 {
+            let cached = &mut cached_cross_sets[j];
+            let empty = j;
             j += 1;
             // [j-1] has left and right.
-            let j_end = cross_set_buffer[j as usize].end_range;
-            let p_right = cross_set_buffer[j as usize].p;
-            let p_left = kwg.seek(cross_set_buffer[prev_j as usize].p, 0);
-            let mut bits = reuse_cross_set(cached_cross_sets, j - 1, p_left, p_right);
+            let j_end = cross_set_buffer[j].end_range as usize;
+            let p_right = cross_set_buffer[j].p;
+            let p_left = kwg.seek(cross_set_buffer[prev_j].p, 0);
+            let mut bits = reuse_cross_set(cached, p_left, p_right);
             if bits == 0 {
                 bits = 1u64;
                 if p_right > 0 && p_left > 0 {
@@ -2341,15 +2344,18 @@ fn gen_classic_cross_set<'a, N: kwg::Node, L: kwg::Node>(
                         let mut candidates = sibling_bits(kwg, arc_right, false)
                             & sibling_bits(kwg, arc_left, false)
                             & !1; // exclude separator
-                        if j_end - j > j - 1 - prev_j {
+                        let (left, right) = (
+                            &cross_set_buffer[prev_j..empty],
+                            &cross_set_buffer[j..j_end],
+                        );
+                        if right.len() > left.len() {
                             while candidates != 0 {
                                 let tile = candidates.trailing_zeros() as u8;
                                 candidates &= candidates - 1;
                                 let mut q = kwg.seek(p_right, tile);
                                 if q > 0 {
-                                    for qi in (prev_j..j - 1).rev() {
-                                        q = kwg
-                                            .seek(q, cross_set_buffer[qi as usize].b_letter & 0x7f);
+                                    for square in left.iter().rev() {
+                                        q = kwg.seek(q, square.b_letter & 0x7f);
                                         if q <= 0 {
                                             break;
                                         }
@@ -2365,9 +2371,8 @@ fn gen_classic_cross_set<'a, N: kwg::Node, L: kwg::Node>(
                                 candidates &= candidates - 1;
                                 let mut q = kwg.seek(p_left, tile);
                                 if q > 0 {
-                                    for qi in j..j_end {
-                                        q = kwg
-                                            .seek(q, cross_set_buffer[qi as usize].b_letter & 0x7f);
+                                    for square in right {
+                                        q = kwg.seek(q, square.b_letter & 0x7f);
                                         if q <= 0 {
                                             break;
                                         }
@@ -2380,16 +2385,15 @@ fn gen_classic_cross_set<'a, N: kwg::Node, L: kwg::Node>(
                         }
                     }
                 }
-                cached_cross_sets[j as usize - 1].bits = bits;
+                cached.bits = bits;
             }
-            for i in wi..j - 1 {
-                allowed[wp] = unhooked_letters(board_strip[i as usize]);
+            for &tile in &board_strip[wi.min(empty)..empty] {
+                allowed[wp] = unhooked_letters(tile);
                 cross_scores[wp] = 0;
                 wp += step;
             }
             allowed[wp] = bits;
-            cross_scores[wp] =
-                cross_set_buffer[prev_j as usize].score + cross_set_buffer[j as usize].score;
+            cross_scores[wp] = cross_set_buffer[prev_j].score + cross_set_buffer[j].score;
             wi = j;
             wp += step;
             prev_j = j;
@@ -2399,29 +2403,30 @@ fn gen_classic_cross_set<'a, N: kwg::Node, L: kwg::Node>(
             break;
         }
         // [j] has left, no right.
-        let p = kwg.seek(cross_set_buffer[prev_j as usize].p, 0);
-        let mut bits = reuse_cross_set(cached_cross_sets, j, p, -2);
+        let p = kwg.seek(cross_set_buffer[prev_j].p, 0);
+        let cached = &mut cached_cross_sets[j];
+        let mut bits = reuse_cross_set(cached, p, -2);
         if bits == 0 {
             bits = 1u64;
             if p > 0 {
                 let arc = kwg.node_in_run(p).arc_index();
                 bits |= sibling_bits(kwg, arc, true);
             }
-            cached_cross_sets[j as usize].bits = bits;
+            cached.bits = bits;
         }
-        for i in wi..j {
-            allowed[wp] = unhooked_letters(board_strip[i as usize]);
+        for &tile in &board_strip[wi.min(j)..j] {
+            allowed[wp] = unhooked_letters(tile);
             cross_scores[wp] = 0;
             wp += step;
         }
         allowed[wp] = bits;
-        cross_scores[wp] = cross_set_buffer[prev_j as usize].score;
+        cross_scores[wp] = cross_set_buffer[prev_j].score;
         wi = j + 1;
         wp += step;
-        j = cross_set_buffer[j as usize].end_range;
+        j = cross_set_buffer[j].end_range as usize;
     }
-    for i in wi..len {
-        allowed[wp] = unhooked_letters(board_strip[i as usize]);
+    for &tile in &board_strip[wi.min(len)..] {
+        allowed[wp] = unhooked_letters(tile);
         cross_scores[wp] = 0;
         wp += step;
     }
