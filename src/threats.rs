@@ -418,9 +418,8 @@ struct ThreatTables<'a> {
 struct ThreatWeigher {
     rack_square: Vec<(usize, i32)>,
     touched: Vec<usize>,
-    distinct: Vec<(u8, u8)>,
-    taken: Vec<u8>,
     sub: Vec<u8>,
+    places: Vec<usize>, // of sub's tiles in the rack
     stamp: usize,
 }
 
@@ -429,9 +428,8 @@ impl ThreatWeigher {
         Self {
             rack_square: Vec::new(),
             touched: Vec::new(),
-            distinct: Vec::new(),
-            taken: Vec::new(),
             sub: Vec::new(),
+            places: Vec::new(),
             stamp: 0,
         }
     }
@@ -440,9 +438,8 @@ impl ThreatWeigher {
     fn shrink(&mut self) {
         self.rack_square.clear();
         self.touched.clear();
-        self.distinct.clear();
-        self.taken.clear();
         self.sub.clear();
+        self.places.clear();
         self.stamp = 0;
     }
 
@@ -456,25 +453,28 @@ impl ThreatWeigher {
     ) {
         self.stamp += 1;
         let stamp = self.stamp;
-        self.distinct.clear();
-        for &tile in rack {
-            match self.distinct.last_mut() {
-                Some((last, count)) if *last == tile => *count += 1,
-                _ => self.distinct.push((tile, 1)),
-            }
-        }
-        self.taken.clear();
-        self.taken.resize(self.distinct.len(), 0);
         self.touched.clear();
         let mut top = 0;
         let mut whole = false;
-        while let Some(j) = (0..self.distinct.len()).find(|&j| self.taken[j] < self.distinct[j].1) {
-            self.taken[..j].fill(0);
-            self.taken[j] += 1;
-            self.sub.clear();
-            for (&(tile, _), &n) in self.distinct.iter().zip(&self.taken) {
-                self.sub.extend(std::iter::repeat_n(tile, n as usize));
-            }
+        // each set of the rack's tiles once, right after the set less its last
+        self.sub.clear();
+        self.places.clear();
+        let mut next = 0;
+        loop {
+            let Some(&tile) = rack.get(next) else {
+                let Some(place) = self.places.pop() else {
+                    break;
+                };
+                self.sub.pop();
+                next = place + 1;
+                while rack.get(next) == Some(&rack[place]) {
+                    next += 1;
+                }
+                continue;
+            };
+            self.sub.push(tile);
+            self.places.push(next);
+            next += 1;
             let Some(id) = tables.keys.find(&self.sub) else {
                 continue;
             };
