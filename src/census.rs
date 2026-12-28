@@ -284,8 +284,9 @@ impl MultisetLattice {
                 self.size_start(size + 1) - start,
             );
             match pause {
-                None => self.add_with_one_more(letter, (0, size), from, sums),
-                Some(pause) => {
+                // a letter begun by one that paused goes on as that one cut it
+                None if *into == 0 => self.add_with_one_more(letter, (0, size), from, sums),
+                pause => {
                     let to = letter.min(PAUSE_AT_LETTER);
                     let letters = self.num_letters - to;
                     let (mut nth, mut added) = (0, 0);
@@ -301,7 +302,7 @@ impl MultisetLattice {
                             return true;
                         }
                         added = 0;
-                        !pause()
+                        pause.is_none_or(|pause| !pause())
                     });
                     if !done {
                         return false;
@@ -2558,6 +2559,36 @@ mod tests {
             let tally = lat.tally(idx).unwrap();
             assert_eq!(lat.rank(&tally).unwrap(), idx as u32);
             assert!(tally.iter().map(|&c| c as usize).sum::<usize>() <= 2);
+        }
+    }
+
+    // sums told to pause so many times and then no more are those never told
+    // to
+    #[test]
+    #[inline]
+    fn sums_over_holders_go_on_wherever_they_paused() {
+        let lat = MultisetLattice::new(12, 6).unwrap();
+        let least = 2;
+        let start = lat.size_start(least);
+        let begun = (start..lat.len())
+            .map(|i| (i * 7 % 101) as f64)
+            .collect::<Vec<_>>();
+        let mut whole = begun.clone();
+        assert!(lat.sum_over_holders(least, &mut whole, (&mut (0, 0), None)));
+        for pauses in 1.. {
+            let (mut sums, mut at) = (begun.clone(), (0, 0));
+            let mut paused = 0;
+            while paused < pauses
+                && !lat.sum_over_holders(least, &mut sums, (&mut at, Some(&|| true)))
+            {
+                paused += 1;
+            }
+            if paused < pauses {
+                assert!(paused > 4, "{paused}");
+                break;
+            }
+            assert!(lat.sum_over_holders(least, &mut sums, (&mut at, None)));
+            assert_eq!(sums, whole, "{pauses}");
         }
     }
 

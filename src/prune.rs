@@ -357,6 +357,20 @@ mod tests {
                 assert!(parts > 100, "{parts}");
                 assert_eq!(in_parts, found);
                 assert_eq!(builder.built(), whole);
+                // told to pause so many times, wherever it is then, and then
+                // no more
+                for pauses in (1..=parts).step_by(parts / 60) {
+                    let mut part = PrunePart::begin();
+                    for paused in 0..=pauses {
+                        let into = (&mut in_parts, &mut builder);
+                        let pause = (paused < pauses).then_some(&(|| true) as infer::Pause<'_>);
+                        let on = (&mut part, pause);
+                        let told = prune_on(&mut move_generator, board, None, into, &[], on);
+                        assert_eq!(matches!(told.unwrap(), Pruned::Built), paused == pauses);
+                    }
+                    assert_eq!(in_parts, found, "{pauses} of {parts}");
+                    assert!(builder.built() == whole, "{pauses} of {parts}");
+                }
             }
         }
     }

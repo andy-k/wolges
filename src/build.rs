@@ -886,7 +886,8 @@ impl<G: Growth> StatesDefragger<'_, G> {
     ) {
         // a list's head, its next arc to follow, what enter returned
         let pauses = self.pause.is_some();
-        match pauses.then(|| self.next.take()).flatten() {
+        // left there by a walk that paused, whether or not this one may
+        match self.next.take() {
             Some(next) => p = next,
             None => self.stack.clear(),
         }
