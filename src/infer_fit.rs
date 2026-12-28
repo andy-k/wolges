@@ -1,27 +1,29 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
+use super::game_kind::{Arms, ScorerOf};
 use super::infer::{
-    InferSheet, LnBinom, MoveTiles, SpellTables, WeighScratch, fuzz_ln_weight, infer_sheet_for,
-    move_tiles_and_value, weigh_racks,
+    Held, InferSheet, InferTables, LnBinom, MoveTiles, SpellTables, WeighScratch,
+    each_weighed_rack, fuzz_ln_weight, infer_sheet_for, move_tiles_and_value, weigh_racks,
 };
+use super::leave::LeaveKind;
 use super::leave_shared::{GameRng, RunSeed, boxed_stdout_or_stderr, seed_or_random};
 use super::move_picker::{PlayerParams, PlayerPicker, picker_name, player_picker};
-use super::movegen::BestMove;
+use super::movegen::{BestMove, Moves};
+use super::play_scorer::Scores;
 use super::streams::{Streams, census_mix64};
 use super::{
-    census, equity, error, flags, game_config, game_state, klv, kwg, move_filter, move_picker,
-    movegen, parallelism, play_scorer, text,
+    census, endgame, equity, error, flags, game_config, game_state, klv, kwg, move_filter,
+    move_picker, movegen, parallelism, text,
 };
 use rand::prelude::*;
 use std::io::Write;
 
 #[derive(clap::Args)]
-#[command(arg(crate::twin!(lean, "no-lean")))]
 #[command(arg(crate::twin!(quiet, "no-quiet")))]
 #[command(after_help = flags::TWINS_HELP)]
-pub struct InferFit {
-    #[arg(help = "the word graph (- for stdin)")]
-    pub kwg: String,
+pub struct InferFit<K: LeaveKind> {
+    #[command(flatten)]
+    pub graph: K::Graph,
     #[arg(help = "the leaves both players use (- for none)")]
     pub klv: String,
     #[arg(help = "the games to play")]
@@ -41,9 +43,8 @@ pub struct InferFit {
         help = "rollouts a move, of a mover that sims"
     )]
     pub iters: Option<u64>,
-    #[arg(long, help = "generate with the lean arm")]
-    #[arg(overrides_with = "lean_twin")]
-    pub lean: bool,
+    #[command(flatten)]
+    pub arm: K::Arm,
     #[arg(long, help = "print no progress")]
     #[arg(overrides_with = "quiet_twin")]
     pub quiet: bool,
@@ -139,7 +140,12 @@ pub struct InferFitParams {
 // tile, whatever they kept) weigh every rack the watcher cannot rule out, as
 // infer does; then the fuzz under which the true racks were likeliest
 #[inline]
-pub fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 'static>(
+pub fn infer_fit<
+    K: LeaveKind,
+    N: kwg::Node + Sync + Send + 'static,
+    L: kwg::Node + Sync + Send + 'static,
+    const LEAN_ONLY: bool,
+>(
     game_config: game_config::GameConfig,
     kwg: kwg::Kwg<N>,
     klv: klv::Klv<L>,
@@ -152,15 +158,22 @@ pub fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Sen
         lean,
         quiet,
     }: InferFitParams,
-) -> error::Returns<()> {
+) -> error::Returns<()>
+where
+    endgame::Arm<LEAN_ONLY>: Arms<K::Moves>,
+{
     let seed = seed_or_random(seed.as_ref())?;
     writeln!(std::io::stdout(), "seed: {seed}")?;
     let num_letters = game_config.alphabet().len() as usize;
     let rack_size = game_config.rack_size() as usize;
     census::check_letters(num_letters)?;
     let lat = census::MultisetLattice::new(num_letters, rack_size)?;
-    let mut leave = lat.dense(0i32)?;
-    census::fill_lattice_klv_leaves(&lat, &mut leave, &klv);
+    let by_rack = K::Moves::infers_by_rack();
+    let mut leave = Vec::new();
+    if !by_rack {
+        leave = lat.dense(0i32)?;
+        census::fill_lattice_klv_leaves(&lat, &mut leave, &klv);
+    }
     let ln_binom = LnBinom::new(game_config.alphabet().num_tiles() as usize);
     let (game_config, kwg, klv) = (
         std::sync::Arc::new(game_config),
@@ -232,12 +245,12 @@ pub fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Sen
             let seed = seed.clone();
             std::thread::Builder::new().spawn_scoped(s, move || -> error::Returns<FitMoves> {
                 let claims = parallelism::Claims { next: claimed_games, end: num_games };
-                let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
+                let mut move_generator = K::Moves::new_in(game_config);
                 // the watcher's and the hasty mover's moves, only their top
                 // plays
-                let mut top_generator = movegen::BulkGenerator::<movegen::KurniaMoveGenerator>::new(game_config, lean);
+                let mut top_generator = <K::Moves as Moves>::Best::new(game_config, lean);
                 let mut filtered_movegen = move_filter::GenMoves::Unfiltered;
-                let mut driver: move_picker::MovePicker<N, L> = player_picker(
+                let mut driver = player_picker::<_, _, K::Moves, LEAN_ONLY>(
                     mover,
                     game_config,
                     vocab,
@@ -270,7 +283,10 @@ pub fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Sen
                 let mut sheet = Vec::new();
                 let (mut movegen_rack, mut blank_deltas) = (Vec::new(), Vec::new());
                 let mut placed = vec![0u8; num_letters];
-                let mut scorer = play_scorer::PlayScorer::new();
+                let mut scorer = ScorerOf::<K>::new();
+                let mut tables = by_rack
+                    .then(|| InferTables::of::<K::Moves, _>(game_config, klv, None))
+                    .transpose()?;
                 let mut true_tally = vec![0u8; num_letters];
                 let mut racks = Vec::new();
                 let mut out = Vec::new();
@@ -322,7 +338,7 @@ pub fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Sen
                                 &game_state,
                                 &game_state.current_player().rack,
                             )?;
-                            &move_generator.plays[0]
+                            &move_generator.plays()[0]
                         };
                         let play = match &mut play {
                             Some(play) => {
@@ -343,26 +359,10 @@ pub fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Sen
                         if is_mover && num_placed < game_state.bag.len() {
                             // what the watcher cannot see: the bag and the
                             // mover's rack
-                            game_config.tiles_off_board_into(&game_state.board_tiles, &mut pool)?;
+                            game_config.tiles_off_board_of::<ScorerOf<K>>(&game_state.board_tiles, &mut pool)?;
                             game_config.take_rack(&mut pool, &game_state.players[1].rack)?;
                             let (exchanged, move_value) =
                                 move_tiles_and_value(&mut scorer, &board_snapshot, play, &mut placed)?;
-                            let can_exchange =
-                                game_config.bag_allows_exchange(game_state.bag.len());
-                            infer_sheet_for(
-                                &mut move_generator,
-                                &game_state.board_tiles,
-                                SpellTables {
-                                    game_config,
-                                    graphs,
-                                    klv,
-                                    lat: is.lat,
-                                },
-                                &pool,
-                                can_exchange,
-                                (&mut movegen_rack, &mut blank_deltas),
-                                &mut sheet,
-                            )?;
                             true_tally.iter_mut().for_each(|c| *c = 0);
                             for &t in game_state.current_player().rack.iter() {
                                 true_tally[t as usize] += 1;
@@ -376,30 +376,62 @@ pub fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Sen
                             let mut seen = None;
                             let mut num_short = 0usize;
                             racks.clear();
-                            weigh_racks(
-                                &InferSheet {
-                                    lat: is.lat,
-                                    sheet: &sheet,
-                                    leave: is.leave,
-                                    ln_binom: is.ln_binom,
-                                },
-                                &pool,
-                                match exchanged {
-                                    Some(n) => MoveTiles::Exchanged(n),
-                                    None => MoveTiles::Placed(&placed),
-                                },
-                                move_value,
-                                1,
-                                &mut weigh,
-                                &mut |rank, ln_prior, gap, _| {
-                                    let prior = ln_prior.exp();
-                                    if rank == true_rank {
-                                        seen = Some((prior, gap));
-                                    }
-                                    num_short += usize::from(gap < 0);
-                                    racks.push((gap, prior));
-                                },
-                            );
+                            let mut weighed_one = |rank: u32, prior: f64, gap: i32| {
+                                if rank == true_rank {
+                                    seen = Some((prior, gap));
+                                }
+                                num_short += usize::from(gap < 0);
+                                racks.push((gap, prior));
+                            };
+                            if let Some(tables) = &mut tables {
+                                each_weighed_rack(
+                                    tables,
+                                    &mut move_generator,
+                                    &board_snapshot,
+                                    &game_state.players[1].rack,
+                                    (play, Held::Any),
+                                    (true, false),
+                                    &mut |weighed| {
+                                        let rank = is.lat.rank(weighed.rack)?;
+                                        weighed_one(rank, weighed.chance, weighed.gap);
+                                        Ok(true)
+                                    },
+                                )?;
+                            } else {
+                                let can_exchange =
+                                    game_config.bag_allows_exchange(game_state.bag.len());
+                                infer_sheet_for(
+                                    &mut move_generator,
+                                    &game_state.board_tiles,
+                                    SpellTables {
+                                        game_config,
+                                        graphs,
+                                        klv,
+                                        lat: is.lat,
+                                    },
+                                    &pool,
+                                    can_exchange,
+                                    (&mut movegen_rack, &mut blank_deltas),
+                                    &mut sheet,
+                                )?;
+                                weigh_racks(
+                                    &InferSheet {
+                                        lat: is.lat,
+                                        sheet: &sheet,
+                                        leave: is.leave,
+                                        ln_binom: is.ln_binom,
+                                    },
+                                    &pool,
+                                    match exchanged {
+                                        Some(n) => MoveTiles::Exchanged(n),
+                                        None => MoveTiles::Placed(&placed),
+                                    },
+                                    move_value,
+                                    1,
+                                    &mut weigh,
+                                    &mut |rank, ln_prior, gap, _| weighed_one(rank, ln_prior.exp(), gap),
+                                );
+                            }
                             let (true_prior, true_gap) = seen.ok_or_else(|| {
                                 format!(
                                     "game {game_idx} turn {num_turns}: the mover's own rack is not among the racks that make its move"
@@ -423,7 +455,7 @@ pub fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Sen
                             });
                             weighed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         }
-                        game_state.play(game_config, &mut rng, play)?;
+                        game_state.play_of::<ScorerOf<K>, _>(game_config, &mut rng, play)?;
                         num_turns += 1;
                         let secs = t0.elapsed().as_secs();
                         if !quiet && tick.fetch_max(secs, std::sync::atomic::Ordering::Relaxed) < secs {

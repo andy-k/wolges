@@ -695,7 +695,7 @@ pub trait LeaveKind: GameKind {
 #[derive(clap::Args)]
 pub struct WordGraph {
     #[arg(help = "the word graph (- for stdin)")]
-    kwg: String,
+    pub kwg: String,
 }
 
 #[derive(clap::Args)]
