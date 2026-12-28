@@ -1152,6 +1152,8 @@ fn add_placement(
             score.raw()
         };
         let found = u32::try_from(list.len())?;
+        room_in(None, ordered, 1)?;
+        room_in(None, list, 1)?;
         ordered.push(order_key(valuation, *down, *lane, *idx, found));
         list.push(Candidate {
             play: play.clone(),
@@ -4752,25 +4754,9 @@ where
             }
             let list = &work_buffer.lists[ply];
             let (of, singles) = &mut work_buffer.singles[ply];
-            if *of != work_buffer.serials[ply] {
-                singles.clear();
-                for (index, candidate) in list.iter().enumerate() {
-                    if candidate.placed == 1 {
-                        singles.push(u32::try_from(index)?);
-                    }
-                }
-                *of = work_buffer.serials[ply];
-                // highest score first, so the read stops at the first it takes
-                singles.sort_unstable_by_key(|&at| {
-                    std::cmp::Reverse(match &list[at as usize].play {
-                        movegen::Play::Place { score, .. } => *score,
-                        movegen::Play::Exchange { .. } => equity::Equity::NEG_INFINITY,
-                    })
-                });
-            }
-            for &at in singles.iter() {
-                let candidate = &list[at as usize];
-                // a move placing one tile, whose word alone is read for it
+            // what a move placing one tile, whose word alone is read for it,
+            // scores where it is still there
+            let reach = |candidate: &Candidate| {
                 if let movegen::Play::Place {
                     down,
                     lane,
@@ -4782,9 +4768,38 @@ where
                     && let Some(&tile) = word.iter().find(|&&t| t != 0)
                     && M::Scorer::held_tile(tile) == left
                 {
-                    best = best.max(score.raw() + out_bonus);
-                    break;
+                    return Some(score.raw() + out_bonus);
                 }
+                None
+            };
+            let mut roomless = false;
+            if *of != work_buffer.serials[ply] {
+                singles.clear();
+                for (index, candidate) in list.iter().enumerate() {
+                    if candidate.placed == 1 {
+                        if room_in(None, singles, 1).is_err() {
+                            roomless = true;
+                            break;
+                        }
+                        singles.push(u32::try_from(index)?);
+                    }
+                }
+                if !roomless {
+                    *of = work_buffer.serials[ply];
+                }
+                // highest score first, so the read stops at the first it takes
+                singles.sort_unstable_by_key(|&at| {
+                    std::cmp::Reverse(match &list[at as usize].play {
+                        movegen::Play::Place { score, .. } => *score,
+                        movegen::Play::Exchange { .. } => equity::Equity::NEG_INFINITY,
+                    })
+                });
+            }
+            if roomless {
+                let singles = list.iter().filter(|candidate| candidate.placed == 1);
+                best = singles.filter_map(reach).fold(best, i32::max);
+            } else if let Some(score) = (singles.iter()).find_map(|&at| reach(&list[at as usize])) {
+                best = best.max(score);
             }
             if equity::Equity::new(best) > need {
                 return Ok(equity::Equity::new(best));
@@ -4891,7 +4906,13 @@ where
             let alphabet = self.game_config.alphabet();
             let unchanged = &mut self.work_buffer.unchanged;
             unchanged.clear();
-            unchanged.extend(prior.unchanged::<M::Scorer>());
+            for at in prior.unchanged::<M::Scorer>() {
+                // no room to look for a bound: none is known
+                if room_in(None, unchanged, 1).is_err() {
+                    return Ok(None);
+                }
+                unchanged.push(at);
+            }
             for &at in unchanged.iter() {
                 let movegen::Play::Place { word, score, .. } = &prior.before[at].play else {
                     unreachable!();
@@ -5168,6 +5189,9 @@ where
             let zone = zone::footprint_on_board(dim, board, &candidate.play).zone;
             if zone.meets(&fills) {
                 continue;
+            }
+            if room_in(None, &mut outs.slots, 1).is_err() {
+                return;
             }
             outs.slots.insert(
                 at,
@@ -5842,9 +5866,31 @@ where
     // other lanes are copied from the list of their previous turn if the rack
     // still has those tiles; of the lanes only the move two plies up changed,
     // those an earlier reply to the same list found are copied from it. With
-    // keeps, the moves record rack places for reuse two plies down
+    // keeps, the moves record rack places for reuse two plies down. A list
+    // with no room to grow is let go, movegen_cut set
     #[inline]
     fn generate(&mut self, ply: usize, player_idx: u8, keeps: bool) -> error::Returns<()> {
+        match self.generate_list(ply, player_idx, keeps) {
+            Err(e) if e.is::<Refused>() => {
+                self.let_go_of_list(ply);
+                Ok(())
+            }
+            generated => generated,
+        }
+    }
+
+    #[cold]
+    fn let_go_of_list(&mut self, ply: usize) {
+        let work_buffer = &mut self.work_buffer;
+        work_buffer.lists[ply] = Vec::new();
+        work_buffer.orders[ply] = Vec::new();
+        work_buffer.siblings[ply] = Siblings::default();
+        *work_buffer.movegen.plays_mut() = Vec::new();
+        work_buffer.movegen_cut = true;
+    }
+
+    #[inline]
+    fn generate_list(&mut self, ply: usize, player_idx: u8, keeps: bool) -> error::Returns<()> {
         let work_buffer = &mut self.work_buffer;
         work_buffer.begin_list(ply);
         let limit = work_buffer
@@ -6040,6 +6086,7 @@ where
                             let uses =
                                 slots.map_or(0, |slots| slots.places::<M::Scorer>(word, false));
                             if push(play, uses, *placed as usize)? && keep {
+                                room_in(None, &mut siblings.moves, 1)?;
                                 siblings.moves.push((play.clone(), *placed));
                             }
                             #[cfg(debug_assertions)]
@@ -6092,6 +6139,7 @@ where
                         }
                     };
                     if listed && (if *down { keep_cols } else { keep_rows }) >> lane & 1 != 0 {
+                        room_in(None, &mut siblings.moves, 1)?;
                         siblings.moves.push((valued.play.clone(), placed));
                     }
                     #[cfg(debug_assertions)]
@@ -7406,19 +7454,23 @@ where
             0,
             NO_PLAY,
         );
-        let mut plays = (self.work_buffer.lists[0].iter())
-            .map(|candidate| {
-                (
-                    candidate.play.clone(),
-                    if candidate.plays_out {
-                        self.out_value(player_idx, candidate)
-                    } else {
-                        candidate.valuation
-                    },
-                    candidate.plays_out,
-                )
-            })
-            .collect::<Vec<_>>();
+        let moves = self.work_buffer.lists[0].len() + 1;
+        let (mut plays, mut valued) = (Vec::new(), Vec::new());
+        if room_in(None, &mut plays, moves).is_err() || room_in(None, &mut valued, moves).is_err() {
+            self.work_buffer.movegen_cut = true;
+            return Ok(Vec::new());
+        }
+        plays.extend((self.work_buffer.lists[0].iter()).map(|candidate| {
+            (
+                candidate.play.clone(),
+                if candidate.plays_out {
+                    self.out_value(player_idx, candidate)
+                } else {
+                    candidate.valuation
+                },
+                candidate.plays_out,
+            )
+        }));
         if self.allows_pass(true) {
             let last_pass = self.pass_ends_the_line(self.entering());
             let valuation = if last_pass {
@@ -7435,7 +7487,6 @@ where
             ));
         }
         prioritize(&mut plays, first, |candidate, play| candidate.0 == *play);
-        let mut valued = Vec::with_capacity(plays.len());
         for (play, valuation, ends) in plays {
             let (value, exact) = if ends {
                 (Some(valuation), true)
@@ -7465,9 +7516,12 @@ where
         if self.work_buffer.movegen_cut {
             return Ok(None);
         }
-        let mut plays = (self.work_buffer.lists[0].iter())
-            .map(|candidate| candidate.play.clone())
-            .collect::<Vec<_>>();
+        let list = &self.work_buffer.lists[0];
+        let mut plays = Vec::new();
+        if room_in(None, &mut plays, list.len() + 1).is_err() {
+            return Ok(None);
+        }
+        plays.extend(list.iter().map(|candidate| candidate.play.clone()));
         if self.allows_pass(true) {
             plays.push(movegen::Play::Exchange {
                 tiles: [][..].into(),
@@ -10068,7 +10122,8 @@ where
             } else {
                 (&mut arena.root, &mut lent.scratch)
             };
-            let shares = &mut state.shares;
+            let (shares, answered_shares) = (&mut state.shares, &mut state.answered_shares);
+            let (standing, stale) = (&mut state.standing, &mut state.stale);
             let replies = position.model.reply().is_some();
             let filled = (|| -> error::Returns<()> {
                 let (moves, order, valued, answered, reached, (ranked, places)) = &mut lists;
@@ -10099,7 +10154,11 @@ where
                 refill(limits, ranked, n)?;
                 refill(limits, places, n)?;
                 // each move's shares only under a reply model
-                refill(limits, shares, if replies { n } else { 0 })
+                refill(limits, shares, if replies { n } else { 0 })?;
+                refill(limits, answered_shares, if replies { n } else { 0 })?;
+                // a move's standing, should one be steered
+                refill(limits, standing, n)?;
+                refill(limits, stale, n)
             })();
             arena.give_lists(0, lent);
             if let Err(e) = filled {
@@ -11463,7 +11522,13 @@ where
             limits.reserve(bytes).map(drop)
         });
         self.deals.clone_from(&self.split_lists.deals);
-        laid
+        laid.map_err(|e| {
+            if e.is::<std::collections::TryReserveError>() {
+                limits.stop_refused()
+            } else {
+                e
+            }
+        })
     }
 
     // the part it is, k of n (0 of 1 when whole)
@@ -12759,12 +12824,17 @@ impl<P> PegBagState<P> {
             (self.reached).retain(|&other| valued[other].is_some());
         }
         if let Some((_, depth)) = self.answer {
-            let live = (0..self.moves.len())
-                .filter(|&k| self.live(k) && self.answered[k].is_some() && !self.stale[k])
-                .collect::<Vec<_>>();
+            // in the room of the ranks, which are found again below
+            let mut live = std::mem::take(&mut self.ranked);
+            live.clear();
+            live.extend(
+                (0..self.moves.len())
+                    .filter(|&k| self.live(k) && self.answered[k].is_some() && !self.stale[k]),
+            );
             if !live.is_empty() {
                 self.answer = Some((peg_bag_best(&live, &self.answered), depth));
             }
+            self.ranked = live;
         }
         let values = self.answer_values();
         let lacking = (0..self.moves.len())
@@ -15088,10 +15158,11 @@ fn moves_of<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
         });
         return Ok(());
     }
+    limits.listed(limits.placements::<LEAN, _, _, _>(mg, snapshot, (rack, made), None)?)?;
+    limits.room(moves, 1 + mg.plays().len())?;
     moves.push(movegen::Play::Exchange {
         tiles: [][..].into(),
     });
-    limits.listed(limits.placements::<LEAN, _, _, _>(mg, snapshot, (rack, made), None)?)?;
     moves.extend(
         (mg.plays_mut().drain(..))
             .filter(|vm| matches!(vm.play, movegen::Play::Place { .. }))
@@ -15762,22 +15833,27 @@ struct ReplyPaused {
     line: Vec<(u8, movegen::Play)>,
 }
 
-// a list's items from at on, taken off it
-fn take_from<T>(list: &mut Vec<T>, at: usize) -> Vec<T> {
+// a list's items from at on, taken off it; none, the list as it was, where
+// there is no room for them apart
+fn take_from<T>(list: &mut Vec<T>, at: usize) -> Option<Vec<T>> {
     if at == 0 {
-        std::mem::take(list)
-    } else {
-        list.split_off(at)
+        return Some(std::mem::take(list));
     }
+    let mut taken = Vec::new();
+    room_in(None, &mut taken, list.len() - at).ok()?;
+    taken.extend(list.drain(at..));
+    Some(taken)
 }
 
-// what take_from took, put back at the list's end
-fn put_back<T>(list: &mut Vec<T>, taken: Vec<T>) {
+// what take_from took, put back at the list's end, where it has room
+fn put_back<T>(list: &mut Vec<T>, taken: Vec<T>) -> Result<(), Refused> {
     if list.is_empty() {
         *list = taken;
     } else {
+        room_in(None, list, taken.len())?;
         list.extend(taken);
     }
+    Ok(())
 }
 
 // how far a node of a reply model's walk got: whether it has begun, the pass
@@ -18696,20 +18772,26 @@ where
             self.exact &= reached.exact;
             lists.moves = paused.moves;
             r.reply_places = paused.names;
-            r.racks.extend(paused.racks);
-            put_back(&mut r.replies, paused.replies);
-            put_back(&mut r.rack_moves, paused.rack_moves);
-            put_back(&mut r.heads, paused.heads);
-            put_back(&mut r.holders, paused.holders);
-            r.spans.extend(
-                (paused.spans.iter())
-                    .map(|&(rack, from, to)| (marks2.0 + rack, marks2.3 + from, marks2.3 + to)),
-            );
-            r.places.extend(paused.places.iter().map(|s| marks2.1 + s));
-            r.scores.extend(paused.scores);
-            r.res.extend(paused.best);
-            r.chosen.extend(paused.chosen);
             r.lines[d] = paused.line;
+            let (mut spans, mut places) = (paused.spans, paused.places);
+            for (rack, from, to) in &mut spans {
+                *rack += marks2.0;
+                *from += marks2.3;
+                *to += marks2.3;
+            }
+            places.iter_mut().for_each(|s| *s += marks2.1);
+            // begun again where there is no room to put them all back
+            listed = put_back(&mut r.replies, paused.replies)
+                .and_then(|()| put_back(&mut r.rack_moves, paused.rack_moves))
+                .and_then(|()| put_back(&mut r.heads, paused.heads))
+                .and_then(|()| put_back(&mut r.holders, paused.holders))
+                .and_then(|()| put_back(&mut r.racks, paused.racks))
+                .and_then(|()| put_back(&mut r.spans, spans))
+                .and_then(|()| put_back(&mut r.places, places))
+                .and_then(|()| put_back(&mut r.scores, paused.scores))
+                .and_then(|()| put_back(&mut r.res, paused.best))
+                .and_then(|()| put_back(&mut r.chosen, paused.chosen))
+                .map_err(|_| self.limits.stop_refused());
         } else if ours {
             listed = in_bag_moves::<LEAN, _, _, M>(
                 self.gc,
@@ -18736,28 +18818,30 @@ where
             }
         });
         let stopped = found.is_err() && self.limits.stopped.get() && was_listed;
-        let paused = stopped.then(|| {
+        // not kept, to be begun again, where there is no room for it
+        let keep = || {
             let line = std::mem::take(&mut r.lines[d]);
             if ours {
-                let best = marks.0..marks.0 + if reached.begun { b - a } else { 0 };
-                return ReplyPaused {
+                r.res
+                    .truncate(marks.0 + if reached.begun { b - a } else { 0 });
+                return Some(ReplyPaused {
                     moves: std::mem::take(&mut lists.moves),
-                    scores: r.scores.split_off(marks.3),
-                    best: r.res[best].to_vec(),
+                    scores: take_from(&mut r.scores, marks.3)?,
+                    best: take_from(&mut r.res, marks.0)?,
                     reached,
                     line,
                     ..Default::default()
-                };
+                });
             }
-            let mut spans = r.spans.split_off(marks2.1);
+            let mut spans = take_from(&mut r.spans, marks2.1)?;
             for (rack, from, to) in &mut spans {
                 *rack -= marks2.0;
                 *from -= marks2.3;
                 *to -= marks2.3;
             }
-            let mut places = r.places.split_off(marks3.0);
+            let mut places = take_from(&mut r.places, marks3.0)?;
             places.iter_mut().for_each(|s| *s -= marks2.1);
-            ReplyPaused {
+            Some(ReplyPaused {
                 moves: if reached.listing {
                     std::mem::take(&mut lists.moves)
                 } else {
@@ -18768,19 +18852,20 @@ where
                 } else {
                     std::mem::take(&mut r.reply_places)
                 },
-                racks: r.racks.split_off(marks2.0),
+                racks: take_from(&mut r.racks, marks2.0)?,
                 spans,
-                replies: take_from(&mut r.replies, marks2.2),
-                rack_moves: take_from(&mut r.rack_moves, marks2.3),
-                heads: take_from(&mut r.heads, marks4.0),
-                holders: take_from(&mut r.holders, marks4.1),
+                replies: take_from(&mut r.replies, marks2.2)?,
+                rack_moves: take_from(&mut r.rack_moves, marks2.3)?,
+                heads: take_from(&mut r.heads, marks4.0)?,
+                holders: take_from(&mut r.holders, marks4.1)?,
                 places,
-                chosen: r.chosen.split_off(marks3.1),
+                chosen: take_from(&mut r.chosen, marks3.1)?,
                 reached,
                 line,
                 ..Default::default()
-            }
-        });
+            })
+        };
+        let paused = if stopped { keep() } else { None };
         self.valued.reply_pauses.finish(slot, key, paused);
         r.lists[d] = lists;
         r.res.truncate(marks.0);
@@ -19029,7 +19114,9 @@ where
         }
         if done < n {
             let len = r.items[r.at[a]].pos.racks[mover as usize].len();
-            r.rack_places.try_reserve(r.spans.len() - spans_at)?;
+            (r.rack_places)
+                .try_reserve(r.spans.len() - spans_at)
+                .map_err(|_| self.limits.stop_refused())?;
             for (s, &(from, _, _)) in r.spans.iter().enumerate().skip(spans_at) {
                 let hash = hasher.hash_one(&r.racks[from..from + len]);
                 r.rack_places.entry(hash).or_insert(s);
@@ -19081,7 +19168,8 @@ where
                     };
                     let told = rack_moves.len() - moves_from;
                     self.limits.room(rack_moves, lists.moves.len() - told)?;
-                    reply_places.try_reserve(lists.moves.len() - told)?;
+                    (reply_places.try_reserve(lists.moves.len() - told))
+                        .map_err(|_| self.limits.stop_refused())?;
                     for (k, play) in lists.moves.iter().enumerate().skip(told) {
                         if k != told && k.is_multiple_of(REPLY_PART) {
                             self.stop_at_a_limit()?;
@@ -19111,7 +19199,7 @@ where
                     racks.extend_from_slice(rack);
                     spans.push((from, moves_from, rack_moves.len()));
                     reached.listing = false;
-                    rack_places.try_reserve(1)?;
+                    (rack_places.try_reserve(1)).map_err(|_| self.limits.stop_refused())?;
                     rack_places.entry(rack_hash).or_insert(spans.len() - 1);
                     spans.len() - 1
                 }
