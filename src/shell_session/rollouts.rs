@@ -797,12 +797,8 @@ impl Session {
         writeln!(out)?;
         let count = replies.count.unwrap_or(listed.len());
         for (rank, (play, seen, bingo)) in listed.iter().take(count).enumerate() {
-            let mut play = (*play).clone();
-            if let movegen::Play::Place { word, score, .. } = &mut play {
-                *word = (word.iter())
-                    .map(|&tile| if tile & simmer::THROUGH != 0 { 0 } else { tile })
-                    .collect::<Vec<_>>()[..]
-                    .into();
+            let mut play = play.play.clone();
+            if let movegen::Play::Place { score, .. } = &mut play {
                 *score = equity::Equity::new(seen.score);
             }
             let text = coordinates::written(play.fmt(&snapshot)?.to_string());
