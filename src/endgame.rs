@@ -5465,6 +5465,74 @@ where
         Ok(Some(frame.best))
     }
 
+    // a node one ply from the depth, not the root, valued by its best move
+    // (Moves::gen_best_last), that alone listed, where it plays out; none
+    // where there is no move
+    #[inline(always)]
+    fn value_from_best(&mut self, node: &Enter, key: u64) -> error::Returns<Option<Searched>> {
+        let Enter {
+            ply,
+            player_idx,
+            beta,
+            ref scoreless,
+            ..
+        } = *node;
+        let work_buffer = &mut self.work_buffer;
+        let rack = &work_buffer.racks[usize::from(player_idx)];
+        let kept = work_buffer.rack_scores[usize::from(player_idx ^ 1)];
+        let started = (self.progress.is_some()).then(|| Started::now(work_buffer.clock));
+        work_buffer.movegen.gen_best_last(
+            &movegen::BoardSnapshot::new(
+                &work_buffer.board_tiles,
+                &self.game_config,
+                &self.graphs,
+                &self.klv,
+            ),
+            rack,
+            2 * kept,
+            kept,
+        )?;
+        if let Some(started) = started {
+            work_buffer.dur_movegen += started.elapsed();
+        }
+        let rack_len = rack.len();
+        work_buffer.begin_list(ply);
+        work_buffer.keeps[ply] = false;
+        let (list, ordered) = (&mut work_buffer.lists[ply], &mut work_buffer.orders[ply]);
+        list.clear();
+        ordered.clear();
+        let Some(best) = work_buffer.movegen.plays().first() else {
+            return Ok(None);
+        };
+        let movegen::Play::Place { word, .. } = &best.play else {
+            return Ok(None);
+        };
+        let placed = word.iter().filter(|&&tile| tile != 0).count();
+        let mut frame = Frame::new(node.clone(), false, key, false);
+        frame.best.value = best.equity;
+        if placed == rack_len {
+            add_placement(list, ordered, &best.play, 0, placed, rack_len, 2 * kept)?;
+            // another move may yet be worth more than its value here
+            frame.best.complete = rack_len == 1 || best.equity >= beta;
+        } else {
+            frame.best.complete = false;
+        }
+        if self.allows_pass(false) && frame.best.value < beta {
+            let value = if self.pass_ends_the_line(scoreless.clone()) {
+                self.both_pass_value(player_idx)
+            } else {
+                frame.best.complete = false;
+                -self.both_pass_value(player_idx ^ 1)
+            };
+            if value > frame.best.value {
+                frame.best.value = value;
+                frame.best_play = PASS_PLAY;
+            }
+        }
+        self.finish(&frame);
+        Ok(Some(frame.best))
+    }
+
     // the cap on player_idx's move from ply by the best reply on the lanes it
     // leaves alone, when no higher than alpha, and whether that plays out
     #[inline(always)]
@@ -7325,6 +7393,15 @@ where
             if searched.is_some() {
                 return Ok(searched);
             }
+        }
+
+        if TWO_PLAYERS
+            && M::BEST_LAST
+            && depth == 1
+            && !root
+            && let Some(searched) = self.value_from_best(&node, key)?
+        {
+            return Ok(Some(searched));
         }
 
         // the list stays at its ply while searched, for the ply two down to
