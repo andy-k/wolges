@@ -1,6 +1,5 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use wolges::game_kind::Words;
 use wolges::{endgame_watch, error, game_args, shell_driver, shell_session};
 
 #[global_allocator]
@@ -36,13 +35,11 @@ struct Cli {
 
 fn main() -> error::MainReturns {
     let cli: Cli = clap::Parser::parse();
-    Ok(shell_driver::run_shell::<Words, false>(
-        shell_driver::ShellOptions {
-            quiet: cli.quiet,
-            memory: endgame_watch::memory_limit(cli.max_memory)?,
-            threads: cli.threads,
-            rules: cli.game.make_game_config()?,
-            parts: shell_session::preset_parts_of(&cli.game)?,
-        },
-    )?)
+    Ok(shell_driver::run_words_shell(shell_driver::ShellOptions {
+        quiet: cli.quiet,
+        memory: endgame_watch::memory_limit(cli.max_memory)?,
+        threads: cli.threads,
+        rules: cli.game.make_game_config()?,
+        parts: shell_session::preset_parts_of(&cli.game)?,
+    })?)
 }
