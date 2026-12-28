@@ -3801,14 +3801,17 @@ fn census_board<K: GameKind, N: kwg::Node + Sync + Send>(
     w.sheet.iter_mut().for_each(|v| *v = 0);
     let num_blanks_eff = (w.unseen_tally[0] as usize).min(rack_size);
     let ts = std::time::Instant::now();
-    let n_cand = w.move_generator.fill_sheet(
+    let n_cand = w.move_generator.fill_census_sheet(
         &w.game_state.board_tiles,
-        SpellTables {
-            game_config,
-            graphs: cg.graphs,
-            klv: cg.klv0,
-            lat,
-        },
+        (
+            SpellTables {
+                game_config,
+                graphs: cg.graphs,
+                klv: cg.klv0,
+                lat,
+            },
+            cg.add_table,
+        ),
         SpellPool {
             unseen_tally: &w.unseen_tally,
             num_blanks_eff,
