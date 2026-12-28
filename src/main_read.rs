@@ -842,6 +842,7 @@ fn do_krt(
     alphabet: &alphabet::Alphabet,
     out: &mut impl std::io::Write,
 ) -> error::Returns<()> {
+    racks::RackTable::check_krt(krt, alphabet.len())?;
     let (rack_size, counts) = racks::RackTable::krt_header(krt);
     write_krt_header(out, rack_size, counts)?;
     let mut rank = 0u64;

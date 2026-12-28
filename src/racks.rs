@@ -397,6 +397,50 @@ impl RackTable {
         Ok(())
     }
 
+    // refuses bytes that are not a whole .krt of at most this many tiles
+    pub fn check_krt(krt: &[u8], alphabet_len: u8) -> error::Returns<()> {
+        let whole = (|| {
+            let [rack_size, tiles, rest @ ..] = krt else {
+                return None;
+            };
+            if !(1..=MAX_RACK_SIZE).contains(rack_size) || !(1..=alphabet_len).contains(tiles) {
+                return None;
+            }
+            let (counts, rest) = rest.split_at_checked(usize::from(*tiles))?;
+            let table = Self::of_bag(*rack_size, counts.into());
+            let (ns, orders) = rest.split_at_checked(table.num_racks().ok()?)?;
+            let mut ns = ns.iter();
+            let mut orders = Some(orders);
+            table.each_num_subracks((0, usize::from(*rack_size), 1), &mut |num_subracks| {
+                orders = (|| {
+                    let (order, later) = orders?.split_at_checked(num_subracks)?;
+                    let last = *ns.next()?;
+                    (usize::from(last) + 1 == num_subracks
+                        && order.iter().fold(0, |most, &at| at.max(most)) <= last)
+                        .then_some(later)
+                })();
+            });
+            orders?.is_empty().then_some(())
+        })();
+        Ok(whole.ok_or("not a whole rack table of these tiles")?)
+    }
+
+    // each full rack's subracks by rank, as walk takes the racks, from tile t
+    // on with left more tiles to choose, those before making num_subracks
+    fn each_num_subracks(
+        &self,
+        (t, left, num_subracks): (usize, usize, usize),
+        f: &mut impl FnMut(usize),
+    ) {
+        if left == 0 {
+            f(num_subracks);
+        } else if self.ways[t * (self.rack_size as usize + 1) + left] != 0 {
+            for c in 0..=(self.counts[t] as usize).min(left) {
+                self.each_num_subracks((t + 1, left - c, num_subracks * (c + 1)), f);
+            }
+        }
+    }
+
     // a .krt's rack size, and each tile's count in the bag
     #[inline(always)]
     pub fn krt_header(krt: &[u8]) -> (u8, &[u8]) {
