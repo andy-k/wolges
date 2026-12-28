@@ -945,6 +945,9 @@ fn sim_decide<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync +
         game_state.current_player().num_exchanges,
         field,
     )?;
+    if move_generator.plays.is_empty() {
+        return Err("sim-recall: a field of 0 leaves no move to decide".into());
+    }
     driver.reseed(seed);
     driver.begin_decision(&move_generator.plays, game_state, iters, &[])?;
     Ok(move_generator.plays[driver.best_so_far()].play.clone())
