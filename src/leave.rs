@@ -132,16 +132,15 @@ fn read_klv_with_racks(
 }
 
 #[derive(clap::Args)]
-#[command(arg(crate::twin!(lean, "no-lean")))]
 #[command(arg(crate::twin!(quiet, "no-quiet")))]
 #[command(arg(crate::twin!(no_games_log, "logs")))]
 #[command(arg(crate::twin!(racks_build, "no-krt-build")))]
 #[command(arg(crate::twin!(racks0_build, "no-p1-krt-build")))]
 #[command(arg(crate::twin!(racks1_build, "no-p2-krt-build")))]
 #[command(after_help = super::flags::TWINS_HELP)]
-struct SelfPlay {
-    #[arg(help = "the word graph (- for stdin)")]
-    kwg: String,
+struct SelfPlay<K: LeaveKind> {
+    #[command(flatten)]
+    graph: K::Graph,
     #[arg(value_name = "KLV1", help = "player 1's leaves (- for none)")]
     leave0: String,
     #[arg(value_name = "KLV2", help = "player 2's leaves (- for none)")]
@@ -168,9 +167,8 @@ struct SelfPlay {
         help = "start from this summary's samples, which count toward min_samples and are written out with the new ones; give the run a seed of its own (summarizing commands only)"
     )]
     resume: Option<String>,
-    #[arg(long, help = "generate with the lean arm")]
-    #[arg(overrides_with = "lean_twin")]
-    lean: bool,
+    #[command(flatten)]
+    arm: K::Arm,
     #[arg(
         long = "krt",
         value_name = "FILE",
@@ -222,15 +220,14 @@ struct SelfPlay {
 }
 
 #[derive(clap::Args)]
-#[command(arg(crate::twin!(lean, "no-lean")))]
 #[command(arg(crate::twin!(quiet, "no-quiet")))]
 #[command(arg(crate::twin!(racks_build, "no-krt-build")))]
 #[command(arg(crate::twin!(racks0_build, "no-p1-krt-build")))]
 #[command(arg(crate::twin!(racks1_build, "no-p2-krt-build")))]
 #[command(after_help = super::flags::TWINS_HELP)]
-struct Gilles {
-    #[arg(help = "the word graph (- for stdin)")]
-    kwg: String,
+struct Gilles<K: LeaveKind> {
+    #[command(flatten)]
+    graph: K::Graph,
     #[arg(value_name = "KLV1", help = "player 1's leaves (- for none)")]
     leave0: String,
     #[arg(value_name = "KLV2", help = "player 2's leaves (- for none)")]
@@ -258,9 +255,8 @@ struct Gilles {
         help = "start from this summary's samples, which count toward --min-samples and are written out with the new ones; give the run a seed of its own"
     )]
     resume: Option<String>,
-    #[arg(long, help = "generate with the lean arm")]
-    #[arg(overrides_with = "lean_twin")]
-    lean: bool,
+    #[command(flatten)]
+    arm: K::Arm,
     #[arg(
         long = "krt",
         value_name = "FILE",
@@ -309,12 +305,11 @@ struct Gilles {
 #[command(arg(crate::twin!(full, "no-full")))]
 #[command(arg(crate::twin!(completion_weights, "no-completion-weights")))]
 #[command(arg(crate::twin!(per_board_centering, "no-per-board-centering")))]
-#[command(arg(crate::twin!(lean, "no-lean")))]
 #[command(arg(crate::twin!(quiet, "no-quiet")))]
 #[command(after_help = super::flags::TWINS_HELP)]
-struct Census {
-    #[arg(help = "the word graph (- for stdin)")]
-    kwg: String,
+struct Census<K: LeaveKind> {
+    #[command(flatten)]
+    graph: K::Graph,
     #[arg(value_name = "KLV1", help = "player 1's leaves (- for none)")]
     leave0: String,
     #[arg(value_name = "KLV2", help = "player 2's leaves (- for none)")]
@@ -351,9 +346,8 @@ struct Census {
     )]
     #[arg(overrides_with = "per_board_centering_twin")]
     per_board_centering: bool,
-    #[arg(long, help = "generate with the lean arm")]
-    #[arg(overrides_with = "lean_twin")]
-    lean: bool,
+    #[command(flatten)]
+    arm: K::Arm,
     #[arg(long, help = "print no progress")]
     #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
@@ -370,7 +364,6 @@ struct Racks {
 }
 
 #[derive(clap::Args)]
-#[command(arg(crate::twin!(lean, "no-lean")))]
 #[command(arg(crate::twin!(p0_rollout_pool, "no-p1-rollout-pool")))]
 #[command(arg(crate::twin!(p1_rollout_pool, "no-p2-rollout-pool")))]
 #[command(arg(crate::twin!(p0_preempty, "no-p1-preempty")))]
@@ -384,9 +377,9 @@ struct Racks {
 #[command(arg(crate::twin!(racks0_build, "no-p1-krt-build")))]
 #[command(arg(crate::twin!(racks1_build, "no-p2-krt-build")))]
 #[command(after_help = super::flags::TWINS_HELP)]
-struct Compare {
-    #[arg(help = "the word graph (- for stdin)")]
-    kwg: String,
+struct Compare<K: LeaveKind> {
+    #[command(flatten)]
+    graph: K::Graph,
     #[arg(value_name = "KLV1", help = "player 1's leaves (- for none)")]
     klv0: String,
     #[arg(value_name = "KLV2", help = "player 2's leaves (- for none)")]
@@ -395,9 +388,8 @@ struct Compare {
     pairs: u64,
     #[arg(long, help = RunSeed::help("prints the one it picks if omitted"))]
     seed: Option<RunSeed>,
-    #[arg(long, help = "generate with the lean arm")]
-    #[arg(overrides_with = "lean_twin")]
-    lean: bool,
+    #[command(flatten)]
+    arm: K::Arm,
     #[arg(
         long = "krt",
         value_name = "FILE",
@@ -591,22 +583,8 @@ struct Compare {
         help = "player 2 picks its moves as this picker would once the bag is empty (solve: the solved position's move, within --p2-time-ms if given; stopped, the best move it found, else its own picker's) [default: as its own]"
     )]
     p1_endgame: Option<EndPicker>,
-    #[arg(
-        long = "p1-tilt",
-        value_name = "LEVEL",
-        allow_negative_numbers = true,
-        value_parser = clap::value_parser!(i8).range(-5..),
-        help = "player 1's own move generation finds only the words a tilt at this level lets it (move_filter::Tilt), drawn again each turn"
-    )]
-    p0_tilt: Option<i8>,
-    #[arg(
-        long = "p2-tilt",
-        value_name = "LEVEL",
-        allow_negative_numbers = true,
-        value_parser = clap::value_parser!(i8).range(-5..),
-        help = "player 2's own move generation finds only the words a tilt at this level lets it (move_filter::Tilt), drawn again each turn"
-    )]
-    p1_tilt: Option<i8>,
+    #[command(flatten)]
+    tilts: K::Tilts,
     #[arg(
         long = "p1-fresh",
         value_name = "N",
@@ -626,10 +604,11 @@ struct Compare {
     quiet: bool,
 }
 
-impl Compare {
+impl<K: LeaveKind> Compare<K> {
     // each player's bot, made of its p1- or p2- settings: the one place they
     // are taken
     fn bots(&self) -> [BotArgs; 2] {
+        let [p0_tilt, p1_tilt] = K::tilts(&self.tilts);
         [
             BotArgs {
                 picker: self.p0_picker.clone(),
@@ -644,7 +623,7 @@ impl Compare {
                 window: self.p0_window,
                 positional: self.p0_positional.clone().map(Into::into),
                 endgame: self.p0_endgame.clone(),
-                tilt: self.p0_tilt,
+                tilt: p0_tilt,
                 fresh: self.p0_fresh,
                 challenge: BotChallenge::Never,
             },
@@ -661,7 +640,7 @@ impl Compare {
                 window: self.p1_window,
                 positional: self.p1_positional.clone().map(Into::into),
                 endgame: self.p1_endgame.clone(),
-                tilt: self.p1_tilt,
+                tilt: p1_tilt,
                 fresh: self.p1_fresh,
                 challenge: BotChallenge::Never,
             },
@@ -670,14 +649,13 @@ impl Compare {
 }
 
 #[derive(clap::Args)]
-#[command(arg(crate::twin!(lean, "no-lean")))]
 #[command(arg(crate::twin!(digest, "no-digest")))]
 #[command(arg(crate::twin!(quiet, "no-quiet")))]
 #[command(arg(crate::twin!(racks_build, "no-krt-build")))]
 #[command(after_help = super::flags::TWINS_HELP)]
-struct HarvestBoards {
-    #[arg(help = "the word graph (- for stdin)")]
-    kwg: String,
+struct HarvestBoards<K: LeaveKind> {
+    #[command(flatten)]
+    graph: K::Graph,
     #[arg(value_name = "KLV", help = "the leaves (- for none)")]
     leave: String,
     #[arg(help = "the fen file to write")]
@@ -692,9 +670,8 @@ struct HarvestBoards {
         help = "also write every kth ply's board (each finished board only if omitted)"
     )]
     stride: Option<std::num::NonZeroU32>,
-    #[arg(long, help = "generate with the lean arm")]
-    #[arg(overrides_with = "lean_twin")]
-    lean: bool,
+    #[command(flatten)]
+    arm: K::Arm,
     #[arg(
         long = "krt",
         value_name = "FILE",
@@ -720,9 +697,9 @@ struct HarvestBoards {
 }
 
 #[derive(clap::Args)]
-struct CensusBoard {
-    #[arg(help = "the word graph (- for stdin)")]
-    kwg: String,
+struct CensusBoard<K: LeaveKind> {
+    #[command(flatten)]
+    graph: K::Graph,
     #[arg(help = "the leaves (- for none)")]
     klv: String,
     #[arg(value_name = "FEN", help = "the board, as a fen")]
@@ -732,9 +709,9 @@ struct CensusBoard {
 }
 
 #[derive(clap::Args)]
-struct Infer {
-    #[arg(help = "the word graph (- for stdin)")]
-    kwg: String,
+struct Infer<K: LeaveKind> {
+    #[command(flatten)]
+    graph: K::Graph,
     #[arg(help = "the leaves (- for none)")]
     klv: String,
     #[arg(value_name = "FEN", help = "the board before the move, as a fen")]
@@ -781,9 +758,9 @@ struct BoardStats {
 #[derive(clap::Args)]
 #[command(arg(crate::twin!(quiet, "no-quiet")))]
 #[command(after_help = super::flags::TWINS_HELP)]
-struct Openness {
-    #[arg(help = "the word graph (- for stdin)")]
-    kwg: String,
+struct Openness<K: LeaveKind> {
+    #[command(flatten)]
+    graph: K::Graph,
     #[arg(help = "the leaves (- for none)")]
     klv: String,
     #[arg(help = "the fen file, one board a line (- for stdin)")]
@@ -794,11 +771,10 @@ struct Openness {
 }
 
 #[derive(clap::Args)]
-#[command(arg(crate::twin!(lean, "no-lean")))]
 #[command(after_help = super::flags::TWINS_HELP)]
-struct Position {
-    #[arg(help = "the word graph (- for stdin)")]
-    kwg: String,
+struct Position<K: LeaveKind> {
+    #[command(flatten)]
+    graph: K::Graph,
     #[arg(help = "the leaves (- for none)")]
     klv: String,
     #[arg(value_name = "FEN", help = "the board, as a fen")]
@@ -813,18 +789,16 @@ struct Position {
         help = "write the board's dynamic leaves, from the tiles not on it, to FILE as a klv2 (needs a --full table)"
     )]
     dynamic: Option<String>,
-    #[arg(long, help = "generate with the lean arm")]
-    #[arg(overrides_with = "lean_twin")]
-    lean: bool,
+    #[command(flatten)]
+    arm: K::Arm,
 }
 
 #[derive(clap::Args)]
-#[command(arg(crate::twin!(lean, "no-lean")))]
 #[command(arg(crate::twin!(quiet, "no-quiet")))]
 #[command(after_help = super::flags::TWINS_HELP)]
-struct Winpct {
-    #[arg(help = "the word graph (- for stdin)")]
-    kwg: String,
+struct Winpct<K: LeaveKind> {
+    #[command(flatten)]
+    graph: K::Graph,
     #[arg(value_name = "KLV", help = "the leaves both players use (- for none)")]
     leave: String,
     #[arg(help = "the raw sparse csv to write (- for stdout)")]
@@ -833,9 +807,8 @@ struct Winpct {
     games: u64,
     #[arg(long, help = RunSeed::help("prints the one it picks if omitted"))]
     seed: Option<RunSeed>,
-    #[arg(long, help = "generate with the lean arm")]
-    #[arg(overrides_with = "lean_twin")]
-    lean: bool,
+    #[command(flatten)]
+    arm: K::Arm,
     #[arg(long, help = "print no progress")]
     #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
@@ -860,12 +833,11 @@ struct WinpctQuery {
 }
 
 #[derive(clap::Args)]
-#[command(arg(crate::twin!(lean, "no-lean")))]
 #[command(arg(crate::twin!(quiet, "no-quiet")))]
 #[command(after_help = super::flags::TWINS_HELP)]
-struct WinpctEval {
-    #[arg(help = "the word graph (- for stdin)")]
-    kwg: String,
+struct WinpctEval<K: LeaveKind> {
+    #[command(flatten)]
+    graph: K::Graph,
     #[arg(value_name = "KLV", help = "the leaves both players use (- for none)")]
     leave: String,
     #[arg(help = "the win% table to score")]
@@ -874,9 +846,8 @@ struct WinpctEval {
     games: u64,
     #[arg(long, help = RunSeed::help("prints the one it picks if omitted; use a held-out seed"))]
     seed: Option<RunSeed>,
-    #[arg(long, help = "generate with the lean arm")]
-    #[arg(overrides_with = "lean_twin")]
-    lean: bool,
+    #[command(flatten)]
+    arm: K::Arm,
     #[arg(long, help = "print no progress")]
     #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
@@ -902,7 +873,7 @@ struct CompareCombine {
 #[derive(clap::Args)]
 #[command(arg(crate::twin!(quiet, "no-quiet")))]
 #[command(after_help = super::flags::TWINS_HELP)]
-struct SummaryInOut {
+pub struct SummaryInOut {
     #[arg(value_name = "IN")]
     input: String,
     #[arg(value_name = "OUT")]
@@ -934,7 +905,7 @@ struct Generate {
 #[command(arg(crate::twin!(lean, "no-lean")))]
 #[command(arg(crate::twin!(quiet, "no-quiet")))]
 #[command(after_help = super::flags::TWINS_HELP)]
-struct Playability {
+pub struct Playability {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
     #[arg(value_name = "KLV", help = "the leaves (- for none)")]
@@ -952,19 +923,19 @@ struct Playability {
 }
 
 #[derive(clap::Subcommand)]
-enum Task {
+enum Task<K: LeaveKind> {
     #[command(about = "autoplay games, logging to a pair of csv")]
-    Autoplay(SelfPlay),
+    Autoplay(SelfPlay<K>),
     #[command(about = "autoplay and also save the summary")]
-    AutoplaySummarize(SelfPlay),
+    AutoplaySummarize(SelfPlay<K>),
     #[command(about = "autoplay through bag exhaustion and save only the summary")]
-    AutoplaySummarizeOnly(SelfPlay),
+    AutoplaySummarizeOnly(SelfPlay<K>),
     #[command(about = "GillesB board sampling, summarized as autoplay-summarize does")]
-    Gilles(Gilles),
+    Gilles(Gilles<K>),
     #[command(about = "census leave generation")]
-    Census(Census),
+    Census(Census<K>),
     #[command(about = "play game pairs between two players, each with its own leaves and picker")]
-    Compare(Compare),
+    Compare(Compare<K>),
     #[command(
         about = "write every full rack's subracks' order from these leaves as a .krt, which compare and harvest-boards read with --krt and these leaves"
     )]
@@ -972,15 +943,15 @@ enum Task {
     #[command(about = "combine compare reports by summing their games")]
     CompareCombine(CompareCombine),
     #[command(about = "play games and write their boards as fen, one per line")]
-    HarvestBoards(HarvestBoards),
+    HarvestBoards(HarvestBoards<K>),
     #[command(
         about = "census one board given as fen: the best equity each listed rack could get on it; no sampling, no coverage, no mover's rack"
     )]
-    CensusBoard(CensusBoard),
+    CensusBoard(CensusBoard<K>),
     #[command(
         about = "the racks the player who made one move could have held, each weighed by its chance to be dealt and by the equity the move gives up for it"
     )]
-    Infer(Infer),
+    Infer(Infer<K>),
     #[command(
         about = "what the pool reweight does to one rack on one board: the static and dynamic value of every kept subrack"
     )]
@@ -992,42 +963,214 @@ enum Task {
     #[command(
         about = "how open each board in a fen file is: what a rack dealt from its unseen pool makes on it at best, exactly, beside what the board shows at a glance, and how well each glance predicts it"
     )]
-    Openness(Openness),
+    Openness(Openness<K>),
     #[command(
         about = "one board given as fen: the board, the tiles not on it, its words and its shape; with a rack, the rack's moves and dynamic leaves"
     )]
-    Position(Position),
+    Position(Position<K>),
     #[command(about = "record an empirical win% table from hasty self-play")]
-    Winpct(Winpct),
+    Winpct(Winpct<K>),
     #[command(about = "say the win% at a spread from a win% table, or from the sigmoid")]
     WinpctQuery(WinpctQuery),
     #[command(about = "score a win% table and the simmer's sigmoid by Brier (lower is better)")]
-    WinpctEval(WinpctEval),
+    WinpctEval(WinpctEval<K>),
     #[command(about = "combine winpct raw tables by summing their histograms")]
     WinpctCombine(InOut),
     #[command(about = "summarize a log")]
     Summarize(SummaryInOut),
     #[command(about = "combine summaries into one and recompute totals")]
     Resummarize(SummaryInOut),
-    #[command(about = "resummarize, sorted by length first")]
-    ResummarizePlayability(SummaryInOut),
-    #[command(about = "resummarize, sorted by playability first")]
-    ResummarizePlayabilityAll(SummaryInOut),
+    #[command(flatten)]
+    Resort(K::Resort),
     #[command(about = "generate leaves up to rack_size - 1")]
     Generate(Generate),
     #[command(about = "generate leaves up to rack_size")]
     GenerateFull(Generate),
-    #[command(about = "autoplay and record prorated found best words and their losses")]
-    Playability(Playability),
+    #[command(flatten)]
+    Own(K::Own),
 }
 
-impl Task {
+impl<K: LeaveKind> Task<K> {
     // the tasks that play two players against each other
     #[inline]
     fn needs_two_players(&self) -> bool {
         matches!(
             self,
             Task::Compare(_) | Task::Winpct(_) | Task::WinpctEval(_)
+        )
+    }
+}
+
+// what leave takes on one game's command line and not on another's
+pub trait LeaveKind: GameKind {
+    type Graph: clap::Args; // the word graph
+    type Format: clap::Args; // what kind of graph it is
+    type Arm: clap::Args;
+    type Tilts: clap::Args; // compare's players'
+    type Resort: clap::Subcommand; // its commands after resummarize
+    type Own: clap::Subcommand; // and after the rest
+
+    // the help, with what it words otherwise
+    fn leave_commands(commands: clap::Command) -> clap::Command {
+        commands
+    }
+
+    fn game_config(options: &game_args::GameArgs) -> error::Returns<game_config::GameConfig>;
+
+    fn read_graph(
+        game_config: &game_config::GameConfig,
+        graph: &Self::Graph,
+        format: &Self::Format,
+    ) -> error::Returns<kwg::Kwg<kwg::Node24>>;
+
+    fn lean(arm: &Self::Arm) -> bool;
+
+    fn tilts(tilts: &Self::Tilts) -> [Option<i8>; 2];
+
+    fn resort(command: Self::Resort, game_config: game_config::GameConfig) -> error::Returns<()>;
+
+    fn run_own(
+        command: Self::Own,
+        game_config: game_config::GameConfig,
+        format: &Self::Format,
+        threads: usize,
+    ) -> error::Returns<()>;
+}
+
+#[derive(clap::Args)]
+pub struct WordGraph {
+    #[arg(help = "the word graph (- for stdin)")]
+    kwg: String,
+}
+
+#[derive(clap::Args)]
+#[command(arg(crate::twin!(kbwg, "no-kbwg")))]
+pub struct WordGraphFormat {
+    #[arg(long, help = "the word graph is a kbwg")]
+    #[arg(overrides_with = "kbwg_twin")]
+    kbwg: bool,
+}
+
+#[derive(clap::Args)]
+#[command(arg(crate::twin!(lean, "no-lean")))]
+pub struct EitherArm {
+    #[arg(long, help = "generate with the lean arm")]
+    #[arg(overrides_with = "lean_twin")]
+    lean: bool,
+}
+
+#[derive(clap::Args)]
+pub struct WordTilts {
+    #[arg(
+        long = "p1-tilt",
+        value_name = "LEVEL",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(i8).range(-5..),
+        help = "player 1's own move generation finds only the words a tilt at this level lets it (move_filter::Tilt), drawn again each turn"
+    )]
+    p0_tilt: Option<i8>,
+    #[arg(
+        long = "p2-tilt",
+        value_name = "LEVEL",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(i8).range(-5..),
+        help = "player 2's own move generation finds only the words a tilt at this level lets it (move_filter::Tilt), drawn again each turn"
+    )]
+    p1_tilt: Option<i8>,
+}
+
+#[derive(clap::Subcommand)]
+pub enum ResortWords {
+    #[command(about = "resummarize, sorted by length first")]
+    ResummarizePlayability(SummaryInOut),
+    #[command(about = "resummarize, sorted by playability first")]
+    ResummarizePlayabilityAll(SummaryInOut),
+}
+
+#[derive(clap::Subcommand)]
+pub enum WordCommand {
+    #[command(about = "autoplay and record prorated found best words and their losses")]
+    Playability(Playability),
+}
+
+impl LeaveKind for Words {
+    type Graph = WordGraph;
+    type Format = WordGraphFormat;
+    type Arm = EitherArm;
+    type Tilts = WordTilts;
+    type Resort = ResortWords;
+    type Own = WordCommand;
+
+    fn game_config(options: &game_args::GameArgs) -> error::Returns<game_config::GameConfig> {
+        options.make_game_config()
+    }
+
+    fn read_graph(
+        game_config: &game_config::GameConfig,
+        graph: &WordGraph,
+        format: &WordGraphFormat,
+    ) -> error::Returns<kwg::Kwg<kwg::Node24>> {
+        read_kwg(game_config, &graph.kwg, format.kbwg)
+    }
+
+    fn lean(arm: &EitherArm) -> bool {
+        arm.lean
+    }
+
+    fn tilts(tilts: &WordTilts) -> [Option<i8>; 2] {
+        [tilts.p0_tilt, tilts.p1_tilt]
+    }
+
+    fn resort(command: ResortWords, game_config: game_config::GameConfig) -> error::Returns<()> {
+        match command {
+            ResortWords::ResummarizePlayability(a) => {
+                let mut out = make_writer(&a.output)?;
+                resummarize_summaries::<'p', _, _>(
+                    game_config,
+                    csv::ReaderBuilder::new()
+                        .has_headers(false)
+                        .from_reader(make_reader(&a.input)?),
+                    csv::Writer::from_writer(&mut out),
+                    a.quiet,
+                )?;
+                Ok(out.done()?)
+            }
+            ResortWords::ResummarizePlayabilityAll(a) => {
+                let mut out = make_writer(&a.output)?;
+                resummarize_summaries::<'P', _, _>(
+                    game_config,
+                    csv::ReaderBuilder::new()
+                        .has_headers(false)
+                        .from_reader(make_reader(&a.input)?),
+                    csv::Writer::from_writer(&mut out),
+                    a.quiet,
+                )?;
+                Ok(out.done()?)
+            }
+        }
+    }
+
+    fn run_own(
+        command: WordCommand,
+        game_config: game_config::GameConfig,
+        format: &WordGraphFormat,
+        threads: usize,
+    ) -> error::Returns<()> {
+        let WordCommand::Playability(a) = command;
+
+        let kwg = read_kwg(&game_config, &a.kwg, format.kbwg)?;
+        let klv = read_klv(&game_config, &a.leave)?;
+        discover_playability(
+            game_config,
+            kwg,
+            klv,
+            GamesParams {
+                num_games: a.games,
+                seed: a.seed,
+                threads,
+                lean: a.lean,
+                quiet: a.quiet,
+            },
         )
     }
 }
@@ -1064,32 +1207,30 @@ when low disk space, note that in bash:
         crate::twins_help!()
     )
 )]
-#[command(arg(crate::twin!(kbwg, "no-kbwg")))]
-struct Cli {
-    #[arg(long, help = "the word graph is a kbwg")]
-    #[arg(overrides_with = "kbwg_twin")]
-    kbwg: bool,
+struct Cli<K: LeaveKind> {
+    #[command(flatten)]
+    format: K::Format,
     #[arg(long, allow_negative_numbers = true, help = parallelism::THREADS_HELP)]
     threads: Option<i64>,
     #[command(subcommand)]
-    task: Task,
+    task: Task<K>,
     #[command(flatten)]
     game: game_args::GameArgs,
 }
 
 #[inline]
-fn run<K: GameKind, const LEAN_ONLY: bool>(
-    task: Task,
+fn run<K: LeaveKind, const LEAN_ONLY: bool>(
+    task: Task<K>,
     game_config: game_config::GameConfig,
     threads: usize,
-    kbwg: bool,
+    format: &K::Format,
 ) -> error::Returns<()>
 where
     endgame::Arm<LEAN_ONLY>: Arms<K::Moves>,
 {
     match task {
         Task::Autoplay(a) => {
-            let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
+            let kwg = K::read_graph(&game_config, &a.graph, format)?;
             let (klv0, klv1) = read_klv_pair_with_racks(
                 &game_config,
                 &a.leave0,
@@ -1120,14 +1261,14 @@ where
                     seed: a.seed,
                     resume: a.resume,
                     threads,
-                    lean: a.lean,
+                    lean: K::lean(&a.arm),
                     quiet: a.quiet,
                     games_log: !a.no_games_log,
                 },
             )
         }
         Task::AutoplaySummarize(a) => {
-            let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
+            let kwg = K::read_graph(&game_config, &a.graph, format)?;
             let (klv0, klv1) = read_klv_pair_with_racks(
                 &game_config,
                 &a.leave0,
@@ -1158,14 +1299,14 @@ where
                     seed: a.seed,
                     resume: a.resume,
                     threads,
-                    lean: a.lean,
+                    lean: K::lean(&a.arm),
                     quiet: a.quiet,
                     games_log: !a.no_games_log,
                 },
             )
         }
         Task::AutoplaySummarizeOnly(a) => {
-            let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
+            let kwg = K::read_graph(&game_config, &a.graph, format)?;
             let (klv0, klv1) = read_klv_pair_with_racks(
                 &game_config,
                 &a.leave0,
@@ -1196,14 +1337,14 @@ where
                     seed: a.seed,
                     resume: a.resume,
                     threads,
-                    lean: a.lean,
+                    lean: K::lean(&a.arm),
                     quiet: a.quiet,
                     games_log: !a.no_games_log,
                 },
             )
         }
         Task::Gilles(a) => {
-            let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
+            let kwg = K::read_graph(&game_config, &a.graph, format)?;
             let (klv0, klv1) = read_klv_pair_with_racks(
                 &game_config,
                 &a.leave0,
@@ -1231,7 +1372,7 @@ where
                     num_games: a.games,
                     seed: a.seed,
                     threads,
-                    lean: a.lean,
+                    lean: K::lean(&a.arm),
                     quiet: a.quiet,
                 },
                 GillesParams {
@@ -1243,7 +1384,7 @@ where
         }
         Task::Census(a) => {
             let board_counts = parse_board_counts(&a.boards)?;
-            let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
+            let kwg = K::read_graph(&game_config, &a.graph, format)?;
             let klvs = read_klv_pair(&game_config, &a.leave0, &a.leave1)?;
             generate_census_leaves::<K, _>(
                 game_config,
@@ -1257,7 +1398,7 @@ where
                     full: a.full,
                     completion_weights: a.completion_weights,
                     per_board_centering: a.per_board_centering,
-                    lean: a.lean,
+                    lean: K::lean(&a.arm),
                     quiet: a.quiet,
                 },
             )
@@ -1289,7 +1430,7 @@ where
                 positional(bots[0].positional.clone())?,
                 positional(bots[1].positional.clone())?,
             ];
-            let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
+            let kwg = K::read_graph(&game_config, &a.graph, format)?;
             let (klv0, klv1) = read_klv_pair_with_racks(
                 &game_config,
                 &a.klv0,
@@ -1324,7 +1465,7 @@ where
                 positional,
                 quiet: a.quiet,
             };
-            match (a.lean, hasty_only) {
+            match (K::lean(&a.arm), hasty_only) {
                 (false, false) => compare_players::<K, _, _, false, false, LEAN_ONLY>(
                     game_config,
                     kwg,
@@ -1367,7 +1508,7 @@ where
             Ok(())
         }
         Task::HarvestBoards(a) => {
-            let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
+            let kwg = K::read_graph(&game_config, &a.graph, format)?;
             let klv = read_klv_with_racks(
                 &game_config,
                 &a.leave,
@@ -1383,19 +1524,19 @@ where
                     num_games: a.games,
                     seed: a.seed,
                     stride: a.stride,
-                    lean: a.lean,
+                    lean: K::lean(&a.arm),
                     digest: a.digest,
                     quiet: a.quiet,
                 },
             )
         }
         Task::CensusBoard(a) => {
-            let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
+            let kwg = K::read_graph(&game_config, &a.graph, format)?;
             let klv = read_klv(&game_config, &a.klv)?;
             census_one_board::<K, _, _>(game_config, kwg, klv, &a.board, &a.racks)
         }
         Task::Infer(a) => {
-            let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
+            let kwg = K::read_graph(&game_config, &a.graph, format)?;
             let klv = read_klv(&game_config, &a.klv)?;
             infer_one_move::<K, _, _>(game_config, kwg, klv, &a, threads)
         }
@@ -1405,12 +1546,12 @@ where
         }
         Task::BoardStats(a) => board_stats::<K>(game_config, &mut make_reader(&a.boards)?, a.quiet),
         Task::Openness(a) => {
-            let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
+            let kwg = K::read_graph(&game_config, &a.graph, format)?;
             let klv = read_klv(&game_config, &a.klv)?;
             board_openness::<K, _, _>(game_config, kwg, klv, &a.boards, threads, a.quiet)
         }
         Task::Position(a) => {
-            let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
+            let kwg = K::read_graph(&game_config, &a.graph, format)?;
             let klv = read_klv(&game_config, &a.klv)?;
             inspect_position::<K, _>(
                 game_config,
@@ -1422,12 +1563,12 @@ where
                     num_moves: a.moves,
                     dynamic_out: a.dynamic.as_deref(),
                     threads,
-                    lean: a.lean,
+                    lean: K::lean(&a.arm),
                 },
             )
         }
         Task::Winpct(a) => {
-            let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
+            let kwg = K::read_graph(&game_config, &a.graph, format)?;
             let klv = std::sync::Arc::new(read_klv(&game_config, &a.leave)?);
             generate_winpct_table::<K, _, _>(
                 game_config,
@@ -1438,13 +1579,13 @@ where
                     num_games: a.games,
                     seed: a.seed,
                     threads,
-                    lean: a.lean,
+                    lean: K::lean(&a.arm),
                     quiet: a.quiet,
                 },
             )
         }
         Task::WinpctEval(a) => {
-            let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
+            let kwg = K::read_graph(&game_config, &a.graph, format)?;
             let klv = std::sync::Arc::new(read_klv(&game_config, &a.leave)?);
             let table = win_pct::WinPctTable::from_csv(make_reader(&a.table)?)?;
             generate_winpct_eval::<K, _, _>(
@@ -1456,7 +1597,7 @@ where
                     num_games: a.games,
                     seed: a.seed,
                     threads,
-                    lean: a.lean,
+                    lean: K::lean(&a.arm),
                     quiet: a.quiet,
                 },
             )
@@ -1507,30 +1648,6 @@ where
             )?;
             Ok(out.done()?)
         }
-        Task::ResummarizePlayability(a) => {
-            let mut out = make_writer(&a.output)?;
-            resummarize_summaries::<'p', _, _>(
-                game_config,
-                csv::ReaderBuilder::new()
-                    .has_headers(false)
-                    .from_reader(make_reader(&a.input)?),
-                csv::Writer::from_writer(&mut out),
-                a.quiet,
-            )?;
-            Ok(out.done()?)
-        }
-        Task::ResummarizePlayabilityAll(a) => {
-            let mut out = make_writer(&a.output)?;
-            resummarize_summaries::<'P', _, _>(
-                game_config,
-                csv::ReaderBuilder::new()
-                    .has_headers(false)
-                    .from_reader(make_reader(&a.input)?),
-                csv::Writer::from_writer(&mut out),
-                a.quiet,
-            )?;
-            Ok(out.done()?)
-        }
         Task::Generate(a) => {
             let mut out = make_writer(&a.leaves)?;
             generate_leaves::<_, _, false>(
@@ -1559,37 +1676,33 @@ where
             )?;
             Ok(out.done()?)
         }
-        Task::Playability(a) => {
-            let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
-            let klv = read_klv(&game_config, &a.leave)?;
-            discover_playability(
-                game_config,
-                kwg,
-                klv,
-                GamesParams {
-                    num_games: a.games,
-                    seed: a.seed,
-                    threads,
-                    lean: a.lean,
-                    quiet: a.quiet,
-                },
-            )
-        }
+        Task::Resort(a) => K::resort(a, game_config),
+        Task::Own(a) => K::run_own(a, game_config, format, threads),
     }
 }
 
-// the leave program
-pub fn main() -> error::MainReturns {
-    let cli: Cli = clap::Parser::parse();
+// the leave program of a game; LEAN_ONLY: its sims and solves run on the lean
+// arm alone
+pub fn main<K: LeaveKind, const LEAN_ONLY: bool>() -> error::MainReturns
+where
+    endgame::Arm<LEAN_ONLY>: Arms<K::Moves>,
+{
+    let commands = <Cli<K> as clap::CommandFactory>::command()
+        .name(K::PROGRAM)
+        .version(K::VERSION);
+    let cli = <Cli<K> as clap::FromArgMatches>::from_arg_matches(
+        &K::leave_commands(commands).get_matches(),
+    )
+    .unwrap_or_else(|e| e.exit());
     let t0 = std::time::Instant::now();
-    let game_config = cli.game.make_game_config()?;
+    let game_config = K::game_config(&cli.game)?;
     if cli.task.needs_two_players() && game_config.num_players() != 2 {
         crate::return_error!("this command needs exactly 2 players".to_string());
     }
     let threads = cli
         .threads
         .map_or_else(parallelism::available, parallelism::requested);
-    run::<Words, false>(cli.task, game_config, threads, cli.kbwg)?;
+    run::<K, LEAN_ONLY>(cli.task, game_config, threads, &cli.format)?;
     writeln!(boxed_stdout_or_stderr(), "time taken: {:?}", t0.elapsed())?;
     Ok(())
 }
@@ -7275,11 +7388,11 @@ fn parse_infer_play<S: Scores, N: kwg::Node, L: kwg::Node>(
 // dealt the mover, weighed by its chance to be dealt and by how far the move
 // falls short of the rack's best (exp(-gap / fuzz)), on this many threads
 #[inline]
-fn infer_one_move<K: GameKind, N: kwg::Node, L: kwg::Node>(
+fn infer_one_move<K: LeaveKind, N: kwg::Node, L: kwg::Node>(
     game_config: game_config::GameConfig,
     kwg: kwg::Kwg<N>,
     klv: klv::Klv<L>,
-    params: &Infer,
+    params: &Infer<K>,
     threads: usize,
 ) -> error::Returns<()> {
     let kwg = std::sync::Arc::new(kwg);
@@ -9983,7 +10096,7 @@ WCMP_P2_SCORE 402.000000
     #[inline]
     fn compare_makes_each_players_bot_of_its_own_settings() {
         use clap::Parser as _;
-        let cli = Cli::try_parse_from([
+        let cli = Cli::<Words>::try_parse_from([
             "leave",
             "compare",
             "k",
@@ -10050,7 +10163,7 @@ WCMP_P2_SCORE 402.000000
     #[inline]
     fn a_players_bot_solves_once_the_bag_is_empty_when_its_endgame_is_solve() {
         use clap::Parser as _;
-        let cli = Cli::try_parse_from([
+        let cli = Cli::<Words>::try_parse_from([
             "leave",
             "compare",
             "k",
