@@ -531,25 +531,31 @@ fn write_answer<M: movegen::Moves>(
     let answer = held
         .question
         .step(&tables, step, &|| 0.0, &mut |_, _| Ok(()))?;
-    let racks = match M::infers_by_rack() {
-        true => answer.samples,
-        false => answer.racks,
-    };
     write!(
         out,
-        "{}: {} {}, {} {}, expected best {:.2}",
-        coordinates::shown_text(held.of.clone(), flipped, dim),
-        racks,
-        text::plural(&racks, "rack", "racks"),
-        answer.count,
-        text::plural(&answer.count, "play", "plays"),
-        answer.expected_best
+        "{}: ",
+        coordinates::shown_text(held.of.clone(), flipped, dim)
     )?;
+    // by rack, the plays are not counted
+    if M::infers_by_rack() {
+        let racks = text::plural(&answer.samples, "rack", "racks");
+        write!(out, "{} {racks} drawn", answer.samples)?;
+    } else {
+        write!(
+            out,
+            "{} {}, {} {}",
+            answer.racks,
+            text::plural(&answer.racks, "rack", "racks"),
+            answer.count,
+            text::plural(&answer.count, "play", "plays")
+        )?;
+    }
+    write!(out, ", expected best {:.2}", answer.expected_best)?;
     if let Some(bingo) = answer.bingo {
         write!(out, ", bingo {:.2}%", 100.0 * bingo)?;
     }
     if M::infers_by_rack() {
-        writeln!(out, ", the racks drawn")?;
+        writeln!(out)?;
     } else if answer.exact {
         writeln!(out, ", exact")?;
     } else {
