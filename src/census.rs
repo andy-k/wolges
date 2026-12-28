@@ -2245,6 +2245,13 @@ impl<'a> BlankScratch<'a> {
     }
 }
 
+// sort_placed of more tiles than its network takes
+#[cold]
+#[inline(never)]
+fn sort_many(placed: &mut [(u8, i32)]) {
+    placed.sort_unstable();
+}
+
 // placed in order, by letter and then by delta: as sort_unstable, but a rack's
 // worth of tiles go through a sorting network on one key each
 #[inline(always)]
@@ -2272,8 +2279,7 @@ fn sort_placed(placed: &mut [(u8, i32)]) {
     ];
     const WIDTH: usize = 8;
     if placed.len() > WIDTH {
-        placed.sort_unstable();
-        return;
+        return sort_many(placed);
     }
     let mut keys = [u64::MAX; WIDTH];
     // a key holds the letter above delta with its sign bit (i32::MIN)
