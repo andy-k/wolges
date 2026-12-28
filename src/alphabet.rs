@@ -157,12 +157,12 @@ impl Alphabet {
             _ => Err("invalid bool")?,
         };
         let num_alias_labels = usize::from_str(tokens.next().ok_or("not enough tokens")?)?;
-        let mut alias_labels = Vec::with_capacity(num_alias_labels);
+        let mut alias_labels = Vec::new();
         for _ in 0..num_alias_labels {
             alias_labels.push(tokens.next().ok_or("not enough tokens")?.into());
         }
         let num_alias_blank_labels = usize::from_str(tokens.next().ok_or("not enough tokens")?)?;
-        let mut alias_blank_labels = Vec::with_capacity(num_alias_blank_labels);
+        let mut alias_blank_labels = Vec::new();
         for _ in 0..num_alias_blank_labels {
             alias_blank_labels.push(tokens.next().ok_or("not enough tokens")?.into());
         }
