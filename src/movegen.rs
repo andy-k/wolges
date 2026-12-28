@@ -8737,347 +8737,365 @@ fn gen_jumbled_place_moves_walk<
             loop {
                 let num_played = empty_left + empty_right;
                 let is_unique = single_tile_plays || free_left || free_right;
-                if num_played >= env.params.num_min_played
-                    && num_played > u8::from(!is_unique)
-                    && idx_r > idx_l
-                    && (idx_r + 1 >= rightmost || env.params.board_strip[idx_r as usize + 1] == 0)
-                {
-                    if collected_epoch != forced_epoch {
-                        let (start, kept) =
-                            env.params.jumbled.find(&forced, num_max_played as usize);
-                        if env.params.jumbled.splits.out_of_memory {
-                            return;
-                        }
-                        if !kept
-                            && !Collect::new(
-                                env.params.board_snapshot.vocab.words(),
-                                alphabet_len,
-                                &forced,
-                                env.params.rack_tally,
-                                num_max_played,
-                                env.params.jumbled,
-                            )
-                            .put()
-                        {
-                            return;
-                        }
-                        lists_start = start;
-                        collected_epoch = forced_epoch;
-                    }
-                    env.idx_left = idx_l;
-                    env.idx_right = idx_r + 1;
-                    env.num_played = num_played;
-                    let jumbled = &mut env.params.jumbled;
-                    let mut list = jumbled.list(lists_start + num_played as usize);
-                    let mut after = 0;
-                    match WALK {
-                        // its loop counts those in the window
-                        JUMBLED_BEST_PER_RACK_TILES | JUMBLED_ONCE_PER_RACK_TILES => {
-                            let before = jumbled.trim(&mut list);
-                            jumbled.seen += before.0;
-                            after = before.1;
-                        }
-                        JUMBLED_EVERY_ARRANGEMENT | JUMBLED_ONCE_PER_SCORE
-                            if jumbled.window.end != u64::MAX =>
-                        {
-                            if jumbled.seen > jumbled.window.end {
+                'span: {
+                    if num_played >= env.params.num_min_played
+                        && num_played > u8::from(!is_unique)
+                        && idx_r > idx_l
+                        && (idx_r + 1 >= rightmost
+                            || env.params.board_strip[idx_r as usize + 1] == 0)
+                    {
+                        if collected_epoch != forced_epoch {
+                            let (start, kept) =
+                                env.params.jumbled.find(&forced, num_max_played as usize);
+                            if env.params.jumbled.splits.out_of_memory {
                                 return;
                             }
-                            let all = list.len() as u64;
-                            jumbled.trim(&mut list);
-                            jumbled.seen += all;
-                            jumbled.part_end = list.end;
-                            list.end = list.end.min(list.start + 1);
-                            env.unplaced_ranks = 0;
-                        }
-                        _ => {}
-                    }
-                    let mut fixed = 0i32;
-                    let every = matches!(
-                        WALK,
-                        JUMBLED_EVERY_ARRANGEMENT | JUMBLED_LEFT_OFF | JUMBLED_LISTED
-                    );
-                    if !every && !list.is_empty() {
-                        let mut word_multiplier = 1i32;
-                        let mut perpendicular = 0i32;
-                        for idx in idx_l..=idx_r {
-                            if env.params.board_strip[idx as usize] == 0 {
-                                word_multiplier *= i32::from(
-                                    env.params.remaining_word_multipliers_strip[idx as usize],
-                                );
-                                perpendicular +=
-                                    env.params.perpendicular_scores_strip[idx as usize];
+                            if !kept
+                                && !Collect::new(
+                                    env.params.board_snapshot.vocab.words(),
+                                    alphabet_len,
+                                    &forced,
+                                    env.params.rack_tally,
+                                    num_max_played,
+                                    env.params.jumbled,
+                                )
+                                .put()
+                            {
+                                return;
                             }
+                            lists_start = start;
+                            collected_epoch = forced_epoch;
                         }
-                        fixed = (main_score_left + main_score_right) * word_multiplier
-                            + perpendicular
-                            + i32::from(
-                                env.params
-                                    .board_snapshot
-                                    .game_config
-                                    .num_played_bonus(num_played),
-                            ) * equity::SCALE;
-                        let s = &mut env.params.jumbled.splits;
-                        s.squares.clear();
-                        s.square_classes.clear();
-                        s.class_weights.clear();
-                        s.class_penalties.clear();
-                        s.class_sizes.clear();
-                        s.narrowed.clear();
-                        for idx in idx_l..=idx_r {
-                            if env.params.board_strip[idx as usize] != 0 {
-                                continue;
-                            }
-                            let weight = i32::from(
-                                env.params.remaining_tile_multipliers_strip[idx as usize],
-                            ) * (word_multiplier
-                                + i32::from(
-                                    env.params.perpendicular_word_multipliers_strip[idx as usize],
-                                ));
-                            let penalty = opening_penalty(idx);
-                            let class = match (0..s.class_sizes.len()).find(|&c| {
-                                s.class_weights[c] == weight && s.class_penalties[c] == penalty
-                            }) {
-                                Some(c) => c,
-                                None => {
-                                    s.class_weights.push(weight);
-                                    s.class_penalties.push(penalty);
-                                    s.class_sizes.push(0);
-                                    s.class_sizes.len() - 1
-                                }
-                            };
-                            s.class_sizes[class] += 1;
-                            s.squares.push(idx);
-                            if env.params.allowed_strip[idx as usize] & 1 != 0 {
-                                s.narrowed.push((s.squares.len() - 1) as u8);
-                            }
-                            s.square_classes.push(class as u8);
-                        }
-                        s.vowels_matter = s.class_penalties.iter().any(|&p| p != 0);
-                        s.sorted_weights.clear();
-                        s.sorted_weights.extend(
-                            s.square_classes
-                                .iter()
-                                .map(|&c| s.class_weights[c as usize]),
-                        );
-                        s.sorted_weights.sort_unstable_by(|a, b| b.cmp(a));
-                    }
-                    // for a best move (a threshold, not the census), a
-                    // multiset's bound: the span's fixed part with the best
-                    // leave for its tiles, and its tiles' scores highest first
-                    // on the span's square weights (what a tile's score is
-                    // worth on each empty square) highest first; made once a
-                    // span, when a threshold first stands
-                    let boundable =
-                        !env.params.is_census && num_played as usize <= JUMBLED_BOUND_TILES;
-                    let mut weights = [0i32; JUMBLED_BOUND_TILES];
-                    let mut base = 0i32;
-                    let mut weighed = false;
-                    env.square_bounded = false;
-                    let elsewhere = WALK == JUMBLED_ONCE_PER_RACK_TILES
-                        && env.params.jumbled.through.is_some_and(|through| {
-                            through < idx_l
-                                || through > idx_r
-                                || env.params.board_strip[through as usize] != 0
-                        });
-                    // a span done before the next look at Stop is only counted
-                    let mut rest = RestOfSpan::none();
-                    if WALK == JUMBLED_LEFT_OFF {
+                        env.idx_left = idx_l;
+                        env.idx_right = idx_r + 1;
+                        env.num_played = num_played;
                         let jumbled = &mut env.params.jumbled;
-                        let seen = jumbled.seen + list.len() as u64;
-                        if seen <= jumbled.look_at {
-                            jumbled.seen = seen;
-                        } else {
-                            rest = jumbled.look_in(&mut list, num_played, stop);
-                        }
-                    }
-                    while let Some(which) = match WALK {
-                        JUMBLED_LEFT_OFF => list.next().or_else(|| rest.next(&mut list)),
-                        JUMBLED_EVERY_ARRANGEMENT | JUMBLED_ONCE_PER_SCORE => match list.next() {
-                            None if env.params.jumbled.window.end != u64::MAX => {
-                                // one passed over by its bound leaves no ranks
-                                let ranks = std::mem::take(&mut env.unplaced_ranks);
-                                let filled = ranks != 0 || !env.square_bounded;
-                                (env.params.jumbled).next_in_part(&mut list, num_played, filled)
+                        let mut list = jumbled.list(lists_start + num_played as usize);
+                        let mut after = 0;
+                        match WALK {
+                            // its loop counts those in the window
+                            JUMBLED_BEST_PER_RACK_TILES | JUMBLED_ONCE_PER_RACK_TILES => {
+                                let before = jumbled.trim(&mut list);
+                                jumbled.seen += before.0;
+                                after = before.1;
                             }
-                            which => which,
-                        },
-                        _ => list.next(),
-                    } {
-                        let at = env.params.jumbled.by_size[which];
-                        if WALK == JUMBLED_BEST_PER_RACK_TILES {
-                            let seen = env.params.jumbled.seen;
-                            env.params.jumbled.seen += 1;
-                            if !env.params.jumbled.window.contains(&seen) {
-                                continue;
-                            }
-                            env.params.jumbled.designation = 0;
-                        }
-                        if WALK == JUMBLED_ONCE_PER_RACK_TILES {
-                            let seen = env.params.jumbled.seen;
-                            env.params.jumbled.seen += 1;
-                            if elsewhere || !env.params.jumbled.window.contains(&seen) {
-                                continue;
-                            }
-                        }
-                        if boundable && env.params.threshold != i32::MIN {
-                            if !weighed {
-                                let mut word_multiplier = 1i32;
-                                let mut perpendicular = 0i32;
-                                for idx in idx_l..=idx_r {
-                                    if env.params.board_strip[idx as usize] == 0 {
-                                        word_multiplier *= i32::from(
-                                            env.params.remaining_word_multipliers_strip
-                                                [idx as usize],
-                                        );
-                                        perpendicular +=
-                                            env.params.perpendicular_scores_strip[idx as usize];
-                                    }
+                            JUMBLED_EVERY_ARRANGEMENT | JUMBLED_ONCE_PER_SCORE
+                                if jumbled.window.end != u64::MAX =>
+                            {
+                                if jumbled.seen > jumbled.window.end {
+                                    return;
                                 }
-                                let mut n = 0;
-                                for idx in idx_l..=idx_r {
-                                    if env.params.board_strip[idx as usize] == 0 {
-                                        weights[n] = i32::from(
-                                            env.params.remaining_tile_multipliers_strip
-                                                [idx as usize],
-                                        ) * (word_multiplier
-                                            + i32::from(
-                                                env.params.perpendicular_word_multipliers_strip
-                                                    [idx as usize],
-                                            ));
-                                        n += 1;
-                                    }
+                                let all = list.len() as u64;
+                                jumbled.trim(&mut list);
+                                jumbled.seen += all;
+                                jumbled.part_end = list.end;
+                                list.end = list.end.min(list.start + 1);
+                                env.unplaced_ranks = 0;
+                            }
+                            // nothing fills the span
+                            JUMBLED_EVERY_ARRANGEMENT | JUMBLED_ONCE_PER_SCORE | JUMBLED_LISTED
+                                if list.is_empty() =>
+                            {
+                                break 'span;
+                            }
+                            _ => {}
+                        }
+                        let mut fixed = 0i32;
+                        let every = matches!(
+                            WALK,
+                            JUMBLED_EVERY_ARRANGEMENT | JUMBLED_LEFT_OFF | JUMBLED_LISTED
+                        );
+                        if !every && !list.is_empty() {
+                            let mut word_multiplier = 1i32;
+                            let mut perpendicular = 0i32;
+                            for idx in idx_l..=idx_r {
+                                if env.params.board_strip[idx as usize] == 0 {
+                                    word_multiplier *= i32::from(
+                                        env.params.remaining_word_multipliers_strip[idx as usize],
+                                    );
+                                    perpendicular +=
+                                        env.params.perpendicular_scores_strip[idx as usize];
                                 }
-                                // each square's weight by its place, for
-                                // fill_span's bound at each square
-                                if ((idx_r + 1 - idx_l) as usize) <= JUMBLED_BOUND_SQUARES {
+                            }
+                            fixed = (main_score_left + main_score_right) * word_multiplier
+                                + perpendicular
+                                + i32::from(
+                                    env.params
+                                        .board_snapshot
+                                        .game_config
+                                        .num_played_bonus(num_played),
+                                ) * equity::SCALE;
+                            let s = &mut env.params.jumbled.splits;
+                            s.squares.clear();
+                            s.square_classes.clear();
+                            s.class_weights.clear();
+                            s.class_penalties.clear();
+                            s.class_sizes.clear();
+                            s.narrowed.clear();
+                            for idx in idx_l..=idx_r {
+                                if env.params.board_strip[idx as usize] != 0 {
+                                    continue;
+                                }
+                                let weight = i32::from(
+                                    env.params.remaining_tile_multipliers_strip[idx as usize],
+                                ) * (word_multiplier
+                                    + i32::from(
+                                        env.params.perpendicular_word_multipliers_strip
+                                            [idx as usize],
+                                    ));
+                                let penalty = opening_penalty(idx);
+                                let class = match (0..s.class_sizes.len()).find(|&c| {
+                                    s.class_weights[c] == weight && s.class_penalties[c] == penalty
+                                }) {
+                                    Some(c) => c,
+                                    None => {
+                                        s.class_weights.push(weight);
+                                        s.class_penalties.push(penalty);
+                                        s.class_sizes.push(0);
+                                        s.class_sizes.len() - 1
+                                    }
+                                };
+                                s.class_sizes[class] += 1;
+                                s.squares.push(idx);
+                                if env.params.allowed_strip[idx as usize] & 1 != 0 {
+                                    s.narrowed.push((s.squares.len() - 1) as u8);
+                                }
+                                s.square_classes.push(class as u8);
+                            }
+                            s.vowels_matter = s.class_penalties.iter().any(|&p| p != 0);
+                            s.sorted_weights.clear();
+                            s.sorted_weights.extend(
+                                s.square_classes
+                                    .iter()
+                                    .map(|&c| s.class_weights[c as usize]),
+                            );
+                            s.sorted_weights.sort_unstable_by(|a, b| b.cmp(a));
+                        }
+                        // for a best move (a threshold, not the census), a
+                        // multiset's bound: the span's fixed part with the
+                        // best leave for its tiles, and its tiles' scores
+                        // highest first on the span's square weights (what a
+                        // tile's score is worth on each empty square) highest
+                        // first; made once a span, when a threshold first
+                        // stands
+                        let boundable =
+                            !env.params.is_census && num_played as usize <= JUMBLED_BOUND_TILES;
+                        let mut weights = [0i32; JUMBLED_BOUND_TILES];
+                        let mut base = 0i32;
+                        let mut weighed = false;
+                        env.square_bounded = false;
+                        let elsewhere = WALK == JUMBLED_ONCE_PER_RACK_TILES
+                            && env.params.jumbled.through.is_some_and(|through| {
+                                through < idx_l
+                                    || through > idx_r
+                                    || env.params.board_strip[through as usize] != 0
+                            });
+                        // a span done before the next look at Stop is only
+                        // counted
+                        let mut rest = RestOfSpan::none();
+                        if WALK == JUMBLED_LEFT_OFF {
+                            let jumbled = &mut env.params.jumbled;
+                            let seen = jumbled.seen + list.len() as u64;
+                            if seen <= jumbled.look_at {
+                                jumbled.seen = seen;
+                            } else {
+                                rest = jumbled.look_in(&mut list, num_played, stop);
+                            }
+                        }
+                        while let Some(which) = match WALK {
+                            JUMBLED_LEFT_OFF => list.next().or_else(|| rest.next(&mut list)),
+                            JUMBLED_EVERY_ARRANGEMENT | JUMBLED_ONCE_PER_SCORE => match list.next()
+                            {
+                                None if env.params.jumbled.window.end != u64::MAX => {
+                                    // one passed over by its bound leaves no
+                                    // ranks
+                                    let ranks = std::mem::take(&mut env.unplaced_ranks);
+                                    let filled = ranks != 0 || !env.square_bounded;
+                                    (env.params.jumbled).next_in_part(&mut list, num_played, filled)
+                                }
+                                which => which,
+                            },
+                            _ => list.next(),
+                        } {
+                            let at = env.params.jumbled.by_size[which];
+                            if WALK == JUMBLED_BEST_PER_RACK_TILES {
+                                let seen = env.params.jumbled.seen;
+                                env.params.jumbled.seen += 1;
+                                if !env.params.jumbled.window.contains(&seen) {
+                                    continue;
+                                }
+                                env.params.jumbled.designation = 0;
+                            }
+                            if WALK == JUMBLED_ONCE_PER_RACK_TILES {
+                                let seen = env.params.jumbled.seen;
+                                env.params.jumbled.seen += 1;
+                                if elsewhere || !env.params.jumbled.window.contains(&seen) {
+                                    continue;
+                                }
+                            }
+                            if boundable && env.params.threshold != i32::MIN {
+                                if !weighed {
+                                    let mut word_multiplier = 1i32;
+                                    let mut perpendicular = 0i32;
                                     for idx in idx_l..=idx_r {
-                                        env.square_weights[(idx - idx_l) as usize] = i32::from(
-                                            env.params.remaining_tile_multipliers_strip
-                                                [idx as usize],
-                                        )
-                                            * (word_multiplier
+                                        if env.params.board_strip[idx as usize] == 0 {
+                                            word_multiplier *= i32::from(
+                                                env.params.remaining_word_multipliers_strip
+                                                    [idx as usize],
+                                            );
+                                            perpendicular +=
+                                                env.params.perpendicular_scores_strip[idx as usize];
+                                        }
+                                    }
+                                    let mut n = 0;
+                                    for idx in idx_l..=idx_r {
+                                        if env.params.board_strip[idx as usize] == 0 {
+                                            weights[n] = i32::from(
+                                                env.params.remaining_tile_multipliers_strip
+                                                    [idx as usize],
+                                            ) * (word_multiplier
                                                 + i32::from(
                                                     env.params.perpendicular_word_multipliers_strip
                                                         [idx as usize],
                                                 ));
-                                    }
-                                    env.span_word_multiplier = word_multiplier;
-                                    let len = (idx_r + 1 - idx_l) as usize;
-                                    let mut count = 0;
-                                    env.perpendicular_from[len] = 0;
-                                    for place in (0..len).rev() {
-                                        let idx = idx_l + place as i8;
-                                        let empty = env.params.board_strip[idx as usize] == 0;
-                                        env.perpendicular_from[place] = env.perpendicular_from
-                                            [place + 1]
-                                            + if empty {
-                                                env.params.perpendicular_scores_strip[idx as usize]
-                                            } else {
-                                                0
-                                            };
-                                        if empty {
-                                            env.sorted_squares[count] =
-                                                (env.square_weights[place], place as u8);
-                                            count += 1;
+                                            n += 1;
                                         }
                                     }
-                                    env.num_sorted_squares = count;
-                                    env.sorted_squares[..count]
-                                        .sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
-                                    env.span_leave =
-                                        env.params.best_leave_values[num_played as usize];
-                                    env.square_bounded = true;
+                                    // each square's weight by its place, for
+                                    // fill_span's bound at each square
+                                    if ((idx_r + 1 - idx_l) as usize) <= JUMBLED_BOUND_SQUARES {
+                                        for idx in idx_l..=idx_r {
+                                            env.square_weights[(idx - idx_l) as usize] = i32::from(
+                                                env.params.remaining_tile_multipliers_strip
+                                                    [idx as usize],
+                                            )
+                                                * (word_multiplier
+                                                    + i32::from(
+                                                        env.params
+                                                            .perpendicular_word_multipliers_strip
+                                                            [idx as usize],
+                                                    ));
+                                        }
+                                        env.span_word_multiplier = word_multiplier;
+                                        let len = (idx_r + 1 - idx_l) as usize;
+                                        let mut count = 0;
+                                        env.perpendicular_from[len] = 0;
+                                        for place in (0..len).rev() {
+                                            let idx = idx_l + place as i8;
+                                            let empty = env.params.board_strip[idx as usize] == 0;
+                                            env.perpendicular_from[place] = env.perpendicular_from
+                                                [place + 1]
+                                                + if empty {
+                                                    env.params.perpendicular_scores_strip
+                                                        [idx as usize]
+                                                } else {
+                                                    0
+                                                };
+                                            if empty {
+                                                env.sorted_squares[count] =
+                                                    (env.square_weights[place], place as u8);
+                                                count += 1;
+                                            }
+                                        }
+                                        env.num_sorted_squares = count;
+                                        env.sorted_squares[..count]
+                                            .sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
+                                        env.span_leave =
+                                            env.params.best_leave_values[num_played as usize];
+                                        env.square_bounded = true;
+                                    }
+                                    weights[..n].sort_unstable_by(|a, b| b.cmp(a));
+                                    base = (main_score_left + main_score_right) * word_multiplier
+                                        + perpendicular
+                                        + env.params.best_leave_values[num_played as usize];
+                                    weighed = true;
                                 }
-                                weights[..n].sort_unstable_by(|a, b| b.cmp(a));
-                                base = (main_score_left + main_score_right) * word_multiplier
-                                    + perpendicular
-                                    + env.params.best_leave_values[num_played as usize];
-                                weighed = true;
-                            }
-                            // its letters (ascending) as the rack holds them,
-                            // a blank for each past the rack's count
-                            let mut scores = [0i32; JUMBLED_BOUND_TILES];
-                            let mut run_tile = u8::MAX;
-                            let mut run_len = 0u8;
-                            for (i, &tile) in env.params.jumbled.multisets
-                                [at..at + num_played as usize]
-                                .iter()
-                                .enumerate()
-                            {
-                                if tile == run_tile {
-                                    run_len += 1;
-                                } else {
-                                    run_tile = tile;
-                                    run_len = 1;
+                                // its letters (ascending) as the rack holds
+                                // them, a blank for each past the rack's count
+                                let mut scores = [0i32; JUMBLED_BOUND_TILES];
+                                let mut run_tile = u8::MAX;
+                                let mut run_len = 0u8;
+                                for (i, &tile) in env.params.jumbled.multisets
+                                    [at..at + num_played as usize]
+                                    .iter()
+                                    .enumerate()
+                                {
+                                    if tile == run_tile {
+                                        run_len += 1;
+                                    } else {
+                                        run_tile = tile;
+                                        run_len = 1;
+                                    }
+                                    scores[i] = if run_len <= env.params.rack_tally[tile as usize] {
+                                        alphabet.scaled_score(tile).raw()
+                                    } else {
+                                        alphabet.scaled_score(0).raw()
+                                    };
                                 }
-                                scores[i] = if run_len <= env.params.rack_tally[tile as usize] {
-                                    alphabet.scaled_score(tile).raw()
-                                } else {
-                                    alphabet.scaled_score(0).raw()
-                                };
+                                let scores = &mut scores[..num_played as usize];
+                                scores.sort_unstable_by(|a, b| b.cmp(a));
+                                let bound = scores
+                                    .iter()
+                                    .zip(&weights)
+                                    .fold(base, |sum, (&score, &weight)| sum + score * weight);
+                                if bound < env.params.threshold {
+                                    continue;
+                                }
                             }
-                            let scores = &mut scores[..num_played as usize];
-                            scores.sort_unstable_by(|a, b| b.cmp(a));
-                            let bound = scores
-                                .iter()
-                                .zip(&weights)
-                                .fold(base, |sum, (&score, &weight)| sum + score * weight);
-                            if bound < env.params.threshold {
+                            if !every {
+                                walk_splits::<BAG_TERM, WALK, _, _, _>(&mut env, at, fixed);
+                                if stops_walk(env.params.threshold) {
+                                    return;
+                                }
                                 continue;
                             }
-                        }
-                        if !every {
-                            walk_splits::<BAG_TERM, WALK, _, _, _>(&mut env, at, fixed);
+                            for offset in 0..num_played as usize {
+                                let tile = env.params.jumbled.multisets[at + offset];
+                                env.unplaced[tile as usize] += 1;
+                                env.unplaced_bits |= 1 << tile;
+                            }
+                            if env.square_bounded {
+                                env.unplaced_ranks = 0;
+                                env.excess_blanks = 0;
+                                let mut bits = env.unplaced_bits;
+                                while bits != 0 {
+                                    let tile = bits.trailing_zeros() as usize;
+                                    bits &= bits - 1;
+                                    env.unplaced_ranks |= 1 << env.rank_of[tile];
+                                    env.excess_blanks += env.unplaced[tile]
+                                        .saturating_sub(env.params.rack_tally[tile]);
+                                }
+                            }
+                            fill_span::<BAG_TERM, _, _, _>(
+                                &mut env,
+                                &Accumulator {
+                                    main_score: main_score_left + main_score_right,
+                                    perpendicular_cumulative_score: 0,
+                                    word_multiplier: 1,
+                                    leave_idx: pass_leave_idx,
+                                },
+                                idx_l,
+                            );
+                            for offset in 0..num_played as usize {
+                                let tile = env.params.jumbled.multisets[at + offset];
+                                env.unplaced[tile as usize] -= 1;
+                            }
+                            env.unplaced_bits = 0;
                             if stops_walk(env.params.threshold) {
                                 return;
                             }
-                            continue;
                         }
-                        for offset in 0..num_played as usize {
-                            let tile = env.params.jumbled.multisets[at + offset];
-                            env.unplaced[tile as usize] += 1;
-                            env.unplaced_bits |= 1 << tile;
+                        if WALK == JUMBLED_BEST_PER_RACK_TILES
+                            || WALK == JUMBLED_ONCE_PER_RACK_TILES
+                        {
+                            env.params.jumbled.seen += after;
                         }
-                        if env.square_bounded {
-                            env.unplaced_ranks = 0;
-                            env.excess_blanks = 0;
-                            let mut bits = env.unplaced_bits;
-                            while bits != 0 {
-                                let tile = bits.trailing_zeros() as usize;
-                                bits &= bits - 1;
-                                env.unplaced_ranks |= 1 << env.rank_of[tile];
-                                env.excess_blanks +=
-                                    env.unplaced[tile].saturating_sub(env.params.rack_tally[tile]);
-                            }
-                        }
-                        fill_span::<BAG_TERM, _, _, _>(
-                            &mut env,
-                            &Accumulator {
-                                main_score: main_score_left + main_score_right,
-                                perpendicular_cumulative_score: 0,
-                                word_multiplier: 1,
-                                leave_idx: pass_leave_idx,
-                            },
-                            idx_l,
-                        );
-                        for offset in 0..num_played as usize {
-                            let tile = env.params.jumbled.multisets[at + offset];
-                            env.unplaced[tile as usize] -= 1;
-                        }
-                        env.unplaced_bits = 0;
-                        if stops_walk(env.params.threshold) {
+                        if WALK == JUMBLED_LEFT_OFF
+                            && rest.stop.is_some()
+                            && env.params.jumbled.looked_in(&rest)
+                        {
                             return;
                         }
-                    }
-                    if WALK == JUMBLED_BEST_PER_RACK_TILES || WALK == JUMBLED_ONCE_PER_RACK_TILES {
-                        env.params.jumbled.seen += after;
-                    }
-                    if WALK == JUMBLED_LEFT_OFF
-                        && rest.stop.is_some()
-                        && env.params.jumbled.looked_in(&rest)
-                    {
-                        return;
                     }
                 }
                 let next = idx_r + 1;
