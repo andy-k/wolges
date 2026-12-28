@@ -403,6 +403,7 @@ struct ThreatWalk {
     top: ThreatTop,
     floor: movegen::PoolFloor,
     part: movegen::PoolPart,
+    left_out: bool, // whether the first may have met plays it did not give
 }
 
 impl ThreatWalk {
@@ -415,6 +416,7 @@ impl ThreatWalk {
             top,
             floor: Default::default(),
             part: Default::default(),
+            left_out: false,
         }
     }
 }
@@ -1953,7 +1955,9 @@ impl<M: movegen::Moves> Threats<M> {
             match self.snapshot_walk(tables, pass, &mut walk.top) {
                 Some((seen, given)) => {
                     walk.seen = seen;
-                    self.count += walk.part.met().take().unwrap_or(given);
+                    let met = walk.part.met().take();
+                    walk.left_out |= met.map_or(given != 0, |met| met != given);
+                    self.count += met.unwrap_or(given);
                 }
                 None => {
                     self.out_of_memory = true;
@@ -1992,7 +1996,10 @@ impl<M: movegen::Moves> Threats<M> {
                     }
                 }
                 walk.lane += 1;
-                if self.twice && walk.lane == self.lanes {
+                if self.twice && walk.lane == self.lanes && !walk.left_out {
+                    // nothing for a second walk to find
+                    walk.lane = passes;
+                } else if self.twice && walk.lane == self.lanes {
                     // the plays so far, found again by the second walk
                     let top = &mut walk.top;
                     if top.heap.len() == top.most
@@ -2004,9 +2011,6 @@ impl<M: movegen::Moves> Threats<M> {
                         top.spare.extend(top.heap.drain());
                     } else {
                         top.heap.clear();
-                    }
-                    if self.count == 0 {
-                        walk.lane = 2 * self.lanes;
                     }
                 }
                 // the second walk passes over the lanes the first found no
