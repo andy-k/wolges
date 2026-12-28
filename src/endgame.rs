@@ -924,6 +924,10 @@ struct Weighing {
     ordered: Vec<u128>,
 }
 
+// how far a last ply's best move is found (Moves::gen_best_last), and whose:
+// the position's key, the mover, and the ply
+type LastPart = ((u64, u8, usize), movegen::GenPart);
+
 // where a limit stopped a pass
 enum Pending {
     Node(Enter, bool), // a node to enter, and whether it is the root
@@ -2512,6 +2516,7 @@ where
     listed_root: Option<(u64, u8)>, // whose moves the first ply's list has
     named: Option<(u64, u8, u32, movegen::Play)>, // such a move, by its index
     weighing: Option<Box<Weighing>>,
+    last_part: Option<Box<LastPart>>,
     refutations: Vec<Option<RefutingPlacement>>,
     two_tile_plays: Vec<movegen::ValuedMove>,
     unchanged: Vec<usize>,
@@ -2609,6 +2614,7 @@ where
             listed_root: None,
             named: None,
             weighing: None,
+            last_part: None,
             refutations: Vec::new(),
             two_tile_plays: Vec::new(),
             unchanged: Vec::new(),
@@ -2680,6 +2686,7 @@ where
             line,
             named,
             weighing,
+            last_part,
             refutations,
             two_tile_plays,
             threads,
@@ -2723,6 +2730,7 @@ where
         *line = None;
         *named = None;
         *weighing = None;
+        *last_part = None;
         refutations.clear();
         two_tile_plays.clear();
         *threads = 1;
@@ -4347,6 +4355,13 @@ where
         self.node_key(player_idx, scoreless) ^ self.root_moves.as_ref().map_or(0, |root| root.key)
     }
 
+    // whether the solve's every move is wanted, and no more than a ply of it
+    // (solve_within_to_depth)
+    #[inline(always)]
+    fn ends_at_one(&self) -> bool {
+        self.work_buffer.deepest == 1 && self.root_moves.is_none() && self.first.is_none()
+    }
+
     #[inline(always)]
     fn allows_pass(&self, root: bool) -> bool {
         !root || self.root_moves.as_ref().is_none_or(|moves| moves.pass)
@@ -5723,9 +5738,9 @@ where
         Ok(Some(frame.best))
     }
 
-    // a node one ply from the depth, not a solve's root, valued by its best
-    // move (Moves::gen_best_last), that alone listed, where it plays out; none
-    // where there is no move
+    // a node one ply from the depth valued by its best move
+    // (Moves::gen_best_last), that alone listed, where it plays out, and never
+    // named; none where there is no move, or a limit stopped it (left_off)
     #[inline(always)]
     fn value_from_best(&mut self, node: &Enter, key: u64) -> error::Returns<Option<Searched>> {
         let Enter {
@@ -5739,7 +5754,15 @@ where
         let rack = &work_buffer.racks[usize::from(player_idx)];
         let kept = work_buffer.rack_scores[usize::from(player_idx ^ 1)];
         let started = (self.progress.is_some()).then(|| Started::now(work_buffer.clock));
-        work_buffer.movegen.gen_best_last(
+        let of = (work_buffer.key, player_idx, ply);
+        work_buffer.left_off = false;
+        let stop = stops_list(
+            work_buffer.resumable && (work_buffer.check_limits || work_buffer.first_stops),
+            work_buffer.time_limit,
+            &work_buffer.t0,
+            &work_buffer.stop_limit,
+        );
+        let done = work_buffer.movegen.gen_best_last(
             &movegen::BoardSnapshot::new(
                 &work_buffer.board_tiles,
                 &self.game_config,
@@ -5749,9 +5772,23 @@ where
             rack,
             2 * kept,
             kept,
-        )?;
+            (stop.as_ref()).map(|stop| {
+                let (at, part) = &mut **work_buffer.last_part.get_or_insert_default();
+                if *at != of {
+                    *at = of;
+                    part.let_go();
+                }
+                (part, stop as infer::Pause<'_>)
+            }),
+        );
+        drop(stop);
+        let done = done?;
         if let Some(started) = started {
             work_buffer.dur_movegen += started.elapsed();
+        }
+        if !done {
+            work_buffer.left_off = true;
+            return Ok(None);
         }
         let rack_len = rack.len();
         work_buffer.begin_list(ply);
@@ -7144,7 +7181,8 @@ where
 
     // solve within the limits, deepening no further than depth: a line cut
     // short there is valued as if both passed, and the answer is exact only
-    // where no line was. It reads no clock unless the limits hold a time
+    // where no line was. It reads no clock unless the limits hold a time. One
+    // ply may give the value with no move named
     pub fn solve_within_to_depth(
         &mut self,
         player_idx: u8,
@@ -7795,10 +7833,18 @@ where
         if TWO_PLAYERS
             && M::BEST_LAST
             && depth == 1
-            && (!root || self.work_buffer.in_bag.is_some())
-            && let Some(searched) = self.value_from_best(&node, key)?
+            && (!root || self.work_buffer.in_bag.is_some() || self.ends_at_one())
         {
-            return Ok(Some(searched));
+            let searched = self.value_from_best(&node, key)?;
+            if self.work_buffer.left_off {
+                let work_buffer = &mut self.work_buffer;
+                work_buffer.cut_short = true;
+                work_buffer.pending = Some(Pending::Node(node, root));
+                return Err(Box::new(LimitStopped));
+            }
+            if searched.is_some() {
+                return Ok(searched);
+            }
         }
 
         // the list stays at its ply while searched, for the ply two down to

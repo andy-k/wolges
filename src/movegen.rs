@@ -13149,7 +13149,8 @@ pub trait Moves: Sized + Send + 'static {
     const BEST_LAST: bool = false;
 
     // the best placement alone, its equity its score with out where it plays
-    // the rack out, else with kept less what the tiles left score
+    // the rack out, else with kept less what the tiles left score. Made on
+    // from part till told to pause: whether it is done
     #[inline(always)]
     fn gen_best_last<N: kwg::Node, L: kwg::Node>(
         &mut self,
@@ -13157,8 +13158,9 @@ pub trait Moves: Sized + Send + 'static {
         _rack: &[u8],
         _out: i32,
         _kept: i32,
-    ) -> error::Returns<()> {
-        Ok(())
+        _: Option<(&mut GenPart, infer::Pause<'_>)>,
+    ) -> error::Returns<bool> {
+        Ok(true)
     }
 
     #[inline(always)]
