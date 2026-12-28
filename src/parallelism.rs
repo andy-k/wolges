@@ -1,5 +1,74 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
+use super::error;
+
+// up to this many threads started, fewer where the system gives no more; none
+// at all is the error
+#[inline]
+pub fn start<'s, T>(
+    threads: usize,
+    mut start_one: impl FnMut() -> std::io::Result<std::thread::ScopedJoinHandle<'s, T>>,
+) -> std::io::Result<Vec<std::thread::ScopedJoinHandle<'s, T>>> {
+    let mut handles = Vec::new();
+    while handles.len() < threads {
+        match start_one() {
+            Ok(handle) => handles.push(handle),
+            Err(e) if handles.is_empty() => return Err(e),
+            Err(_) => break,
+        }
+    }
+    Ok(handles)
+}
+
+// what the threads made, in their order, all of them joined; else the first
+// error
+#[inline]
+pub fn joined<T>(
+    handles: Vec<std::thread::ScopedJoinHandle<'_, error::Returns<T>>>,
+) -> error::Returns<Vec<T>> {
+    let made = (handles.into_iter())
+        .map(|handle| handle.join())
+        .collect::<Vec<_>>();
+    (made.into_iter())
+        .map(|made| made.unwrap_or_else(|_| Err("a thread panicked".into())))
+        .collect()
+}
+
+// what the jobs make, in their order, a thread each, those the system gives no
+// thread run here; else the first error
+#[inline]
+pub fn run_all<T: Send, F: FnOnce() -> error::Returns<T> + Send>(
+    jobs: impl Iterator<Item = F>,
+) -> error::Returns<Vec<T>> {
+    std::thread::scope(|s| {
+        let mut handles = Vec::new();
+        let mut here = Vec::new();
+        for job in jobs {
+            if !here.is_empty() {
+                here.push(job);
+                continue;
+            }
+            // the job stays in the slot if its thread does not start
+            let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(job)));
+            let taken = std::sync::Arc::clone(&slot);
+            let started = std::thread::Builder::new().spawn_scoped(s, move || {
+                let job = taken.lock().ok().and_then(|mut slot| slot.take());
+                job.ok_or("a thread lost its job")?()
+            });
+            match started {
+                Ok(handle) => handles.push(handle),
+                Err(_) => here.extend(slot.lock().ok().and_then(|mut slot| slot.take())),
+            }
+        }
+        let here = here.into_iter().map(|job| job()).collect::<Vec<_>>();
+        let mut made = joined(handles)?;
+        for one in here {
+            made.push(one?);
+        }
+        Ok(made)
+    })
+}
+
 // how many threads to run at once by default: one a logical processor, or 1
 // when that count cannot be had. That is std's count, except on Windows, where
 // std counts one processor group's logical processors, 64 at most; there it is
