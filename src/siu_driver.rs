@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 // siu's lines read and said, its searches run on a thread of their own
 

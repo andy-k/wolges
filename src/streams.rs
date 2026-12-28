@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 // a seed as typed, and numbered streams of one seed, which the library and
 // every program that seeds a generator use

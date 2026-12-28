@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 use super::{
     After, Ranked, Session, Turn, how_solved, kept_text, listened, moves_deep, same_move,

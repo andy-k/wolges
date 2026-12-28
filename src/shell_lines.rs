@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 // lines joined into commands as sh joins them: a line whose quote is open, or
 // that ends with a backslash neither quoted nor escaped, goes on with the next

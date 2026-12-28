@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 use super::{
     alphabet, endgame, error, game_args, game_config, hooks, kwg, movegen, simmer, woadwage,

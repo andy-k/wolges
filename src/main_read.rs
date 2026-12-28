@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 use wolges::{
     alphabet, alphagram, bites, error, fash, klv, kwg, movegen, prob, racks, stats, text, woadwage,

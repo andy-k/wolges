@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 use super::infer::{LnBinom, SpellTables, bag_size, each_tally_of_size, infer_sheet_for};
 use super::{census, error, game_config, kwg, movegen};

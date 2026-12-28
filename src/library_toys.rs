@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 // a toy test for each library the crate uses through its public interface
 // (clap, serde with serde_json, rand with rand_xoshiro, csv, and ryu; the

@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 // inferring the rack behind a move: every rack the unseen tiles could have
 // dealt the mover, weighted by its chance of being dealt and by how far the

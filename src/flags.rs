@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 // every switch (a flag that takes no value) a program takes comes in a pair,
 // --thing and --no-thing, the later of the two on a command line winning: the

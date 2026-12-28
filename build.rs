@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 // stamps every build with the commit it was built from, as the release names
 // its files after it: <the commit's time in UTC>-<its short sha>, with "-dirty"

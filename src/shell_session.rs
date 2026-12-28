@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 // the shell's session: the state its commands built, and the commands
 // themselves, which save writes out and source replays to build the same state

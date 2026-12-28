@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 // files written whole: each to a temporary file beside it, then moved into
 // place in one step, so that a crash leaves either no file or the whole file

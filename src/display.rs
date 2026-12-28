@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 use super::{alphabet, board_layout, error, game_config, game_state, game_timers, movegen};
 use std::io::Write;

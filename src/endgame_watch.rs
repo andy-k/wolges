@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 // what a program that solves endgames uses to watch them: a count of the bytes
 // it holds, for --max-memory, and a listener that prints a solve's progress

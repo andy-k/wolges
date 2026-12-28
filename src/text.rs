@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 // the lines of a text: each ends at "\n", "\r\n", or a lone "\r" (the line
 // endings of unix, windows, and classic mac text), the ending left off, and

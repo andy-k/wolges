@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 use wolges::{endgame_watch, error, game_args, shell_driver, shell_session};
 

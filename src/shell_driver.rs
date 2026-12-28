@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 // the shell's line driver: the files sourced, the lines typed, what a line
 // waits for, and the commands that run a line, kept apart from the line

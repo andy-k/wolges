@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 // reading a place move as it is written: a coordinate (row then column for an
 // across play, 8D; column then row for a down play, D8) and its word

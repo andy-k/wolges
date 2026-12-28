@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 use super::{equity, game_config, klv, kwg, movegen, prob};
 use rand::prelude::*;

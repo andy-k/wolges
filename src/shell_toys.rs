@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 // a toy test for each library only the shell uses through its public interface
 // (shell-words, percent-encoding, and rustyline with its derive), on toy

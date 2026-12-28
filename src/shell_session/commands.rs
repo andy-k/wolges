@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 // the shell's commands as clap reads them: each line's words (split as sh
 // splits them, its short forms written out first) are one command's argv, read

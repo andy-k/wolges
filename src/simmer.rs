@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 use super::{
     bites, endgame, equity, error, game_config, game_state, infer, klv, kwg, movegen, play_scorer,

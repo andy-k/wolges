@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 // a position as one CGP line: the board's rows top to bottom, a / between
 // them, each its tiles (a blank in lowercase) and a number for each run of

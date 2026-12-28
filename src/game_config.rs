@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 use super::{alphabet, board_layout, census, equity, error, klv, kwg, play_scorer, racks, text};
 use std::str::FromStr;

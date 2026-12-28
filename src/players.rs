@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 // two players' bots, as leave compare and auto take them: their settings, what
 // they read, and their moves

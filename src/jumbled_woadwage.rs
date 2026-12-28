@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 use crate::census::MAX_LETTERS;
 use crate::kwg::{Kwg, Node};

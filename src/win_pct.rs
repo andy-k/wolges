@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 // a raw sparse histogram of future swings per (bag, my, opp) count-state, so
 // two runs merge by adding counts. The reader symmetrizes each key, which is

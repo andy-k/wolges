@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 use std::io::Write as _;
 use wolges::{alphabet, display, error, fash, game_config, klv, kwg, movegen, return_error, text};

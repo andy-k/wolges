@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 use super::infer::{PAUSE_AFTER, Pause, paused_after, sort_in_parts};
 use super::{bites, endgame, error, game_config, kwg};

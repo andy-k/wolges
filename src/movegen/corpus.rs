@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 // a frozen corpus of generations on the tests' own word list: each pick, one
 // case's moves (on a board given or reached by a game played out) asked of an

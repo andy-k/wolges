@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 use super::{bites, endgame::BigInt, equity, error, fash, kwg, movegen, play_scorer, zone};
 use crate::simmer::each_draw_with;

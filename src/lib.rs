@@ -1,4 +1,4 @@
-// Copyright (C) 2020-2026 Andy Kurnia.
+// Copyright (C) 2020-2027 Andy Kurnia.
 
 // the stable items, what a crate builds on to load a lexicon and generate a
 // move: the version const; kwg's Kwg, its node readers, from_bytes_alloc, and
