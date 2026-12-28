@@ -3172,6 +3172,10 @@ impl Room {
         self.refused.get()
     }
 
+    pub(crate) fn refuse(&self) {
+        self.refused.set(true);
+    }
+
     #[inline(always)]
     pub fn take(&self, bytes: usize) -> Option<Reserved> {
         if self.refused.get() {

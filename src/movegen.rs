@@ -13440,7 +13440,7 @@ impl<G: LaneBits + 'static, const JUMPS: bool, const ANY_SIDE: bool> Moves
                     rows,
                     cols,
                 )?;
-                Ok(false)
+                Ok(self.working_buffer.room.refused())
             }
             (Some(run_letter_bits), Some(limit)) => self
                 .gen_moves_raw_lanes_unsorted_by_runs_within(
@@ -13471,7 +13471,7 @@ impl<G: LaneBits + 'static, const JUMPS: bool, const ANY_SIDE: bool> Moves
                         cols,
                     )
                 }?;
-                Ok(false)
+                Ok(self.working_buffer.room.refused())
             }
             (None, Some(limit)) => {
                 self.gen_moves_raw_lanes_unsorted_within(board_snapshot, rack, rows, cols, limit)
@@ -13545,7 +13545,7 @@ impl<G: LaneBits + 'static, const JUMPS: bool, const ANY_SIDE: bool> Moves
         } else {
             self.gen_moves_raw_all_unsorted(board_snapshot, rack, made, pass_policy)
         }?;
-        Ok(false)
+        Ok(self.working_buffer.room.refused())
     }
 
     #[inline(always)]
@@ -14698,14 +14698,16 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         pass_policy: PassPolicy,
         runs: R,
     ) {
-        self.gen_moves_raw_all_unsorted_within(
+        if self.gen_moves_raw_all_unsorted_within(
             board_snapshot,
             rack,
             num_exchanges_by_this_player,
             pass_policy,
             runs,
             (),
-        );
+        ) {
+            self.working_buffer.room.refuse();
+        }
     }
 
     #[inline]
@@ -14741,24 +14743,38 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         let grown_bytes = working_buffer.grown_bytes;
         let mut stopped = false;
         let mut held = endgame::Reserved::NONE;
-        #[inline(always)]
-        fn cut<T: RawStop>(
-            stop: &T,
-            moves: &Vec<ValuedMove>,
-            grown: usize,
+        // valued onto a full list, false where that has no room to grow
+        #[cold]
+        #[inline(never)]
+        fn list_grown<T: RawStop>(
+            (stop, grown): (&T, usize),
+            moves: &mut Vec<ValuedMove>,
             held: &mut endgame::Reserved,
+            valued: ValuedMove,
         ) -> bool {
-            if moves.len() != moves.capacity() {
+            *held = endgame::Reserved::NONE;
+            let Some(taken) = stop.reserve(moves.capacity().max(1), grown) else {
+                return false;
+            };
+            *held = taken;
+            if moves.try_reserve(1).is_err() {
                 return false;
             }
-            *held = endgame::Reserved::NONE;
-            match stop.reserve(moves.capacity().max(1), grown) {
-                Some(taken) => {
-                    *held = taken;
-                    false
-                }
-                None => true,
+            moves.push(valued);
+            true
+        }
+        #[inline(always)]
+        fn list<T: RawStop>(
+            by: (&T, usize),
+            moves: &mut Vec<ValuedMove>,
+            held: &mut endgame::Reserved,
+            valued: ValuedMove,
+        ) -> bool {
+            if moves.len() < moves.capacity() {
+                moves.push(valued);
+                return true;
             }
+            list_grown(by, moves, held, valued)
         }
         let found_place_move = |down: bool,
                                 lane: i8,
@@ -14766,11 +14782,10 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
                                 word: &[u8],
                                 score: equity::Equity,
                                 _leave_value: equity::Equity| {
-            if T::STOPS && (stopped || cut(&stop, &vec_moves, grown_bytes, &mut held)) {
-                stopped = true;
+            if T::STOPS && stopped {
                 return equity::Equity::INFINITY;
             }
-            vec_moves.push(ValuedMove {
+            let valued = ValuedMove {
                 equity: equity::Equity::ZERO,
                 play: Play::Place {
                     down,
@@ -14779,7 +14794,11 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
                     word: word.into(),
                     score,
                 },
-            });
+            };
+            if !list((&stop, grown_bytes), &mut vec_moves, &mut held, valued) {
+                stopped = true;
+                return equity::Equity::INFINITY;
+            }
             equity::Equity::NEG_INFINITY
         };
         walk_raw_places::<false, ANY_SIDE, _, _, _, _, _, _, _>(
@@ -14800,32 +14819,23 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             &multi_leaves,
             num_exchanges_by_this_player,
             |exchanged_tiles: &[u8], _leave_value: equity::Equity| {
-                if T::STOPS && (stopped || cut(&stop, &vec_moves, grown_bytes, &mut held)) {
-                    stopped = true;
-                    return;
-                }
-                vec_moves.push(ValuedMove {
+                let valued = ValuedMove {
                     equity: equity::Equity::ZERO,
                     play: Play::Exchange {
                         tiles: exchanged_tiles.into(),
                     },
-                });
+                };
+                stopped = stopped || !list((&stop, grown_bytes), &mut vec_moves, &mut held, valued);
             },
         );
-        if T::STOPS
-            && !stopped
-            && (pass_policy.emits_unconditionally() || vec_moves.is_empty())
-            && cut(&stop, &vec_moves, grown_bytes, &mut held)
-        {
-            stopped = true;
-        }
         if !stopped && (pass_policy.emits_unconditionally() || vec_moves.is_empty()) {
-            vec_moves.push(ValuedMove {
+            let valued = ValuedMove {
                 equity: equity::Equity::ZERO,
                 play: Play::Exchange {
                     tiles: (&working_buffer.exchange_buffer[..]).into(),
                 },
-            });
+            };
+            stopped = !list((&stop, grown_bytes), &mut vec_moves, &mut held, valued);
         }
 
         self.plays = vec_moves;
