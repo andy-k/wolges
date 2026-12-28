@@ -4487,9 +4487,9 @@ impl Session {
     }
 
     // a bot's pick done at the game's end, logged as its play or challenge:
-    // where an earlier move is shown, logged between a goto end and a goto back
-    // (with the rack given there given again), the move shown left as it was,
-    // only the bot's move said
+    // where an earlier move is shown, logged between a goto end and a goto
+    // back (with the rack given there given again), the move shown left as it
+    // was, only the bot's move said
     fn play_at_end(&mut self, pick: BotPick) -> error::Returns<()> {
         let game = self.game.as_ref().ok_or("no game: new first")?;
         let shown = game.at;
