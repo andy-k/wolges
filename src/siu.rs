@@ -1547,7 +1547,7 @@ where
             }
         }
         if only.is_empty() {
-            self.generate(1, movegen::PassPolicy::AsACandidate)?;
+            self.generate(1, movegen::PassPolicy::OnlyWhenForced)?;
             let valued = self.move_generator.plays().first();
             best = valued.map(|valued| (0.0, valued.play.clone()));
         }
