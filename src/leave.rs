@@ -2,8 +2,9 @@
 
 use super::glance::{BoardOpenness, Glance, OpennessScratch, exact_openness, glance_at};
 use super::infer::{
-    BoardPhase, InferSheet, LnBinom, MoveTiles, SpellPool, SpellTables, WeighScratch, bag_size,
-    equity_fuzz, infer_sheet_for, move_tiles_and_value, weigh_by_fuzz, weigh_racks,
+    BoardPhase, Held, InferSheet, InferTables, LnBinom, MoveTiles, SpellPool, SpellTables,
+    WeighScratch, bag_size, each_weighed_rack, equity_fuzz, infer_sheet_for, move_tiles_and_value,
+    weigh_by_fuzz, weigh_racks,
 };
 use super::simmer::CopyState;
 use super::{
@@ -6961,11 +6962,11 @@ fn infer_one_move<K: LeaveKind, N: kwg::Node, L: kwg::Node>(
     let mut fen_parser = display::BoardFenParser::new(alphabet, board_layout);
     let board_tiles = fen_parser.parse(&params.board)?.to_vec();
     let mut pool = off_board::<K>(&game_config, &board_tiles)?;
+    let mut watcher_rack = Vec::new();
     let bag = if let Some(rack_str) = &params.rack {
-        let mut rack = Vec::new();
-        alphabet::AlphabetReader::new_for_racks(alphabet).set_word(rack_str, &mut rack)?;
+        alphabet::AlphabetReader::new_for_racks(alphabet).set_word(rack_str, &mut watcher_rack)?;
         game_config
-            .take_rack(&mut pool, &rack)
+            .take_rack(&mut pool, &watcher_rack)
             .map_err(|e| format!("{rack_str}: {e}"))?;
         pool.iter().map(|&c| i64::from(c)).sum::<i64>() - rack_size as i64
     } else {
@@ -7002,52 +7003,68 @@ fn infer_one_move<K: LeaveKind, N: kwg::Node, L: kwg::Node>(
     }
     census::check_letters(num_letters)?;
     let lat = census::MultisetLattice::new(num_letters, rack_size)?;
-    let mut leave = lat.dense(0i32)?;
-    census::fill_lattice_klv_leaves(&lat, &mut leave, &klv);
-    let ln_binom = LnBinom::new(pool_size);
     let can_exchange = game_config.bag_allows_exchange(bag);
     if exchanged.is_some() && !can_exchange {
         crate::return_error!(format!("{bag} in the bag is too few to exchange"));
     }
-    let mut sheet = Vec::new();
     let mut move_generator = K::Moves::new_in(&game_config);
-    let (mut movegen_rack, mut blank_deltas) = (Vec::new(), Vec::new());
-    let t0 = std::time::Instant::now();
-    infer_sheet_for(
-        &mut move_generator,
-        &board_tiles,
-        SpellTables {
-            game_config: &game_config,
-            graphs: vocab,
-            klv: &klv,
-            lat: &lat,
-        },
-        &pool,
-        can_exchange,
-        (&mut movegen_rack, &mut blank_deltas),
-        &mut sheet,
-    )?;
-    let sheet_elapsed = t0.elapsed();
-    let tiles = match exchanged {
-        Some(n) => MoveTiles::Exchanged(n),
-        None => MoveTiles::Placed(&placed),
-    };
-    let is = InferSheet {
-        lat: &lat,
-        sheet: &sheet,
-        leave: &leave,
-        ln_binom: &ln_binom,
-    };
     let mut racks = Vec::new();
-    weigh_racks(
-        &is,
-        &pool,
-        tiles,
-        move_value,
-        threads,
-        &mut WeighScratch::new(),
-        &mut |rank, ln_prior, gap, _| racks.push((rank, ln_prior, gap)),
-    );
+    let t0 = std::time::Instant::now();
+    let took = if K::Moves::infers_by_rack() {
+        each_weighed_rack(
+            &mut InferTables::of::<K::Moves, _>(&game_config, &klv, None)?,
+            &mut move_generator,
+            &board_snapshot,
+            &watcher_rack,
+            (&play, Held::Any),
+            (true, false),
+            &mut |weighed| {
+                racks.push((lat.rank(weighed.rack)?, weighed.chance.ln(), weighed.gap));
+                Ok(true)
+            },
+        )?;
+        format!("the racks took {:?}", t0.elapsed())
+    } else {
+        let mut leave = lat.dense(0i32)?;
+        census::fill_lattice_klv_leaves(&lat, &mut leave, &klv);
+        let ln_binom = LnBinom::new(pool_size);
+        let mut sheet = Vec::new();
+        let (mut movegen_rack, mut blank_deltas) = (Vec::new(), Vec::new());
+        infer_sheet_for(
+            &mut move_generator,
+            &board_tiles,
+            SpellTables {
+                game_config: &game_config,
+                graphs: vocab,
+                klv: &klv,
+                lat: &lat,
+            },
+            &pool,
+            can_exchange,
+            (&mut movegen_rack, &mut blank_deltas),
+            &mut sheet,
+        )?;
+        let took = format!("the sheet took {:?}", t0.elapsed());
+        let tiles = match exchanged {
+            Some(n) => MoveTiles::Exchanged(n),
+            None => MoveTiles::Placed(&placed),
+        };
+        weigh_racks(
+            &InferSheet {
+                lat: &lat,
+                sheet: &sheet,
+                leave: &leave,
+                ln_binom: &ln_binom,
+            },
+            &pool,
+            tiles,
+            move_value,
+            threads,
+            &mut WeighScratch::new(),
+            &mut |rank, ln_prior, gap, _| racks.push((rank, ln_prior, gap)),
+        );
+        took
+    };
     if racks.is_empty() {
         crate::return_error!("no rack the pool can deal makes this move".to_string());
     }
@@ -7064,7 +7081,7 @@ fn infer_one_move<K: LeaveKind, N: kwg::Node, L: kwg::Node>(
     let on_board = board_tiles.iter().filter(|&&t| t != 0).count();
     writeln!(
         std::io::stdout(),
-        "{on_board} {} on the board, {pool_size} unseen by the watcher, {bag} in the bag; the sheet took {sheet_elapsed:?}",
+        "{on_board} {} on the board, {pool_size} unseen by the watcher, {bag} in the bag; {took}",
         text::plural(&on_board, "tile", "tiles"),
     )?;
     let shown_move = match &play {
