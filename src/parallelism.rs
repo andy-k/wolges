@@ -48,8 +48,8 @@ fn start_job<'s, T: Send + 's, F: FnOnce() -> T + Send + 's>(
         .map_err(|_| take(&slot))
 }
 
-// what the jobs make, in their order, a thread each, those the system gives no
-// thread run here; else the first error
+// what the jobs make, in their order, a thread each but the last, which is run
+// here, as are those the system gives no thread; else the first error
 #[inline]
 pub fn run_all<T: Send, F: FnOnce() -> error::Returns<T> + Send>(
     jobs: impl Iterator<Item = F>,
@@ -57,8 +57,9 @@ pub fn run_all<T: Send, F: FnOnce() -> error::Returns<T> + Send>(
     std::thread::scope(|s| {
         let mut handles = Vec::new();
         let mut here = Vec::new();
-        for job in jobs {
-            if !here.is_empty() {
+        let mut jobs = jobs.peekable();
+        while let Some(job) = jobs.next() {
+            if !here.is_empty() || jobs.peek().is_none() {
                 here.push(job);
                 continue;
             }
