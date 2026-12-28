@@ -2203,10 +2203,14 @@ fn choose_next(ways: u64, factor: u64, divisor: u64) -> error::Returns<u64> {
     )?)
 }
 
+// a letter that a play places: the letter, where its tiles start among those
+// placed, how many they are, and how many of them must be blanks
+type Run = (usize, usize, usize, usize);
+
 // the working arrays of record_blank_variants, kept from one play to the next:
 // a play fills what it reads, but for the first of each
 pub struct BlankScratch<'a> {
-    runs: [(u8, u8, u8, u8); MAX_LETTERS],
+    runs: [Run; MAX_LETTERS],
     chain_rank: [usize; MAX_LETTERS + 1],
     chain_drop: [i32; MAX_LETTERS + 1],
     one_rank: [usize; MAX_LETTERS + 1],
@@ -2214,7 +2218,7 @@ pub struct BlankScratch<'a> {
     last_drop: [i32; MAX_LETTERS],
     num_below: [usize; MAX_LETTERS + 1],
     floors: &'a mut [(u8, i32)],
-    taken: [u8; MAX_LETTERS],
+    taken: [usize; MAX_LETTERS],
     pub at: Option<usize>,
 }
 
@@ -2288,6 +2292,18 @@ fn sort_placed(placed: &mut [(u8, i32)]) {
     }
 }
 
+// the rank of the n tiles that runs hold, apart from the plays that know it
+#[inline(never)]
+fn rank_of_runs(steps: &RankSteps, runs: &[Run], (size_start, n): (usize, usize)) -> usize {
+    let mut at = size_start;
+    let mut left = n;
+    for &(letter, _, count, _) in runs {
+        at += steps.of(letter, left, count);
+        left -= count;
+    }
+    at
+}
+
 #[inline]
 pub fn record_blank_variants<const FLOORED: bool>(
     lat: &MultisetLattice,
@@ -2337,8 +2353,7 @@ pub fn record_blank_variants<const FLOORED: bool>(
         let real_avail = (unseen_tally[letter as usize] as usize).min(rack_size);
         let forced = count.saturating_sub(real_avail);
         total_forced += forced;
-        // each at most n, which is at most the lattice's rack size, a u8
-        runs[num_runs] = (letter, start as u8, count as u8, forced as u8);
+        runs[num_runs] = (usize::from(letter), start, count, forced);
         num_runs += 1;
     }
     if total_forced > num_blanks_eff {
@@ -2348,16 +2363,9 @@ pub fn record_blank_variants<const FLOORED: bool>(
     let steps = lat.steps();
     let size_start = lat.size_start(n);
 
-    let floor_at = (FLOORED && total_forced == 0).then(|| {
-        at.take().unwrap_or_else(|| {
-            let mut at = size_start;
-            let mut left = n;
-            for &(letter, _, count, _) in &runs[..num_runs] {
-                at += steps.of(letter.into(), left, count.into());
-                left -= usize::from(count);
-            }
-            at
-        })
+    let floor_at = (FLOORED && total_forced == 0).then(|| match at.take() {
+        Some(at) => at,
+        None => rank_of_runs(steps, &runs[..num_runs], (size_start, n)),
     });
 
     // what runs[..ri] add to the rank and take off the score when they hold
@@ -2368,21 +2376,21 @@ pub fn record_blank_variants<const FLOORED: bool>(
     // in order, and how many such runs lie below runs[ri]
     let mut real_from = 0usize;
     for (ri, &(letter, start, count, forced)) in runs[..num_runs].iter().enumerate().rev() {
-        let real = usize::from(count - forced);
+        let real = count - forced;
         real_from += real;
-        chain_rank[ri + 1] = steps.of(letter.into(), real_from.saturating_sub(leftover), real);
+        chain_rank[ri + 1] = steps.of(letter, real_from.saturating_sub(leftover), real);
         one_rank[ri + 1] = steps.of(
-            letter.into(),
+            letter,
             real_from.saturating_sub(leftover.saturating_sub(1)),
             real,
         );
         if real != 0 {
-            last_rank[ri] = steps.of(letter.into(), real_from.saturating_sub(leftover), real - 1);
+            last_rank[ri] = steps.of(letter, real_from.saturating_sub(leftover), real - 1);
         }
         chain_drop[ri + 1] = if forced == 0 {
             0
         } else {
-            placed[usize::from(start + forced) - 1].1
+            placed[start + forced - 1].1
         };
     }
     for ri in 0..num_runs {
@@ -2397,8 +2405,7 @@ pub fn record_blank_variants<const FLOORED: bool>(
             last_rank[num_last] = last_rank[ri]
                 .wrapping_add(chain_rank[ri])
                 .wrapping_sub(one_rank[ri + 1]);
-            last_drop[num_last] =
-                placed[usize::from(start + forced)].1 - (chain_drop[ri + 1] - chain_drop[ri]);
+            last_drop[num_last] = placed[start + forced].1 - (chain_drop[ri + 1] - chain_drop[ri]);
             num_last += 1;
         }
     }
@@ -2406,7 +2413,7 @@ pub fn record_blank_variants<const FLOORED: bool>(
 
     // the runs taken from the last letter back
     struct Ctx<'a> {
-        runs: &'a [(u8, u8, u8, u8)],
+        runs: &'a [Run],
         placed: &'a [(u8, i32)],
         steps: &'a RankSteps,
         size: usize,
@@ -2439,12 +2446,6 @@ pub fn record_blank_variants<const FLOORED: bool>(
         ) {
             while ri > 0 {
                 let (letter, start, count, forced) = self.runs[ri - 1];
-                let (letter, start, count, forced) = (
-                    letter as usize,
-                    start as usize,
-                    count as usize,
-                    forced as usize,
-                );
                 for extra in 1..=(count - forced).min(leftover) {
                     let real = count - forced - extra;
                     let from_here = real_after + real;
@@ -2532,7 +2533,7 @@ pub fn record_blank_variants<const FLOORED: bool>(
             for (ri, &(_, start, count, _)) in runs[..num_runs].iter().enumerate() {
                 let left = count - taken[ri];
                 if left != 0 {
-                    let last = usize::from(start + left) - 1;
+                    let last = start + left - 1;
                     let delta = placed[last].1 - if left > 1 { placed[last - 1].1 } else { 0 };
                     best = best.max((delta, ri));
                 }
