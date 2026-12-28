@@ -1388,7 +1388,7 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
                 // plays
                 let mut top_generator = BulkGenerator::new(game_config, lean);
                 let mut filtered_movegen = move_filter::GenMoves::Unfiltered;
-                let mut driver = player_picker(
+                let mut driver: move_picker::MovePicker<N, L> = player_picker(
                     mover,
                     game_config,
                     vocab,
