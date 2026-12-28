@@ -10519,27 +10519,31 @@ where
             }
             let done = state.pass_exact || state.depth == COMPLETE;
             if !done {
-                // the next pass values the moves best first by this one,
-                // afresh; each list keeps its room
+                // the next pass values the moves best first by this one, those
+                // whose value is final aside (carry_final); each list keeps
+                // its room
                 std::mem::swap(&mut state.order, &mut state.reached);
                 state.reached.clear();
                 let valued = &state.valued;
-                (state.order).sort_unstable_by(|&a, &b| peg_bag_ranks(valued, a, b));
+                (state.order).sort_unstable_by(|&a, &b| {
+                    (is_final(&valued[b]).cmp(&is_final(&valued[a])))
+                        .then_with(|| peg_bag_ranks(valued, a, b))
+                });
             }
             if !state.standing.is_empty() {
                 state.carry_paused();
             }
             std::mem::swap(&mut state.answered, &mut state.valued);
             state.valued.clear();
-            state.best_splits_of = None;
+            let own_splits = state.best_splits_of.take() == Some(best);
             state.valued.resize_with(state.answered.len(), || None);
             state.rank_answer();
             if done {
                 state.done = true;
                 break;
             }
-            state.next = 0;
             state.split_order.clear();
+            state.carry_final(best, own_splits);
             state.pass_exact = true;
             let kept = state.answered_searched.take();
             state.answered_searched = (state.searched).deepen_keeping(kept, limits.memory.clone());
@@ -13012,6 +13016,33 @@ impl<P> PegBagState<P> {
         }
     }
 
+    // the moves whose value is final, first in the order, valued already in
+    // the pass to come. best is the last pass's best move, and own_splits
+    // whether best_splits are its
+    fn carry_final(&mut self, best: usize, own_splits: bool) {
+        let last = (self.order.iter()).take_while(|&&i| is_final(&self.answered[i]));
+        self.next = last.count();
+        for &i in &self.order[..self.next] {
+            self.reached.push(i);
+            self.valued[i] = self.answered[i].clone();
+        }
+        if own_splits && self.valued[best].is_some() {
+            self.best_splits_of = Some(best);
+            if self.split_order.capacity() >= self.best_splits.len() {
+                self.order_splits();
+            }
+        }
+    }
+
+    // the splits a move that may be cut is valued in, those the best move is
+    // worth least in first
+    fn order_splits(&mut self) {
+        let found = &self.best_splits;
+        self.split_order.extend(0..found.len());
+        (self.split_order)
+            .sort_unstable_by(|&a, &b| found[a].1.total_cmp(&found[b].1).then(a.cmp(&b)));
+    }
+
     // the values the answer is of: the deepest pass's that valued every move,
     // or, before one did, the pass's under way
     #[inline(always)]
@@ -13885,6 +13916,12 @@ fn peg_bag_result(
         depth,
         out_of_memory,
     }
+}
+
+// whether no deeper pass changes a move's value
+#[inline(always)]
+fn is_final(value: &Option<PegBagValue>) -> bool {
+    (value.as_ref()).is_some_and(|value| value.exact && !value.cut)
 }
 
 // the first ranks before the second, best first as peg_bag_best ranks them
