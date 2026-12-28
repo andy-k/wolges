@@ -12412,12 +12412,17 @@ pub struct Steer<'a> {
 }
 
 // how a pool's plays are walked: the best of each multiset, or every play, in
-// a window; the top most in it; or the top most through a square (row, column)
+// a window; or the top most in it, through a square (row, column) if given
 pub enum PoolPass<'f> {
     Best(PoolWindow, u64, &'f mut PoolLists, &'f mut PoolPart), // the budget
     Every(PoolWindow),
-    Top(PoolWindow, usize, &'f mut PoolLists, &'f mut PoolFloor),
-    Through((i8, i8), usize),
+    Top(
+        PoolWindow,
+        usize,
+        &'f mut PoolLists,
+        &'f mut PoolFloor,
+        Option<(i8, i8)>,
+    ),
 }
 
 // how a list ended (Moves::gen_raw_lanes_until)
@@ -12572,7 +12577,13 @@ pub trait Moves: Sized + Send + 'static {
         self.walk_pool(
             board_snapshot,
             rack,
-            PoolPass::Top(every, 1, &mut Default::default(), &mut Default::default()),
+            PoolPass::Top(
+                every,
+                1,
+                &mut Default::default(),
+                &mut Default::default(),
+                None,
+            ),
             |down, lane, idx, word, score| {
                 if (best.as_ref()).is_none_or(|&(_, _, _, _, most)| score > most) {
                     best = Some((down, lane, idx, bites::Bites::from(word), score));
@@ -13077,20 +13088,16 @@ impl<G: LaneBits + 'static, const JUMPS: bool, const ANY_SIDE: bool> Moves
                 found,
             ),
             PoolPass::Every(PoolWindow { lanes, window }) => {
-                self.pool_plays_window(board_snapshot, pool, lanes, window, None, found)
+                self.pool_plays_window(board_snapshot, pool, lanes, window, found)
             }
-            PoolPass::Top(window, most, lists, floor) => self.pool_plays_top_window(
+            PoolPass::Top(window, most, lists, floor, through) => self.pool_plays_top_window(
                 board_snapshot,
                 pool,
                 window,
-                most,
+                (most, through),
                 (lists, floor),
                 found,
             ),
-            PoolPass::Through(square, most) => {
-                self.pool_plays_spans_through_top(board_snapshot, pool, square, most, found);
-                0
-            }
         }
     }
 
@@ -14844,125 +14851,6 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         Some(walked)
     }
 
-    // it walks the words the rules take, woadwage's joined words among them
-    pub fn pool_plays_through<N: kwg::Node, L: kwg::Node>(
-        &mut self,
-        board_snapshot: &BoardSnapshot<'_, N, L>,
-        pool: &[u8],
-        (row, col): (i8, i8),
-        mut found: impl FnMut(bool, i8, i8, &[u8], i32),
-    ) {
-        self.pool_plays_lanes(
-            board_snapshot,
-            pool,
-            (1 << row, 1 << col),
-            |down, lane, idx, word, score| {
-                let (along, at) = if down { (col, row) } else { (row, col) };
-                if lane == along
-                    && at >= idx
-                    && word.get((at - idx) as usize).is_some_and(|&tile| tile != 0)
-                {
-                    found(down, lane, idx, word, score);
-                }
-            },
-        );
-    }
-
-    // it walks the words the rules take, woadwage's joined words among them
-    pub fn pool_plays_spans_through<N: kwg::Node, L: kwg::Node>(
-        &mut self,
-        board_snapshot: &BoardSnapshot<'_, N, L>,
-        pool: &[u8],
-        (row, col): (i8, i8),
-        mut found: impl FnMut(bool, i8, i8, &[u8], i32),
-    ) {
-        let mut out_of_memory = false;
-        for (lanes, through) in [((1 << row, 0), col), ((0, 1 << col), row)] {
-            self.pool_plays_window(
-                board_snapshot,
-                pool,
-                lanes,
-                0..u64::MAX,
-                Some(through),
-                |down, lane, idx, word, score| {
-                    let (along, at) = if down { (col, row) } else { (row, col) };
-                    if lane == along
-                        && at >= idx
-                        && word.get((at - idx) as usize).is_some_and(|&tile| tile != 0)
-                    {
-                        found(down, lane, idx, word, score);
-                    }
-                },
-            );
-            out_of_memory |= self.out_of_memory();
-        }
-        self.working_buffer.jumbled.splits.out_of_memory = out_of_memory;
-    }
-
-    // it walks the words the rules take, woadwage's joined words among them
-    pub fn pool_plays_spans_through_top<N: kwg::Node, L: kwg::Node>(
-        &mut self,
-        board_snapshot: &BoardSnapshot<'_, N, L>,
-        pool: &[u8],
-        (row, col): (i8, i8),
-        most: usize,
-        mut found: impl FnMut(bool, i8, i8, &[u8], i32),
-    ) {
-        let game_config = board_snapshot.game_config;
-        let jumbled = match game_config.game_rules() {
-            game_config::GameRules::Classic | game_config::GameRules::Woadwage => false,
-            game_config::GameRules::Jumbled | game_config::GameRules::JumbledWoadwage => true,
-        };
-        if !jumbled {
-            self.pool_plays_spans_through(board_snapshot, pool, (row, col), found);
-            return;
-        }
-        let rack_size = game_config.rack_size();
-        let mut tally = [0u8; MAX_ALPHABET_LEN];
-        let tally = &mut tally[..game_config.alphabet().len() as usize];
-        let Some(walked) = self.pool_rack(pool, rack_size, tally) else {
-            return;
-        };
-        let params = GenMovesParams {
-            board_snapshot,
-            rack: &walked,
-            max_gen: most,
-            num_exchanges_by_this_player: i16::MAX,
-            pass_policy: PassPolicy::OnlyWhenForced,
-            dynamic_leaves: None,
-        };
-        let walk = self.working_buffer.jumbled.walk;
-        for (lanes, through) in [((1u128 << row, 0), col), ((0, 1u128 << col), row)] {
-            self.working_buffer.lane_rows = G::of_u128(lanes.0);
-            self.working_buffer.lane_cols = G::of_u128(lanes.1);
-            self.working_buffer.jumbled.walk = JUMBLED_ONCE_PER_RACK_TILES;
-            self.working_buffer.jumbled.through = Some(through);
-            self.gen_sheet_impl(
-                &params,
-                PlacePredicate::Dyn(&mut |down, lane, idx, word: &[u8], score: equity::Equity| {
-                    let (along, at) = if down { (col, row) } else { (row, col) };
-                    let kept = word.iter().filter(|&&tile| tile != 0).count() <= rack_size as usize
-                        && lane == along
-                        && at >= idx
-                        && word.get((at - idx) as usize).is_some_and(|&tile| tile != 0);
-                    if kept {
-                        found(down, lane, idx, word, score.raw());
-                    }
-                    kept
-                }),
-                klv::AdjustLeave::Identity,
-                EquityPredicate::AcceptAll,
-                false,
-            );
-            self.working_buffer.jumbled.through = None;
-            self.working_buffer.jumbled.walk = walk;
-            self.working_buffer.lane_rows = !G::from(0);
-            self.working_buffer.lane_cols = !G::from(0);
-        }
-        self.working_buffer.pool.walked = walked;
-        self.plays.clear();
-    }
-
     // it walks the words the rules take, woadwage's joined words among them; a
     // jumbled game walks the jumbled sheet
     pub fn pool_plays_best_window<N: kwg::Node, L: kwg::Node>(
@@ -14980,7 +14868,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             game_config::GameRules::Jumbled | game_config::GameRules::JumbledWoadwage => true,
         };
         if !jumbled {
-            return self.pool_plays_window(board_snapshot, pool, (rows, cols), window, None, found);
+            return self.pool_plays_window(board_snapshot, pool, (rows, cols), window, found);
         }
         let rack_size = game_config.rack_size();
         let mut tally = [0u8; MAX_ALPHABET_LEN];
@@ -15057,7 +14945,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             if !self.spell_from(game_config, start, budget, part) {
                 return 0;
             }
-            let seen = self.pool_plays_window(board_snapshot, pool, lanes, window, None, found);
+            let seen = self.pool_plays_window(board_snapshot, pool, lanes, window, found);
             self.spell_to(start, part);
             return seen;
         }
@@ -15131,7 +15019,10 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
 
     // as pool_plays_top, a window of the lanes' multisets at a time, from the
     // threshold the windows before it reached (floor, carried in and out): the
-    // windows of every lane, together, offer every play of the pool's top most
+    // windows of every lane, together, offer every play of the pool's top
+    // most;
+    // through: only the plays with a tile on that square (row, column), whose
+    // row or column the lanes are
     // it walks the words the rules take, woadwage's joined words among them
     pub fn pool_plays_top_window<N: kwg::Node, L: kwg::Node>(
         &mut self,
@@ -15141,17 +15032,35 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             lanes: (rows, cols),
             window,
         }: PoolWindow,
-        most: usize,
+        (most, through): (usize, Option<(i8, i8)>),
         (lists, floor): (&mut PoolLists, &mut PoolFloor),
         mut found: impl FnMut(bool, i8, i8, &[u8], i32),
     ) -> u64 {
+        let is_through = |down: bool, lane: i8, idx: i8, word: &[u8]| {
+            through.is_none_or(|(row, col)| {
+                let (along, at) = if down { (col, row) } else { (row, col) };
+                lane == along
+                    && at >= idx
+                    && word.get((at - idx) as usize).is_some_and(|&tile| tile != 0)
+            })
+        };
         let game_config = board_snapshot.game_config;
         let jumbled = match game_config.game_rules() {
             game_config::GameRules::Classic | game_config::GameRules::Woadwage => false,
             game_config::GameRules::Jumbled | game_config::GameRules::JumbledWoadwage => true,
         };
         if !jumbled {
-            return self.pool_plays_window(board_snapshot, pool, (rows, cols), window, None, found);
+            return self.pool_plays_window(
+                board_snapshot,
+                pool,
+                (rows, cols),
+                window,
+                |down, lane, idx, word, score| {
+                    if is_through(down, lane, idx, word) {
+                        found(down, lane, idx, word, score);
+                    }
+                },
+            );
         }
         let rack_size = game_config.rack_size();
         let mut tally = [0u8; MAX_ALPHABET_LEN];
@@ -15176,11 +15085,14 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         self.working_buffer.jumbled.window = window;
         self.working_buffer.jumbled.seen = 0;
         self.working_buffer.jumbled.floor = floor.0;
+        self.working_buffer.jumbled.through =
+            through.map(|(row, col)| if rows != 0 { col } else { row });
         self.working_buffer.by_score = true;
         self.gen_sheet_impl(
             &params,
             PlacePredicate::Dyn(&mut |down, lane, idx, word: &[u8], score: equity::Equity| {
-                let kept = word.iter().filter(|&&tile| tile != 0).count() <= rack_size as usize;
+                let kept = word.iter().filter(|&&tile| tile != 0).count() <= rack_size as usize
+                    && is_through(down, lane, idx, word);
                 if kept {
                     found(down, lane, idx, word, score.raw());
                 }
@@ -15193,6 +15105,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         self.working_buffer.by_score = false;
         let seen = self.working_buffer.jumbled.seen;
         self.working_buffer.jumbled.floor = i32::MIN;
+        self.working_buffer.jumbled.through = None;
         self.working_buffer.jumbled.window = 0..u64::MAX;
         self.working_buffer.jumbled.seen = 0;
         self.working_buffer.jumbled.walk = walk;
@@ -15219,18 +15132,15 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         pool: &[u8],
         lanes: (u128, u128),
         window: std::ops::Range<u64>,
-        through: Option<i8>,
         found: impl FnMut(bool, i8, i8, &[u8], i32),
     ) -> u64 {
         let jumbled = &mut self.working_buffer.jumbled;
         jumbled.window = window;
-        jumbled.through = through;
         jumbled.seen = 0;
         self.pool_plays_lanes(board_snapshot, pool, lanes, found);
         let jumbled = &mut self.working_buffer.jumbled;
         let seen = jumbled.seen;
         jumbled.window = 0..u64::MAX;
-        jumbled.through = None;
         jumbled.seen = 0;
         seen
     }
@@ -27704,7 +27614,7 @@ pub(crate) mod tests {
                                     lanes: masks,
                                     window: from..from + 3,
                                 },
-                                most,
+                                (most, None),
                                 (&mut lists, &mut floor),
                                 |down, lane, idx, word, score| {
                                     windowed.push((down, lane, idx, word.to_vec(), score));
@@ -27769,45 +27679,40 @@ pub(crate) mod tests {
                         })
                         .cloned()
                         .collect::<Vec<_>>();
-                    let mut through = Vec::<Found>::new();
-                    generator.pool_plays_through(
-                        &board_snapshot,
-                        pool,
-                        (row, col),
-                        |down, lane, idx, word, score| {
-                            through.push((down, lane, idx, word.to_vec(), score));
-                        },
-                    );
-                    assert_eq!(through, want, "{jumbled} {row} {col}");
-                    let mut spans = Vec::<Found>::new();
-                    generator.pool_plays_spans_through(
-                        &board_snapshot,
-                        pool,
-                        (row, col),
-                        |down, lane, idx, word, score| {
-                            spans.push((down, lane, idx, word.to_vec(), score));
-                        },
-                    );
                     let mut want = want;
-                    want.sort_unstable();
-                    spans.sort_unstable();
-                    assert_eq!(spans, want, "{jumbled} {row} {col}");
                     let rank = |a: &Found, b: &Found| {
                         (b.4, a.0, a.1, a.2, &a.3).cmp(&(a.4, b.0, b.1, b.2, &b.3))
                     };
                     want.sort_unstable_by(rank);
                     for most in [1, 3, 10] {
                         let mut top = Vec::<Found>::new();
-                        generator.pool_plays_spans_through_top(
-                            &board_snapshot,
-                            pool,
-                            (row, col),
-                            most,
-                            |down, lane, idx, word, score| {
-                                top.push((down, lane, idx, word.to_vec(), score));
-                            },
-                        );
+                        let mut floor = PoolFloor::default();
+                        for lanes in [(1 << row, 0), (0, 1 << col)] {
+                            let mut lists = PoolLists::default();
+                            let mut from = 0;
+                            loop {
+                                let seen = generator.pool_plays_top_window(
+                                    &board_snapshot,
+                                    pool,
+                                    PoolWindow {
+                                        lanes,
+                                        window: from..from + 3,
+                                    },
+                                    (most, Some((row, col))),
+                                    (&mut lists, &mut floor),
+                                    |down, lane, idx, word, score| {
+                                        top.push((down, lane, idx, word.to_vec(), score));
+                                    },
+                                );
+                                from += 3;
+                                if from >= seen {
+                                    break;
+                                }
+                            }
+                        }
                         top.sort_unstable_by(rank);
+                        // a classic lane is walked whole for each window
+                        top.dedup();
                         top.truncate(most);
                         let mut wanted = want.clone();
                         wanted.truncate(most);
@@ -27849,7 +27754,6 @@ pub(crate) mod tests {
                     pool,
                     masks,
                     0..u64::MAX,
-                    None,
                     |down, lane, idx, word, score| {
                         whole.push((down, lane, idx, word.to_vec(), score));
                     },
@@ -27864,7 +27768,6 @@ pub(crate) mod tests {
                             pool,
                             masks,
                             from..from + size,
-                            None,
                             |down, lane, idx, word, score| {
                                 pieces.push((down, lane, idx, word.to_vec(), score));
                             },

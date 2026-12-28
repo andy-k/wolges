@@ -299,8 +299,13 @@ impl ThreatLane {
 
 enum ThreatPass<'f> {
     Lanes(movegen::PoolWindow, &'f mut movegen::PoolPart),
-    Through(usize),
     Top(movegen::PoolWindow, &'f mut movegen::PoolFloor),
+    Through(
+        usize,
+        movegen::PoolWindow,
+        &'f mut movegen::PoolPart,
+        &'f mut movegen::PoolFloor,
+    ),
 }
 
 // twice: the lanes walked twice, every play then the top count
@@ -325,6 +330,21 @@ impl ThreatWalk {
             floor: Default::default(),
             part: Default::default(),
         }
+    }
+}
+
+// the top plays through a square, its row walked, then its column (lane 0,
+// then 1); refused: it found no room for the rest
+struct ThreatPage {
+    square: usize,
+    walk: ThreatWalk,
+    lists: movegen::PoolLists,
+    refused: bool,
+}
+
+impl ThreatPage {
+    fn is_done(&self) -> bool {
+        self.walk.lane == 2 || self.refused
     }
 }
 
@@ -871,7 +891,7 @@ pub struct Threats<M: movegen::Moves> {
     found: Vec<ThreatFound>,      // plays let go, their words' room kept
     found_list: Vec<ThreatFound>, // empty, with room for a top's heap
     order: Vec<u32>,              // an answer's top plays, best first
-    page: Option<ThreatTop>,      // an answer's plays through its square
+    page: Option<ThreatPage>,     // the plays through the last square asked
     walk: Option<ThreatWalk>,
     lanes: usize,
     all_listed: bool,
@@ -1455,7 +1475,7 @@ impl<M: movegen::Moves> Threats<M> {
             self.retire_top(walk.top);
         }
         if let Some(page) = self.page.take() {
-            self.retire_top(page);
+            self.retire_top(page.walk.top);
         }
         if let Some(told) = self.early.told.take() {
             self.retire_top(told);
@@ -1529,9 +1549,6 @@ impl<M: movegen::Moves> Threats<M> {
 
     // a walk from lane on, its top of most plays
     pub fn new_walk(&mut self, most: usize, lane: usize) {
-        if let Some(page) = self.page.take() {
-            self.retire_top(page);
-        }
         let walk = ThreatWalk::new(self.top(most), lane);
         if let Some(old) = self.walk.replace(walk) {
             self.retire_top(old.top);
@@ -1572,10 +1589,19 @@ impl<M: movegen::Moves> Threats<M> {
         let square_best = &mut self.square_best;
         let mut given = 0;
         let most = top.most;
+        let through = match pass {
+            ThreatPass::Through(at, ..) => Some(at),
+            _ => None,
+        };
         let key = &mut self.key;
         let mut held = true;
         let found = |down: bool, lane: i8, idx: i8, word: &[u8], score: i32| {
             if !held {
+                return;
+            }
+            if let Some(through) = through
+                && !placed_squares((down, lane, idx, word), cols).any(|at| at == through)
+            {
                 return;
             }
             threat_key::<M::Scorer>(word, key);
@@ -1614,8 +1640,13 @@ impl<M: movegen::Moves> Threats<M> {
         };
         let lists = &mut self.lists;
         let pass = match pass {
-            ThreatPass::Through(at) => {
-                movegen::PoolPass::Through(((at / cols) as i8, (at % cols) as i8), most)
+            ThreatPass::Through(at, window, _, floor) if twice => {
+                let square = ((at / cols) as i8, (at % cols) as i8);
+                movegen::PoolPass::Top(window, most, lists, floor, Some(square))
+            }
+            ThreatPass::Through(_, window, part, _) => {
+                let budget = window.window.end - window.window.start;
+                movegen::PoolPass::Best(window, budget, lists, part)
             }
             // a window of n multisets walks at most n blank choices
             ThreatPass::Lanes(window, part) if aggregate || !twice => {
@@ -1623,7 +1654,9 @@ impl<M: movegen::Moves> Threats<M> {
                 movegen::PoolPass::Best(window, budget, lists, part)
             }
             ThreatPass::Lanes(window, _) => movegen::PoolPass::Every(window),
-            ThreatPass::Top(window, floor) => movegen::PoolPass::Top(window, most, lists, floor),
+            ThreatPass::Top(window, floor) => {
+                movegen::PoolPass::Top(window, most, lists, floor, None)
+            }
         };
         let seen = (self.move_generator).walk_pool(&board_snapshot, &self.pool, pass, found);
         (held && !self.move_generator.out_of_memory()).then_some((seen, given))
@@ -1850,6 +1883,85 @@ impl<M: movegen::Moves> Threats<M> {
         Ok(Some(to))
     }
 
+    // the plays through a square walked on from where the last step left them,
+    // if it was the same square's, till the deadline (none: to their end) or
+    // the stop is set, a window at least; whether there were any left to walk
+    fn walk_page<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        tables: &ThreatsTables<'_, N, L>,
+        (square, most): (usize, usize),
+        (deadline, stop): (Option<f64>, Option<&std::sync::atomic::AtomicBool>),
+        now: &impl Fn() -> f64,
+    ) -> bool {
+        let mut page = match self.page.take() {
+            Some(page) if page.square == square && page.walk.top.most == most => page,
+            other => {
+                if let Some(other) = other {
+                    self.retire_top(other.walk.top);
+                }
+                ThreatPage {
+                    square,
+                    walk: ThreatWalk::new(self.top(most), 0),
+                    lists: Default::default(),
+                    refused: false,
+                }
+            }
+        };
+        let was_done = page.is_done();
+        let mut at = deadline.map(|_| now());
+        while !page.is_done() {
+            let ThreatWalk {
+                lane,
+                from,
+                size,
+                top,
+                floor,
+                part,
+                ..
+            } = &mut page.walk;
+            let to = from.saturating_add(deadline.map_or(u64::MAX, |_| *size));
+            let window = movegen::PoolWindow {
+                lanes: match lane {
+                    0 => (1 << (square / self.cols), 0),
+                    _ => (0, 1 << (square % self.cols)),
+                },
+                window: *from..to,
+            };
+            std::mem::swap(&mut self.lists, &mut page.lists);
+            let pass = ThreatPass::Through(square, window, part, floor);
+            let seen = self.snapshot_walk(tables, pass, top);
+            std::mem::swap(&mut self.lists, &mut page.lists);
+            let Some((seen, _)) = seen else {
+                page.refused = true;
+                break;
+            };
+            part.met().take();
+            let stopped = part.stopped_at();
+            if seen <= to && stopped.is_none() {
+                (*lane, *from, *size) = (*lane + 1, 0, 1);
+                page.lists.clear();
+            } else {
+                *from = stopped.unwrap_or(to);
+            }
+            if let (Some(deadline), Some(before)) = (deadline, at) {
+                let after = now();
+                page.walk.size = paced(page.walk.size, (before, after, deadline));
+                at = Some(after);
+                if after >= deadline {
+                    break;
+                }
+            }
+            if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed)) {
+                break;
+            }
+        }
+        if page.is_done() {
+            page.lists.shrink();
+        }
+        self.page = Some(page);
+        !was_done
+    }
+
     // the share of the plays listed, as walk leaves it
     fn walked_of(&self, walk: Option<&ThreatWalk>) -> f64 {
         match walk {
@@ -1891,9 +2003,6 @@ impl<M: movegen::Moves> Threats<M> {
             square,
         } = step;
         let stopped = || stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed));
-        if let Some(page) = self.page.take() {
-            self.retire_top(page);
-        }
         let rows = self.board_tiles.len() / self.cols;
         let through = match square {
             None => None,
@@ -1922,6 +2031,23 @@ impl<M: movegen::Moves> Threats<M> {
             && !walks_most(&self.walk)
         {
             self.new_walk(most, 0);
+        }
+        // with a deadline, the square's plays first, in half the time while
+        // racks are left to count
+        let mut half = half;
+        let counted = self.all_listed && self.counted == self.racks.len();
+        if let (Some(at), Some(deadline)) = (through, deadline)
+            && !whole
+            && self.early.told.is_none()
+        {
+            let from = now();
+            let till = match counted {
+                true => deadline,
+                false => f64::midpoint(from, deadline),
+            };
+            if self.walk_page(tables, (at, most), (Some(till), stop), now) {
+                half = half.map(|half| half.max(f64::midpoint(now(), deadline)));
+            }
         }
         let mut said = if every.is_some() { now() } else { 0.0 };
         let unanswered = !self.all_listed && self.early.racks == 0;
@@ -2041,22 +2167,18 @@ impl<M: movegen::Moves> Threats<M> {
             false => self.drawn.2,
         };
         let mut out_of_memory = self.out_of_memory || refused;
-        if let Some(at) = through
-            && !whole
-            && self.early.told.is_none()
+        let paged = through.filter(|_| !whole && self.early.told.is_none());
+        if let Some(at) = paged
+            && deadline.is_none()
         {
-            let mut page = self.top(most);
-            if self
-                .snapshot_walk(tables, ThreatPass::Through(at), &mut page)
-                .is_none()
-            {
-                out_of_memory = true;
-            }
-            self.page = Some(page);
+            self.walk_page(tables, (at, most), (None, stop), now);
         }
+        let page = self.page.as_ref().filter(|_| paged.is_some());
+        out_of_memory |= page.is_some_and(|page| page.refused);
+        let is_paged = page.is_none_or(ThreatPage::is_done);
         let top = match through {
             _ if self.early.told.is_some() => self.early.told.as_ref(),
-            Some(_) if !whole => self.page.as_ref(),
+            Some(_) if !whole => page.map(|page| &page.walk.top),
             _ if !self.all_listed => self.walk.as_ref().map(|walk| &walk.top),
             _ => None,
         };
@@ -2096,7 +2218,7 @@ impl<M: movegen::Moves> Threats<M> {
             covered: if exact { 1.0 } else { self.covered },
             samples,
             list_ms: self.list_ms,
-            exact: exact && self.walk.is_none(),
+            exact: exact && self.walk.is_none() && is_paged,
             walked,
             out_of_memory,
             plays: ThreatPlays {
