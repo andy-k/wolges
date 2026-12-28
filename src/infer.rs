@@ -1725,6 +1725,39 @@ impl Carried {
         self.fresh_weights();
     }
 
+    // what a placement or a pass carried, made again from its leaves (their
+    // weights summing to 1) and the tiles unseen after it, as a tally; refused
+    // where there is no room for a weight for each set of so many tiles
+    pub fn of_leaves(
+        tables: &InferTables,
+        leaves: &PackedLeaves,
+        pool: &[u8],
+    ) -> error::Returns<Self> {
+        if leaves.is_empty() {
+            return Ok(Self::default());
+        }
+        let size = leaves.leave(0).len();
+        let lat = &tables.lat;
+        if size > lat.rack_size() || pool.len() != lat.num_letters() {
+            return_error!("the leaves carried on are of other rules".into());
+        }
+        let start = lat.size_start(size);
+        let sets = lat.size_start(size + 1) - start;
+        let mut weights = Vec::new();
+        weights.try_reserve_exact(sets)?;
+        weights.resize(sets, 0.0);
+        for i in 0..leaves.len() {
+            let rank = lat.rank_bytes(leaves.leave(i))? as usize;
+            let weight = (rank.checked_sub(start)).and_then(|at| weights.get_mut(at));
+            *weight.ok_or("the leaves carried on are of more than one size")? = leaves.weight(i);
+        }
+        Ok(Self {
+            pool: pool.to_vec(),
+            size,
+            weights: weights.into(),
+        })
+    }
+
     // no weights, kept for writing: this carry's memory, or new memory where a
     // sim still shares the old
     #[inline(always)]
@@ -1799,6 +1832,15 @@ pub struct ExchangeRacks {
 const RACKS_SHIFT: u32 = 6;
 
 impl ExchangeRacks {
+    // what the exchange carried
+    pub fn carried(&self) -> Carried {
+        Carried {
+            pool: self.pool.to_vec(),
+            size: self.lat.rack_size(),
+            weights: self.weights.clone(),
+        }
+    }
+
     // none where the carry is of no whole racks (no exchange weighed)
     #[inline]
     pub fn of(tables: &InferTables, carried: &Carried) -> Option<Self> {
@@ -2002,8 +2044,8 @@ fn hold((carried, put_back): (&Carried, &[u8]), unseen: &[u8], held: &mut HeldSc
     held.drawn.extend_from_slice(&carried.pool);
     for &tile in put_back {
         match held.drawn.get_mut(tile as usize) {
-            Some(count) => *count += 1,
-            None => return false,
+            Some(count) if *count < u8::MAX => *count += 1,
+            _ => return false,
         }
     }
     for (drawn, &now) in held.drawn.iter_mut().zip(unseen) {
