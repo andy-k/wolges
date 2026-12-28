@@ -12405,6 +12405,17 @@ impl PartialOrd for ValuedMove {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
+
+    #[inline(always)]
+    fn lt(&self, other: &Self) -> bool {
+        self.equity > other.equity
+            || self.equity == other.equity && is_play_before(&self.play, &other.play)
+    }
+}
+
+#[inline(never)]
+fn is_play_before(a: &Play, b: &Play) -> bool {
+    cmp_play(a, b).is_lt()
 }
 
 #[inline(always)]
