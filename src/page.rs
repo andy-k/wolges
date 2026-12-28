@@ -942,8 +942,29 @@ impl<K: PageKind> Page<K> {
         (self.analyze_jobs.lock().map_err(err_to_str)?).hold(Some(Box::new(job)))
     }
 
+    // its last answer lists count of the plays, all of them kept
     pub fn analyze_step(&self, handle: u32, req_str: &str) -> Result<String, String> {
+        let req = serde_json::from_str::<StepCount>(req_str).map_err(err_to_str)?;
+        if let Some(Some(job)) =
+            (self.analyze_jobs.lock().map_err(err_to_str)?.live).get_mut(&handle)
+        {
+            job.most = req.count;
+        }
         self.step_on(&self.analyze_jobs, handle, req_str)
+    }
+
+    // count of the plays of an analyze that is done, from the one at from on,
+    // as analyze lists them, or as many as there are: none past the last
+    pub fn analyze_part(&self, handle: u32, from: u32, count: u32) -> Result<String, String> {
+        let jobs = self.analyze_jobs.lock().map_err(err_to_str)?;
+        let job = match jobs.live.get(&handle) {
+            Some(Some(job)) if job.told => job,
+            Some(Some(_)) => return Err(format!("analyze {handle} is not done")),
+            _ => return Err(no_job::<K, AnalyzeJob<K>>(handle)),
+        };
+        let plays = part_of(job.move_generator.plays(), from, count);
+        try_json_kept(&job.game_config, &ValuedPlaysJson::<K>(plays, PhantomData))?
+            .ok_or_else(|| OUT_OF_MEMORY.into())
     }
 
     pub fn analyze_free(&self, handle: u32) -> Result<(), String> {
@@ -988,6 +1009,8 @@ impl<K: PageKind> Page<K> {
             room,
             part: movegen::GenPart::default(),
             written: None,
+            most: None,
+            told: false,
         })
     }
 }
@@ -1003,6 +1026,8 @@ struct AnalyzeJob<K: PageKind> {
     room: AnalyzeRoom,
     part: movegen::GenPart,
     written: Option<(TryWriter, usize)>,
+    most: Option<usize>, // the plays its answer lists, none for all
+    told: bool,
 }
 
 impl<K: PageKind> Job<K> for AnalyzeJob<K> {
@@ -1045,9 +1070,12 @@ impl<K: PageKind> Job<K> for AnalyzeJob<K> {
                 return_error!(OUT_OF_MEMORY.to_string());
             }
         }
+        let plays = moves.plays();
+        let plays = &plays[..self.most.unwrap_or(usize::MAX).min(plays.len())];
         let Some(pause) = pause else {
-            let plays = ValuedPlaysJson::<K>(moves.plays(), PhantomData);
+            let plays = ValuedPlaysJson::<K>(plays, PhantomData);
             let json = try_json_kept(&self.game_config, &plays)?;
+            self.told = json.is_some();
             return json.map(Some).ok_or_else(|| OUT_OF_MEMORY.into());
         };
         let (writer, at) = self.written.get_or_insert_with(|| {
@@ -1055,7 +1083,10 @@ impl<K: PageKind> Job<K> for AnalyzeJob<K> {
             let refused = false;
             (TryWriter { list, refused }, 0)
         });
-        let plays = moves.plays();
+        if *at > plays.len() {
+            writer.list.clear();
+            *at = 0;
+        }
         while let Some(play) = plays.get(*at) {
             writer.list_next(*at);
             let play = ValuedPlayJson::<K>::from(play);
@@ -1069,9 +1100,14 @@ impl<K: PageKind> Job<K> for AnalyzeJob<K> {
         if writer.refused {
             return_error!(OUT_OF_MEMORY.to_string());
         }
+        self.told = true;
         String::from_utf8(std::mem::take(&mut writer.list))
             .map(Some)
             .map_err(err_to_str)
+    }
+
+    fn is_kept(&self) -> bool {
+        self.told
     }
 
     // the plays listed, sorted, and written, each a third
@@ -2159,12 +2195,31 @@ trait Job<K: PageKind>: Sized {
     // how far it is, from 0 to 1
     fn walked(&self) -> f64;
 
+    // whether its answer is given and it is held for X_part to read
+    fn is_kept(&self) -> bool {
+        false
+    }
+
     // the rooms it took given back to the page: done, refused, or freed
     fn let_go(self, page: &Page<K>);
 }
 
-// the jobs of one X by handle, none for one that is done
+// the jobs of one X by handle, none for one that is done and not kept
 type Jobs<J> = Made<Option<Box<J>>>;
+
+// how much of its list the last step of a call writes, what is left for X_part
+#[derive(serde::Deserialize)]
+struct StepCount {
+    // the most entries, null for every one
+    #[serde(deserialize_with = "nullable")]
+    count: Option<usize>,
+}
+
+// count entries of a list from the one at from on, or as many as there are
+fn part_of<T>(list: &[T], from: u32, count: u32) -> &[T] {
+    let from = (from as usize).min(list.len());
+    &list[from..from.saturating_add(count as usize).min(list.len())]
+}
 
 // what a step may take
 #[derive(serde::Deserialize)]
@@ -2189,8 +2244,8 @@ impl<K: PageKind> Page<K> {
     }
 
     // X_step: {"done":false,"walked"}, or once done {"done":true,"walked":1.0,
-    // "answer"}, X's answer. A job that is done or that a step refuses is let
-    // go, its handle left for X_free
+    // "answer"}, X's answer. A job that is done and not kept, or that a step
+    // refuses, is let go, its handle left for X_free
     fn step_on<J: Job<K>>(
         &self,
         jobs: &std::sync::Mutex<Jobs<J>>,
@@ -2201,12 +2256,15 @@ impl<K: PageKind> Page<K> {
         let late = self.late(req.ms)?;
         let mut jobs = jobs.lock().map_err(err_to_str)?;
         let held = (jobs.live.get_mut(&handle)).ok_or_else(|| no_job::<K, J>(handle))?;
-        let job = (held.as_mut()).ok_or_else(|| format!("{} {handle} is done", J::NAME))?;
+        let job = (held.as_mut().filter(|job| !job.is_kept()))
+            .ok_or_else(|| format!("{} {handle} is done", J::NAME))?;
         let answer = job.go_on(self, late.as_ref().map(|late| late as infer::Pause<'_>));
         if let Ok(None) = answer {
             return Ok(format!(r#"{{"done":false,"walked":{:?}}}"#, job.walked()));
         }
-        if let Some(job) = held.take() {
+        if (answer.is_err() || !job.is_kept())
+            && let Some(job) = held.take()
+        {
             job.let_go(self);
         }
         let answer = answer?.unwrap_or_default();
@@ -2342,13 +2400,15 @@ struct InferJob<K: PageKind> {
     ending: inferred::Ending,
     made: Option<inferred::Inferred>,
     likeliest: Vec<u32>,
+    most: Option<usize>, // the leaves its answer lists, none for list of them
     chances: Vec<(f64, f64)>,
 }
 
-// what a handle of infer's stands for
+// what a handle of infer's stands for; of one made, the places of the
+// likeliest leaves too, as many as were asked for
 enum Inference<K: PageKind> {
     Begun(Box<InferJob<K>>),
-    Made(Inferred),
+    Made(Inferred, Vec<u32>),
 }
 
 // the inferences made and begun, by handle; a handle is never used twice
@@ -2370,6 +2430,16 @@ struct InferStep {
 
 fn no_inference(handle: u32) -> String {
     format!("inference {handle}: none such, or freed")
+}
+
+// the leaves at these places
+fn leaves_at(made: &inferred::Inferred, at: &[u32]) -> Vec<WeightedLeave> {
+    (at.iter())
+        .map(|&i| WeightedLeave {
+            tiles: made.leaves.leave(i as usize).to_vec(),
+            weight: made.leaves.weight(i as usize),
+        })
+        .collect()
 }
 
 impl<K: PageKind> InferJob<K> {
@@ -2542,12 +2612,8 @@ impl<K: PageKind> InferJob<K> {
         if let Some(leaves) = std::sync::Arc::get_mut(&mut made.leaves) {
             leaves.say_drawn_from(read_for.0.clone(), read_for.1);
         }
-        let leaves = (self.likeliest.iter())
-            .map(|&i| WeightedLeave {
-                tiles: made.leaves.leave(i as usize).to_vec(),
-                weight: made.leaves.weight(i as usize),
-            })
-            .collect::<Vec<_>>();
+        let most = self.most.unwrap_or(usize::MAX).min(self.likeliest.len());
+        let leaves = leaves_at(&made, &self.likeliest[..most]);
         let answer = InferAnswer {
             handle: 0,
             count: made.leaves.len(),
@@ -2575,10 +2641,11 @@ impl<K: PageKind> Page<K> {
         let mut job = self.infer_job(req)?;
         let ended = (job.go_on(late.as_ref().map(|late| late as infer::Pause<'_>)))
             .map(|ended| ended.unwrap_or_else(|| job.stopped()));
+        let likeliest = std::mem::take(&mut job.likeliest);
         self.let_go_of_infer(job);
         let (inferred, mut answer) = ended?;
         let mut inferences = self.inferences.lock().map_err(err_to_str)?;
-        answer.handle = inferences.hold(Inference::Made(inferred))?;
+        answer.handle = inferences.hold(Inference::Made(inferred, likeliest))?;
         drop(inferences);
         serde_json::to_string(&answer).map_err(err_to_str)
     }
@@ -2593,16 +2660,18 @@ impl<K: PageKind> Page<K> {
 
     // an inference begun taken on, for up to ms (none: to its end). Once done
     // its handle is as one that infer gives; an inference that a step refuses
-    // is let go
+    // is let go. Its last answer lists count of the leaves infer's would
     pub fn infer_step(&self, handle: u32, req_str: &str) -> Result<String, String> {
         let limit = serde_json::from_str::<StepRequest>(req_str).map_err(err_to_str)?;
+        let listed = serde_json::from_str::<StepCount>(req_str).map_err(err_to_str)?;
         let late = self.late(limit.ms)?;
         let mut inferences = self.inferences.lock().map_err(err_to_str)?;
         let job = match inferences.live.get_mut(&handle) {
             Some(Inference::Begun(job)) => job,
-            Some(Inference::Made(_)) => return Err(format!("inference {handle} is done")),
+            Some(Inference::Made(..)) => return Err(format!("inference {handle} is done")),
             None => return Err(no_inference(handle)),
         };
+        job.most = listed.count;
         let ended = (job.go_on(late.as_ref().map(|late| late as infer::Pause<'_>))).transpose();
         let mut step = InferStep {
             done: false,
@@ -2612,17 +2681,33 @@ impl<K: PageKind> Page<K> {
             answer: None,
         };
         if let Some(ended) = ended {
-            if let Some(Inference::Begun(job)) = inferences.live.remove(&handle) {
+            let mut likeliest = Vec::new();
+            if let Some(Inference::Begun(mut job)) = inferences.live.remove(&handle) {
+                likeliest = std::mem::take(&mut job.likeliest);
                 self.let_go_of_infer(*job);
             }
             let (inferred, mut answer) = ended?;
             answer.handle = handle;
-            inferences.live.insert(handle, Inference::Made(inferred));
+            (inferences.live).insert(handle, Inference::Made(inferred, likeliest));
             step.done = true;
             step.walked = 1.0;
             step.answer = Some(answer);
         }
         serde_json::to_string(&step).map_err(err_to_str)
+    }
+
+    // of the likeliest leaves of an inference that is done, as many as it was
+    // asked to list, count of them from the one at from on, as infer lists
+    // them, or as many as there are: none past the last
+    pub fn infer_part(&self, handle: u32, from: u32, count: u32) -> Result<String, String> {
+        match (self.inferences.lock().map_err(err_to_str)?.live).get(&handle) {
+            Some(Inference::Made(inferred, likeliest)) => {
+                let leaves = leaves_at(&inferred.made, part_of(likeliest, from, count));
+                serde_json::to_string(&leaves).map_err(err_to_str)
+            }
+            Some(Inference::Begun(_)) => Err(format!("inference {handle} is not done")),
+            None => Err(no_inference(handle)),
+        }
     }
 
     // an inference asked for, checked, with none of its racks weighed
@@ -2704,6 +2789,7 @@ impl<K: PageKind> Page<K> {
             ending: Default::default(),
             made: None,
             likeliest: Vec::new(),
+            most: None,
             chances: Vec::new(),
         })
     }
@@ -2807,7 +2893,7 @@ impl<K: PageKind> Page<K> {
         let mut inferences = self.inferences.lock().map_err(err_to_str)?;
         match inferences.live.remove(&handle) {
             Some(Inference::Begun(job)) => self.let_go_of_infer(*job),
-            Some(Inference::Made(_)) => {}
+            Some(Inference::Made(..)) => {}
             None => return Err(no_inference(handle)),
         }
         Ok(())
@@ -2851,11 +2937,12 @@ impl<K: PageKind> Page<K> {
     fn hold_import(&self, made: inferred::Inferred) -> Result<u32, String> {
         let read_for =
             (made.racks.as_ref()).map(|racks| (racks.pool().to_vec(), racks.rack_size()));
-        (self.inferences.lock().map_err(err_to_str)?).hold(Inference::Made(Inferred {
+        let inferred = Inferred {
             made,
             read_for,
             challenged_off: false,
-        }))
+        };
+        (self.inferences.lock().map_err(err_to_str)?).hold(Inference::Made(inferred, Vec::new()))
     }
 
     // infer_import_new: infer_import in steps (Job), of its first bytes;
@@ -2949,7 +3036,7 @@ impl<K: PageKind> Page<K> {
     // and racks as the wolges inference holds them
     fn inference_of(&self, handle: u32) -> Result<Inferred, String> {
         match (self.inferences.lock().map_err(err_to_str)?.live).get(&handle) {
-            Some(Inference::Made(inferred)) => Ok(inferred.clone()),
+            Some(Inference::Made(inferred, _)) => Ok(inferred.clone()),
             Some(Inference::Begun(_)) => Err(format!("inference {handle} is not done")),
             None => Err(no_inference(handle)),
         }
@@ -3676,6 +3763,39 @@ impl<K: PageKind> Page<K> {
             },
             &now,
         )
+    }
+
+    // of the plays a threats question was asked to list, every rack counted,
+    // count of them from the one at from on, as threats lists them, or as many
+    // as there are: none past the last
+    pub fn threats_part(&self, handle: u32, from: u32, count: u32) -> Result<String, String> {
+        let now = self.host.now;
+        let mut made = self.threats.lock().map_err(err_to_str)?;
+        let threats = (made.live.get_mut(&handle)).ok_or_else(|| no_threats(handle))?;
+        let rules = threats.game_config.clone();
+        threats.answered(|question, tables| {
+            if !question.is_exact() {
+                return Err(format!("threats {handle} is not done"));
+            }
+            let step = threats::ThreatsStep {
+                half: None,
+                draws: false,
+                deadline: None,
+                stop: None,
+                every: None,
+                weigh: false,
+                count: None,
+                square: None,
+            };
+            let mut answer =
+                (question.step(tables, step, &now, &mut |_, _| Ok(()))).map_err(wolges_err)?;
+            if answer.out_of_memory {
+                return Err(OUT_OF_MEMORY.into());
+            }
+            answer.plays.part(from as usize, count as usize);
+            let plays = ThreatPlaysJson::<K>(&answer.plays, PhantomData);
+            try_json_kept(&rules, &plays)?.ok_or_else(|| OUT_OF_MEMORY.into())
+        })
     }
 
     // a threats question let go, with the plays and racks it holds
@@ -9302,7 +9422,7 @@ mod tests {
             (handle, answer)
         };
         let step = |handle: u32| {
-            let answer = timed(|| page().infer_step(handle, r#"{"ms":0}"#));
+            let answer = timed(|| page().infer_step(handle, r#"{"ms":0,"count":null}"#));
             answer.map(|answer| (report(&answer), answer))
         };
         for play in [LATE_CATS, PASS, EXCHANGE, &off] {
@@ -9337,6 +9457,7 @@ mod tests {
                     let of = r#"{"tiles":[1,5],"unseen":null,"rack":null}"#;
                     assert_eq!(page().infer_pair(handle, of).unwrap_err(), not_done);
                     assert_eq!(page().infer_export(handle).unwrap_err(), not_done);
+                    assert_eq!(page().infer_part(handle, 0, 1).unwrap_err(), not_done);
                     assert_eq!(
                         page().infer_new(&request(play, Some(handle), 0)),
                         Err(format!("inferred: {not_done}"))
@@ -9425,6 +9546,24 @@ mod tests {
                     page().infer_import(first).map(|handle| handle.to_string())
                 );
                 page().infer_import_free(job).unwrap();
+                let short = page().infer_new(&request(play, inferred, list)).unwrap();
+                let told = page()
+                    .infer_step(short, r#"{"ms":null,"count":2}"#)
+                    .unwrap();
+                let listed = report(&last)["answer"]["leaves"].clone();
+                let first = &listed.as_array().unwrap()[..2];
+                assert_eq!(report(&told)["answer"]["leaves"], serde_json::json!(first));
+                for handle in [handle, whole, short] {
+                    let part = |from, count| page().infer_part(handle, from, count).unwrap();
+                    for each in [1, 7, u32::MAX] {
+                        let all = in_parts(each, part);
+                        assert!(
+                            last.contains(&format!(r#""leaves":{all},"tiles""#)),
+                            "{each}"
+                        );
+                    }
+                }
+                page().infer_free(short).unwrap();
                 let (from_steps, next) = infer(LATE_CATS, Some(handle), 9);
                 let (from_whole, same) = infer(LATE_CATS, Some(whole), 9);
                 assert_eq!(but_handle(&next), but_handle(&same));
@@ -9444,7 +9583,11 @@ mod tests {
             .to_string(),
         )))
         .unwrap();
-        let told = report(&page().infer_step(nothing, r#"{"ms":null}"#).unwrap());
+        let told = report(
+            &page()
+                .infer_step(nothing, r#"{"ms":null,"count":null}"#)
+                .unwrap(),
+        );
         assert_eq!(
             (
                 &told["done"],
@@ -9454,6 +9597,22 @@ mod tests {
             (&true.into(), &0.into(), &0.into())
         );
         page().infer_free(nothing).unwrap();
+    }
+
+    // a list read each many at a time by part(from, count), put together
+    fn in_parts(each: u32, part: impl Fn(u32, u32) -> String) -> String {
+        let (mut all, mut from) = (Vec::new(), 0u32);
+        loop {
+            let some = part(from, each);
+            if some == "[]" {
+                break;
+            }
+            all.push(some[1..some.len() - 1].to_string());
+            assert!(all.len() < 1_000_000, "no end");
+            from = from.saturating_add(each);
+        }
+        assert_eq!(part(u32::MAX, u32::MAX), "[]");
+        format!("[{}]", all.join(","))
     }
 
     // an answer of infer's after its handle
@@ -11172,18 +11331,23 @@ mod tests {
                     r#"{{"rack":[{A},{C},{E},{S},{T},0,0],"board":{board},"count":{count},"lexicon":"{lexicon}","leave":"noleave","rules":"{rules}","exchanges":0,"pass_as_candidate":{pass}}}"#,
                 );
                 let whole = page().analyze(&request).unwrap();
-                let step = |handle| timed(|| page().analyze_step(handle, r#"{"ms":0}"#));
+                let step = |handle, count: &str| {
+                    let req = format!(r#"{{"ms":0,"count":{count}}}"#);
+                    timed(|| page().analyze_step(handle, &req))
+                };
                 let [handle, other] = [0; 2].map(|_| page().analyze_new(&request).unwrap());
                 let mut walked = 0.0;
                 let last = loop {
-                    step(other).unwrap_or_default();
-                    let answer = step(handle).unwrap();
+                    step(other, "0").unwrap_or_default();
+                    let answer = step(handle, "null").unwrap();
                     let told = report(&answer);
                     if told["done"] == true {
                         break answer;
                     }
                     assert!((walked..=1.0).contains(&told["walked"].as_f64().unwrap()));
                     walked = told["walked"].as_f64().unwrap();
+                    let not_done = Err(format!("analyze {handle} is not done"));
+                    assert_eq!(page().analyze_part(handle, 0, 1), not_done);
                 };
                 // a short list is sorted and written in one step
                 assert!(count < 10 || walked > 0.0, "{rules} {count}");
@@ -11191,9 +11355,32 @@ mod tests {
                     last == format!(r#"{{"done":true,"walked":1.0,"answer":{whole}}}"#),
                     "{rules} {count}"
                 );
-                assert_eq!(step(handle), Err(format!("analyze {handle} is done")));
-                for job in [handle, other] {
+                assert_eq!(
+                    step(handle, "null"),
+                    Err(format!("analyze {handle} is done"))
+                );
+                // an answer cut short after some of it is written, and one of
+                // no plays: the parts of each are the whole
+                let cut = page().analyze_new(&request).unwrap();
+                while report(&step(cut, "null").unwrap())["walked"].as_f64() <= Some(0.7) {}
+                let cut_at = step(cut, "1");
+                let other_at = page().analyze_step(other, r#"{"ms":null,"count":0}"#);
+                let done = r#"{"done":true,"walked":1.0,"answer":["#;
+                assert_eq!(
+                    other_at.unwrap_or(format!("{done}]}}")),
+                    format!("{done}]}}")
+                );
+                if let Ok(told) = cut_at {
+                    assert_eq!(report(&told)["answer"].as_array().unwrap().len(), 1);
+                }
+                for job in [handle, other, cut] {
+                    for each in [3, 64, u32::MAX] {
+                        let part = |from, count| page().analyze_part(job, from, count).unwrap();
+                        assert!(in_parts(each, part) == whole, "{rules} {count} {each}");
+                    }
                     page().analyze_free(job).unwrap();
+                    let gone = format!("analyze {job}: none such, or freed");
+                    assert_eq!(page().analyze_part(job, 0, 1), Err(gone));
                 }
             }
         }
@@ -14168,6 +14355,8 @@ mod tests {
         while step(r#""ms":1"#)["walked"] != 1.0 {}
         let first = step(r#""ms":32"#);
         assert_eq!(first["exact"], false);
+        let part = |from, count| timed(|| page().threats_part(handle, from, count));
+        assert_eq!(part(0, 1), Err(format!("threats {handle} is not done")));
         assert_near(&first["covered"], 23.0 / 36.0);
         assert_eq!(first["samples"], 16);
         for play in first["plays"].as_array().unwrap() {
@@ -14175,6 +14364,12 @@ mod tests {
         }
         let mut last = step("");
         assert_eq!(last["exact"], true);
+        let few = step(r#""ms":0,"count":2"#);
+        assert_eq!(few["plays"].as_array().unwrap().len(), 2);
+        for each in [1, 5, u32::MAX] {
+            let all = in_parts(each, |from, count| part(from, count).unwrap());
+            assert_eq!(report(&all), last["plays"], "{each}");
+        }
         assert_eq!(last["covered"], 1.0);
         assert_eq!(last["samples"], 0);
         let mut all = threats_of(&unseen, &rack, "");

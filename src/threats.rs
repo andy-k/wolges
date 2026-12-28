@@ -1065,6 +1065,13 @@ impl<'a> ThreatPlays<'a> {
             })
     }
 
+    // of those listed, count of them from the one at from on, or as many as
+    // there are
+    pub fn part(&mut self, from: usize, count: usize) {
+        let (_, after) = self.order.split_at(from.min(self.order.len()));
+        self.order = &after[..count.min(after.len())];
+    }
+
     // none listed, as an answer with no room for its plays gives them
     pub fn clear(&mut self) {
         self.order = &[];
@@ -1574,6 +1581,11 @@ impl<M: movegen::Moves> Threats<M> {
             spare: std::mem::take(&mut self.found),
             first: None,
         }
+    }
+
+    // whether every play is listed and every rack counted
+    pub fn is_exact(&self) -> bool {
+        self.all_listed && self.counted == self.racks.len() && self.walk.is_none()
     }
 
     // a top let go, its plays' room kept for the next top
