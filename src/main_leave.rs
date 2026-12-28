@@ -1605,29 +1605,6 @@ fn lock_even_if_poisoned<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuar
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-// the numbers from next up to end, each claimed by one thread; a thread that
-// ends with some unclaimed has failed, and leaves the others none
-struct Claims<'a> {
-    next: &'a std::sync::atomic::AtomicU64,
-    end: u64,
-}
-
-impl Claims<'_> {
-    #[inline(always)]
-    fn next(&self) -> Option<u64> {
-        let relaxed = std::sync::atomic::Ordering::Relaxed;
-        (self.next)
-            .try_update(relaxed, relaxed, |i| (i < self.end).then(|| i + 1))
-            .ok()
-    }
-}
-
-impl Drop for Claims<'_> {
-    fn drop(&mut self) {
-        (self.next).fetch_max(self.end, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
 // each failure is written as its thread is joined
 fn first_failure(
     threads: Vec<std::thread::ScopedJoinHandle<'_, error::Returns<()>>>,
@@ -4100,7 +4077,7 @@ fn census_boards<N: kwg::Node + Sync + Send>(
     let next_board = &std::sync::atomic::AtomicU64::new(0);
     parallelism::run_all(workers.iter_mut().map(|w| {
         move || -> error::Returns<()> {
-            let claims = Claims {
+            let claims = parallelism::Claims {
                 next: next_board,
                 end: to - from,
             };
@@ -6538,7 +6515,7 @@ fn generate_winpct_table<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>
     std::thread::scope(|s| -> error::Returns<()> {
         let handles = parallelism::start(num_threads, || {
             std::thread::Builder::new().spawn_scoped(s, || -> error::Returns<()> {
-                let claims = Claims {
+                let claims = parallelism::Claims {
                     next: &next_game,
                     end: num_games,
                 };
@@ -6680,7 +6657,7 @@ fn generate_winpct_eval<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     std::thread::scope(|s| -> error::Returns<()> {
         let handles = parallelism::start(num_threads, || {
             std::thread::Builder::new().spawn_scoped(s, || -> error::Returns<()> {
-                let claims = Claims {
+                let claims = parallelism::Claims {
                     next: &next_game,
                     end: num_games,
                 };
@@ -7517,7 +7494,7 @@ fn board_openness<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                 std::thread::Builder::new().spawn_scoped(
                     s,
                     move || -> error::Returns<Vec<(usize, BoardOpenness, Glance)>> {
-                        let claims = Claims {
+                        let claims = parallelism::Claims {
                             next: claimed,
                             end: num_boards as u64,
                         };
@@ -8840,7 +8817,7 @@ where
             let kwg = &kwg;
             let seed = seed.clone();
             std::thread::Builder::new().spawn_scoped(s, move || -> error::Returns<ThreadPairs> {
-                let claims = Claims {
+                let claims = parallelism::Claims {
                     next: &claimed_pairs,
                     end: num_game_pairs,
                 };
