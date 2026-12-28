@@ -101,7 +101,7 @@ where
     ) -> error::Returns<()> {
         if let Some(which) = which {
             let flipped = matches!(which, commands::Coordinates::Flipped);
-            (self.flipped).store(flipped, std::sync::atomic::Ordering::Relaxed);
+            self.use_coordinates(flipped, true);
         }
         if self.flipped() {
             writeln!(

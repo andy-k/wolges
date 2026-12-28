@@ -1395,6 +1395,7 @@ where
     preset_parts: PresetParts, // the rules' tiles and board, as named
     words_session: Option<Box<Session<K, LEAN>>>, // gcg words' own, kept for the next
     flipped: std::sync::Arc<std::sync::atomic::AtomicBool>, // jobs share it
+    flipped_set: bool,    // said by a command or a flag, over a preset's
     threads: usize,       // what a sim, an inference, and a pre-endgame run on
     line_words: [LineWords; 2], // read's words as it rewrites them
     line_runs: Vec<commands::MoveRun>, // read's runs of words naming moves
@@ -1634,7 +1635,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "preset show",
-                "show the rules played by as a preset file reads them (preset --file reads the text back as the same rules): the tiles and the board by the names or the files that set them, then every rules key",
+                "show the rules played by as a preset file reads them (preset --file reads the text back as the same rules): the tiles and the board by the names or the files that set them, the coordinates, then every rules key",
             ),
             (
                 "preset save FILE [--replace]",
@@ -2506,6 +2507,7 @@ where
             preset_parts: first_parts(),
             words_session: None,
             flipped: Default::default(),
+            flipped_set: false,
             threads: parallelism::available(),
             line_words: std::array::from_fn(|_| LineWords::empty()),
             line_runs: Vec::new(),
@@ -5018,14 +5020,25 @@ where
                 match written {
                     commands::PresetText::Show => {
                         let mut text = String::new();
-                        game_config::write_preset_text(sources, &self.game_config, &mut text)?;
+                        game_config::write_preset_text(
+                            sources,
+                            self.flipped(),
+                            &self.game_config,
+                            &mut text,
+                        )?;
                         write!(self.out(), "{text}")?;
                     }
                     commands::PresetText::Save { file, replace } => {
                         let path = path_to_write(file.clone(), *replace);
+                        let flipped = self.flipped();
                         crate::whole_file::write_whole(&path, *replace, |out| {
                             let mut text = String::new();
-                            game_config::write_preset_text(sources, &self.game_config, &mut text)?;
+                            game_config::write_preset_text(
+                                sources,
+                                flipped,
+                                &self.game_config,
+                                &mut text,
+                            )?;
                             out.write_all(text.as_bytes())?;
                             Ok(())
                         })?;
@@ -5036,6 +5049,7 @@ where
             Command::Setup(commands::SetupCommand::Preset(commands::Preset {
                 written: None,
                 game: game_args,
+                coordinates,
             })) => {
                 // the rules made afresh each time the line runs: every part
                 // from the preset it names (a bundled one, or a file read as
@@ -5043,9 +5057,15 @@ where
                 // flags alone, the rules played by, only the flags' parts
                 // changed
                 let parts = preset_parts_on(game_args, &self.preset_parts)?;
+                let preset_flipped = preset_flipped_of(game_args)?;
                 let game_config = K::rules(game_args, &self.game_config)?;
                 self.use_rules(std::sync::Arc::new(game_config))?;
                 self.preset_parts = parts;
+                if let Some(which) = coordinates {
+                    self.use_coordinates(matches!(which, commands::Coordinates::Flipped), true);
+                } else if let Some(flipped) = preset_flipped {
+                    self.use_coordinates(flipped, false);
+                }
                 String::new()
             }
             Command::Setup(commands::SetupCommand::Position(typed)) => {
@@ -6218,6 +6238,14 @@ where
 
     // the tiles and the board the rules played by are made of, as the options
     // the session's rules were made by name them (preset show writes them)
+    // flipped or standard coordinates: as said, which stays, else a preset's
+    pub(crate) fn use_coordinates(&mut self, flipped: bool, said: bool) {
+        if said || !self.flipped_set {
+            (self.flipped).store(flipped, std::sync::atomic::Ordering::Relaxed);
+            self.flipped_set |= said;
+        }
+    }
+
     pub fn name_parts(&mut self, parts: PresetParts) {
         self.preset_parts = parts;
     }
@@ -10628,6 +10656,23 @@ pub type PresetParts = (game_config::PartSource, game_config::PartSource);
 fn first_parts() -> PresetParts {
     let named = |name: &str| game_config::PartSource::Name(name.into());
     (named("english"), named("standard"))
+}
+
+// whether the preset the options name, if they name one, flips coordinates
+pub fn preset_flipped_of(game: &crate::game_args::GameArgs) -> error::Returns<Option<bool>> {
+    Ok(match (&game.preset_file, &game.preset) {
+        (Some(file), _) => {
+            let text = std::fs::read_to_string(file).map_err(|e| {
+                error::new(format!(
+                    "{} is not a readable file: {e}",
+                    error::ShellWord(file)
+                ))
+            })?;
+            Some(game_config::preset_file_flipped(&text)?.unwrap_or(false))
+        }
+        (None, Some(_)) => Some(false),
+        (None, None) => None,
+    })
 }
 
 // those of the rules a program's options make
@@ -19309,8 +19354,13 @@ pub mod tests {
             let read = game_config::GameConfig::new_static_from_text(&shown, &read_file).unwrap();
             let (tiles, board) = &session.preset_parts;
             let mut again = String::new();
-            game_config::write_preset_text((tiles.source(), board.source()), &read, &mut again)
-                .unwrap();
+            game_config::write_preset_text(
+                (tiles.source(), board.source()),
+                false,
+                &read,
+                &mut again,
+            )
+            .unwrap();
             assert_eq!(again, shown, "{line}");
             run(&mut session, &format!("preset save {saved}")).unwrap();
             assert_eq!(std::fs::read_to_string(&saved).unwrap(), shown, "{line}");

@@ -29,6 +29,11 @@ pub struct Preset {
     pub written: Option<PresetText>,
     #[command(flatten)]
     pub game: crate::game_args::GameArgs,
+    #[arg(
+        long,
+        help = "how coordinates are shown and typed, instead of the preset's"
+    )]
+    pub coordinates: Option<Coordinates>,
 }
 
 // the rules played by as a preset file reads them: shown, or saved to a file

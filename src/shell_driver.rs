@@ -621,6 +621,8 @@ pub struct ShellOptions {
     pub threads: Option<i64>,
     pub rules: crate::game_config::GameConfig,
     pub parts: shell_session::PresetParts,
+    // flipped coordinates, and whether that was said over the preset's
+    pub coordinates: (bool, bool),
 }
 
 // the shell of words, compiled here with what the library shares
@@ -639,6 +641,7 @@ where
         threads,
         rules,
         parts,
+        coordinates,
     } = options;
     let commands = shell_session::commands::shared_commands::<K>();
     let terminal = std::io::stdin().is_terminal();
@@ -682,6 +685,7 @@ where
         session.use_threads(threads)?;
     }
     session.name_parts(parts);
+    session.use_coordinates(coordinates.0, coordinates.1);
     // Ctrl+C never ends the shell (ctrl_c): it stops the command of a line
     // typed that runs here, a wait or a sleep typed, and a file sourced with
     // the command of it that runs; at any other time it does nothing
