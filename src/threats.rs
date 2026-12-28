@@ -3469,6 +3469,7 @@ mod tests {
                     while !last.0 {
                         assert!(last.2.len() <= 1);
                         steps += 1;
+                        assert!(steps <= 100_000, "{square:?}");
                         last = step(Some(40.0), Some(1));
                     }
                     assert!(steps > 1);

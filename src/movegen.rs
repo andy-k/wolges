@@ -8697,7 +8697,7 @@ fn gen_jumbled_place_moves_walk<
                     let mut after = 0;
                     match WALK {
                         // its loop counts those in the window
-                        JUMBLED_BEST_PER_RACK_TILES => {
+                        JUMBLED_BEST_PER_RACK_TILES | JUMBLED_ONCE_PER_RACK_TILES => {
                             let before = jumbled.trim(&mut list);
                             jumbled.seen += before.0;
                             after = before.1;
@@ -8982,7 +8982,7 @@ fn gen_jumbled_place_moves_walk<
                             return;
                         }
                     }
-                    if WALK == JUMBLED_BEST_PER_RACK_TILES {
+                    if WALK == JUMBLED_BEST_PER_RACK_TILES || WALK == JUMBLED_ONCE_PER_RACK_TILES {
                         env.params.jumbled.seen += after;
                     }
                     if WALK == JUMBLED_LEFT_OFF
