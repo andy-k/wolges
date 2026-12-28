@@ -26,7 +26,7 @@ impl DynamicLeavesRef<'_> {
     // min_keep, a letter past the lattice's, or more than its racks hold, or
     // when no draw can follow it
     #[inline(always)]
-    fn value_of(
+    pub fn value_of(
         &self,
         kept_tally: &[u8],
         kept_size: usize,
