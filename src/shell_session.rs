@@ -581,6 +581,32 @@ struct ShownMove {
     hidden: bool,
 }
 
+// a move of a player's as its inference reads it: the board before it, the
+// move, whether it was taken back, the watcher's rack, and the tiles the
+// watcher put back since the player's move before, if they are known
+#[derive(PartialEq)]
+struct InferStep<'s> {
+    board: std::borrow::Cow<'s, [u8]>,
+    play: std::borrow::Cow<'s, movegen::Play>,
+    withdrawn: bool,
+    watcher: std::borrow::Cow<'s, [u8]>,
+    put_back: Vec<u8>,
+    known: bool,
+}
+
+// a player's moves inferred, with the rules, the lexicon, and the leaves (by
+// address), the fuzz, and whether passes are weighed: what the last left (none
+// once another player's is inferred), and what it carries to the next, so that
+// none is inferred again
+struct InferredSteps {
+    tables: [usize; 3],
+    fuzz: f64,
+    weigh_passes: bool,
+    steps: Vec<InferStep<'static>>,
+    leaves: Option<infer::PackedLeaves>,
+    carried: infer::Carried,
+}
+
 // a game a what-if cut away: the racks set and the notes made before its first
 // move, and its moves
 struct Line {
@@ -1304,6 +1330,7 @@ where
     draw_value: Option<draw_value::DrawValueHeld>,
     infer_fuzz: f64,    // how fast inferred racks grow unlikely
     weigh_passes: bool, // whether an inference weighs a pass too
+    inferred_steps: Vec<Option<InferredSteps>>, // by the player who moved
     infer_scratch: inference::InferScratch,
     play_scorer: ScorerOf<K>,
     sim: Option<rollouts::ShellSim<K::Moves, LEAN>>, // of the position shown; a change ends it
@@ -2395,6 +2422,7 @@ where
             draw_value: None,
             infer_fuzz: infer::FUZZ,
             weigh_passes: false,
+            inferred_steps: Vec::new(),
             infer_scratch: inference::InferScratch::new(),
             play_scorer: ScorerOf::<K>::new(),
             sim: None,
@@ -3192,6 +3220,7 @@ where
             // what was made for the rules gone, known by their address, which
             // rules made later may come to have
             self.infer_tables = None;
+            self.inferred_steps.clear();
             self.bot_leaves = None;
             self.listed = None;
             self.sim_generator = None;
@@ -3638,8 +3667,10 @@ where
     fn use_klv(&mut self, klv: std::sync::Arc<klv::Klv<kwg::Node24>>) {
         if !klv::LeavePair::new([&*self.klv, &*klv]).same_values() {
             self.infer_tables = None;
+            self.inferred_steps.clear();
             self.bot_leaves = None;
         }
+        self.inferred_steps.clear();
         self.klv = klv;
     }
 
@@ -6163,6 +6194,7 @@ where
         (self.run_letters_found)
             .entry(std::sync::Arc::as_ptr(&kwg).addr())
             .or_insert_with(|| kwg.run_bits_if(|_| true));
+        self.inferred_steps.clear();
         self.kwg = Some((path.to_path_buf(), kwg, read));
         self.move_generator.reset_for_another_kwg();
         self.infer_generator.reset_for_another_kwg();
@@ -6196,6 +6228,7 @@ where
             // rules made later may come to have
             self.vocabs_built.get_mut().clear();
             self.infer_tables = None;
+            self.inferred_steps.clear();
             self.bot_leaves = None;
             self.listed = None;
         }
@@ -7017,6 +7050,9 @@ where
         let was = std::mem::replace(&mut self.state, replay.state);
         self.spare_state.set(Some(was));
         self.spare_shown = std::mem::replace(&mut self.moves_shown, moves_shown);
+        if self.moves_shown.is_empty() {
+            self.inferred_steps.clear();
+        }
         let shown = &game.turns[..game.at];
         let final_scores = final_scores.map(|scores| final_after_time(scores, shown));
         let game_over = final_scores.is_some()
@@ -8777,20 +8813,15 @@ where
         let (mover, last_at) = (last.player, self.moves_shown.len() - 1);
         let watcher_player = self.state.turn as usize;
         let walk = &self.walk_vocab()?;
+        let now = self.tables();
         // the move taken back at a place of the moves shown, if it was
         let turns = self.game.as_ref().map_or(&[][..], |game| &game.turns[..]);
         let withdrawn = |at: usize| turns.get(at).filter(|turn| turn.withdrawn());
-        let tables = infer_tables_for::<K::Moves>(
-            &mut self.infer_tables,
-            &self.game_config,
-            &self.klv,
-            &self.memory,
-        )?;
-        let (mut carried, mut next) = (infer::Carried::default(), infer::Carried::default());
         // the tiles the watcher has put back in the bag since the mover's last
         // move, and whether they are known (an exchange no one saw is not)
         let mut put_back = Vec::new();
         let mut known = true;
+        let mut steps = Vec::new();
         for (at, shown) in self.moves_shown.iter().enumerate() {
             if shown.player != mover {
                 if let movegen::Play::Exchange { tiles } = &shown.play
@@ -8814,37 +8845,81 @@ where
             } else {
                 &shown.racks[watcher_player]
             };
-            let held = if known {
-                infer::Held::Kept(&carried, &put_back)
+            steps.push(InferStep {
+                board: shown.board_before[..].into(),
+                play: std::borrow::Cow::Borrowed(
+                    withdrawn(at).map_or(&shown.play, |turn| &turn.play),
+                ),
+                withdrawn: withdrawn(at).is_some(),
+                watcher: watcher.into(),
+                put_back: std::mem::take(&mut put_back),
+                known: std::mem::replace(&mut known, true),
+            });
+        }
+        // what was inferred of these moves, or of the first of them
+        if self.inferred_steps.len() <= mover {
+            self.inferred_steps.resize_with(mover + 1, || None);
+        }
+        let was = self.inferred_steps[mover].take().filter(|was| {
+            was.tables == now
+                && was.fuzz == self.infer_fuzz
+                && was.weigh_passes == self.weigh_passes
+                && steps.starts_with(&was.steps)
+                && (was.leaves.is_some() || was.steps.len() < steps.len())
+        });
+        let mut made = was.unwrap_or_else(|| InferredSteps {
+            tables: now,
+            fuzz: self.infer_fuzz,
+            weigh_passes: self.weigh_passes,
+            steps: Vec::new(),
+            leaves: None,
+            carried: infer::Carried::default(),
+        });
+        let mut left = (made.leaves.take()).unwrap_or_default();
+        let tables = infer_tables_for::<K::Moves>(
+            &mut self.infer_tables,
+            &self.game_config,
+            &self.klv,
+            &self.memory,
+        )?;
+        let mut next = infer::Carried::default();
+        for step in steps.drain(made.steps.len()..) {
+            let held = if step.known {
+                infer::Held::Kept(&made.carried, &step.put_back)
             } else {
                 infer::Held::Any
             };
-            let play = withdrawn(at).map_or(&shown.play, |turn| &turn.play);
             infer::kept_leaves_carried_into(
                 tables,
                 &mut self.infer_generator,
-                &movegen::BoardSnapshot::new(
-                    &shown.board_before,
-                    &self.game_config,
-                    walk,
-                    &self.klv,
-                ),
-                watcher,
-                (play, held),
+                &movegen::BoardSnapshot::new(&step.board, &self.game_config, walk, &self.klv),
+                &step.watcher,
+                (&step.play, held),
                 infer::InferOptions {
                     fuzz: self.infer_fuzz,
                     threads: self.threads,
                     weigh_passes: self.weigh_passes,
                 },
-                (&mut *leaves, Some(&mut next)),
+                (&mut left, Some(&mut next)),
             )?;
-            if withdrawn(at).is_some() {
+            if step.withdrawn {
                 next.clear();
             }
-            std::mem::swap(&mut carried, &mut next);
-            put_back.clear();
-            known = true;
+            std::mem::swap(&mut made.carried, &mut next);
+            made.steps.push(InferStep {
+                board: step.board.into_owned().into(),
+                play: std::borrow::Cow::Owned(step.play.into_owned()),
+                watcher: step.watcher.into_owned().into(),
+                ..step
+            });
         }
+        leaves.clone_from(&left);
+        for other in self.inferred_steps.iter_mut().flatten() {
+            other.leaves = None;
+        }
+        made.leaves = Some(left);
+        let carried = made.carried.clone();
+        self.inferred_steps[mover] = Some(made);
         if let Some(turn) = withdrawn(last_at) {
             let scratch = &mut self.infer_scratch;
             inferred::placed_tiles_of::<ScorerOf<K>>(&turn.play, &mut scratch.placed);
