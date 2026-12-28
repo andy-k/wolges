@@ -1061,6 +1061,7 @@ fn sim_recall<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync +
                 fresh: None,
             },
         )
+        .map(Box::new)
     };
     let mut reference_driver = driver(a.reference_iters)?;
     let mut chosen_driver = driver(a.iters)?;
