@@ -5457,7 +5457,7 @@ where
                     scratch_of(scratch, game_config),
                 )?;
             }
-            return crate::preempty::pick_generated(
+            return crate::preempty::pick_generated::<N, L, M>(
                 move_generator.plays_mut(),
                 board_snapshot,
                 rack,

@@ -12389,6 +12389,33 @@ pub trait Moves: Sized + Send + 'static {
     fn with_dense_most(self, _most: u32) -> Self {
         self
     }
+
+    // each placement of the whole rack on the lanes, to found as (down, lane,
+    // score)
+    #[cfg(not(target_family = "wasm"))]
+    fn gen_outs<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &BoardSnapshot<'_, N, L>,
+        rack: &[u8],
+        lanes: (u128, u128),
+        mut found: impl FnMut(bool, i8, equity::Equity),
+    ) -> error::Returns<()> {
+        self.gen_raw_lanes::<false, N, L>(None, board_snapshot, rack, lanes, None)?;
+        for valued in self.plays() {
+            if let Play::Place {
+                down,
+                lane,
+                word,
+                score,
+                ..
+            } = &valued.play
+                && word.iter().filter(|&&tile| tile != 0).count() == rack.len()
+            {
+                found(*down, *lane, *score);
+            }
+        }
+        Ok(())
+    }
 }
 
 // a rack's best move, by the fastest walk a game has, for a program that asks
@@ -12826,6 +12853,19 @@ impl<G: LaneBits + 'static, const JUMPS: bool, const ANY_SIDE: bool> Moves
     #[inline(always)]
     fn with_dense_most(self, most: u32) -> Self {
         self.with_dense_most(most)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[inline(always)]
+    fn gen_outs<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &BoardSnapshot<'_, N, L>,
+        rack: &[u8],
+        lanes: (u128, u128),
+        found: impl FnMut(bool, i8, equity::Equity),
+    ) -> error::Returns<()> {
+        self.gen_outs(board_snapshot, rack, lanes, found);
+        Ok(())
     }
 }
 
