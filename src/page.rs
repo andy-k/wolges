@@ -11457,46 +11457,59 @@ mod tests {
     fn a_sim_stopped_in_every_step_rolls_out_as_one_never_stopped() {
         tiny_lexicon("tiny-sim-stopped");
         tiny_lexicon_for("tiny-sim-stopped-jumbled", true);
-        let rack = [S, E, T, F, G, H, I];
-        let others = [0, 0, E, S, A, T, H, I];
-        for (rules, exact_emptying) in [
-            ("CrosswordGame", true),
-            ("CrosswordGame", false),
-            ("WordSmog", true),
-            ("WordSmog", false),
+        let last = [[S, E, T, F, G, H, I], [0, 0, E, S, A, T, H]].concat();
+        // for a rollout to search which move is to empty the bag more than
+        // once
+        let few = [[S, E, T, A, S, E, T], [0, 0, E, S, A, T, I]].concat();
+        let search = r#"{"moves":3,"plies":1}"#;
+        for (rules, exact_emptying, racks, bag, search) in [
+            ("CrosswordGame", true, &last, &[I][..], "null"),
+            ("CrosswordGame", false, &last, &[I], "null"),
+            ("CrosswordGame", false, &few, &[A, T], search),
+            ("CrosswordGame", false, &few, &[A, T, E], search),
+            ("CrosswordGame", false, &few, &[A, T, E, S], search),
+            ("CrosswordGame", false, &few, &[A, T, E, S, E], search),
+            ("WordSmog", true, &last, &[I], "null"),
+            ("WordSmog", false, &last, &[I], "null"),
+            ("WordSmog", false, &few, &[A, T, E], search),
+            ("WordSmog", false, &few, &[A, T, E, S], search),
         ] {
-            let board = late_board_of(rules, &[&rack[..], &others].concat());
+            let rack = &racks[..7];
+            let board = late_board_of(rules, &[&racks[..], bag].concat());
             let lexicon = match rules {
                 "WordSmog" => "tiny-sim-stopped-jumbled",
                 _ => "tiny-sim-stopped",
             };
             let begun = || {
                 let sim = page().sim_new(&sim_new_request(&format!(
-                    r#"{{"rack":{rack:?},"board":{board},"lexicon":"{lexicon}","leave":"noleave","rules":"{rules}","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":null,"seed":7,"exact_emptying":{exact_emptying}}}"#
+                    r#"{{"rack":{rack:?},"board":{board},"lexicon":"{lexicon}","leave":"noleave","rules":"{rules}","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":null,"seed":7,"exact_emptying":{exact_emptying},"emptying_search":{search}}}"#
                 )))
                 .unwrap();
                 sim_add(sim, &format!("[{LATE_CATS},{PASS}]")).unwrap();
                 sim
             };
             let whole = begun();
-            let want = step(whole, r#"{"iterations":5,"prune":false}"#);
+            let want = step(whole, r#"{"iterations":20,"prune":false}"#);
             let sim = begun();
-            let (mut left, mut steps) = (5, 0);
+            let (mut left, mut steps) = (20, 0);
             let answer = loop {
                 // begun in time, and late at every look
                 let one = format!(r#"{{"iterations":{left},"ms":1,"prune":false}}"#);
                 let answer = ticking(|| step(sim, &one));
                 left -= answer["stepped"].as_u64().unwrap();
                 steps += 1;
-                assert!(steps < 100_000, "{rules} {exact_emptying} {left} left");
+                assert!(
+                    steps < 100_000,
+                    "{rules} {exact_emptying} {search} {left} left"
+                );
                 if left == 0 {
                     break answer;
                 }
             };
-            assert!(steps > 10, "{rules} {exact_emptying} {steps}");
+            assert!(steps > 10, "{rules} {exact_emptying} {search} {steps}");
             assert_eq!(
                 answer["candidates"], want["candidates"],
-                "{rules} {exact_emptying}"
+                "{rules} {exact_emptying} {search} {bag:?}"
             );
             for sim in [whole, sim] {
                 page().sim_free(sim).unwrap();
