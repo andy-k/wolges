@@ -6,7 +6,8 @@
 // values a board
 
 use super::{
-    bites, census, endgame, equity, error, game_config, klv, kwg, movegen, parallelism, play_scorer,
+    bites, census, endgame, equity, error, game_config, klv, kwg, movegen, parallelism,
+    play_scorer, simmer,
 };
 use play_scorer::Scores as _;
 
@@ -1992,7 +1993,7 @@ pub fn draw_size(
 #[inline]
 pub fn draw_value_best<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     tables: &mut InferTables,
-    room: &mut crate::simmer::DrawValueRoom,
+    room: &mut simmer::DrawValueRoom,
     move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     (kept, bag): (&[u8], &[u8]),
@@ -2034,27 +2035,75 @@ pub fn draw_value_generates<N: kwg::Node>(
 // caller keeps (for rules no census sheet is made for)
 #[inline]
 pub fn draw_value_generated<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
-    (room, rack_tiles): (&mut crate::simmer::DrawValueRoom, &mut Vec<u8>),
+    (room, rack_tiles): (&mut simmer::DrawValueRoom, &mut Vec<u8>),
     move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     (kept, bag): (&[u8], &[u8]),
 ) -> error::Returns<()> {
-    let k = draw_size(board_snapshot.game_config, kept, bag)?;
-    room.prepare_by(kept, bag, k, |tally| {
-        best_generated(move_generator, board_snapshot, tally, rack_tiles)
-    })
+    let at = &mut simmer::Drawing::begin();
+    let rooms = (room, rack_tiles);
+    draw_value_generated_on(rooms, move_generator, board_snapshot, (kept, bag), at, None)?;
+    Ok(())
 }
 
-// draw_value_best, each rack generated, else read from the census sheet
+// draw_value_generated, going on from where at is till told to pause: whether
+// it is done
 #[inline]
-fn draw_value_valued<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
-    tables: &mut InferTables,
-    room: &mut crate::simmer::DrawValueRoom,
+pub fn draw_value_generated_on<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    (room, rack_tiles): (&mut simmer::DrawValueRoom, &mut Vec<u8>),
     move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     (kept, bag): (&[u8], &[u8]),
-    generate: bool,
-) -> error::Returns<()> {
+    at: &mut simmer::Drawing,
+    pause: Option<Pause<'_>>,
+) -> error::Returns<bool> {
+    let k = draw_size(board_snapshot.game_config, kept, bag)?;
+    room.prepare_on(
+        (kept, bag, k),
+        at,
+        |tally| best_generated(move_generator, board_snapshot, tally, rack_tiles),
+        &|_| pause.is_some_and(|pause| pause()),
+    )
+}
+
+// how far draw_value_listed_on is: the census sheet, then the draws read from
+// it
+pub struct Listing {
+    sheet: SheetPart,
+    listed: bool,
+    drawing: simmer::Drawing,
+}
+
+impl Listing {
+    pub fn begin() -> Self {
+        Self {
+            sheet: SheetPart::default(),
+            listed: false,
+            drawing: simmer::Drawing::begin(),
+        }
+    }
+
+    // the share of the board's plays listed
+    pub fn walked(&self) -> f64 {
+        match self.listed {
+            true => 1.0,
+            false => self.sheet.walked(),
+        }
+    }
+}
+
+// draw_value_best by the census sheet, going on from where at is till told to
+// pause: whether it is done
+#[inline]
+pub fn draw_value_listed_on<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    tables: &mut InferTables,
+    room: &mut simmer::DrawValueRoom,
+    move_generator: &mut M,
+    board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+    (kept, bag): (&[u8], &[u8]),
+    at: &mut Listing,
+    pause: Option<Pause<'_>>,
+) -> error::Returns<bool> {
     let board_tiles = board_snapshot.board_tiles;
     let game_config = board_snapshot.game_config;
     let InferTables {
@@ -2064,46 +2113,79 @@ fn draw_value_valued<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
         movegen_rack,
         blank_deltas,
         pool,
-        weigh,
         ..
     } = tables;
+    if !at.listed {
+        pool.clear();
+        pool.extend(kept.iter().zip(bag).map(|(&k, &b)| k + b));
+        let can_exchange = game_config.bag_allows_exchange(bag_size(board_tiles, game_config));
+        let listed = infer_sheet_part(
+            move_generator,
+            board_tiles,
+            SpellTables {
+                game_config,
+                graphs: board_snapshot.vocab,
+                klv: board_snapshot.klv,
+                lat,
+            },
+            (pool, can_exchange),
+            (movegen_rack, blank_deltas),
+            (sheet, pause.map(|pause| (&mut at.sheet, pause))),
+        )?;
+        if !listed {
+            return Ok(false);
+        }
+        at.listed = true;
+    }
+    let k = draw_size(game_config, kept, bag)?;
+    let (lat, sheet, leave) = (&**lat, &sheet[..], &leave[..]);
+    room.prepare_on(
+        (kept, bag, k),
+        &mut at.drawing,
+        |tally| {
+            // with no play and no exchange a rack must pass, keeping every
+            // tile
+            let best = census::best_equity_of(lat, sheet, leave, tally).raw();
+            let best = if best < i32::MIN / 8 {
+                leave[lat.rank(tally)? as usize]
+            } else {
+                best
+            };
+            Ok(f64::from(best) / f64::from(equity::SCALE))
+        },
+        &|done| paused_after(done, pause),
+    )
+}
+
+// draw_value_best, each rack generated, else read from the census sheet
+#[inline]
+fn draw_value_valued<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    tables: &mut InferTables,
+    room: &mut simmer::DrawValueRoom,
+    move_generator: &mut M,
+    board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+    (kept, bag): (&[u8], &[u8]),
+    generate: bool,
+) -> error::Returns<()> {
     if generate {
         return draw_value_generated(
-            (room, &mut weigh.rack_tiles),
+            (room, &mut tables.weigh.rack_tiles),
             move_generator,
             board_snapshot,
             (kept, bag),
         );
     }
-    let k = draw_size(game_config, kept, bag)?;
-    pool.clear();
-    pool.extend(kept.iter().zip(bag).map(|(&k, &b)| k + b));
-    let can_exchange = game_config.bag_allows_exchange(bag_size(board_tiles, game_config));
-    infer_sheet_for(
+    let at = &mut Listing::begin();
+    draw_value_listed_on(
+        tables,
+        room,
         move_generator,
-        board_tiles,
-        SpellTables {
-            game_config,
-            graphs: board_snapshot.vocab,
-            klv: board_snapshot.klv,
-            lat,
-        },
-        pool,
-        can_exchange,
-        (movegen_rack, blank_deltas),
-        sheet,
+        board_snapshot,
+        (kept, bag),
+        at,
+        None,
     )?;
-    let (lat, sheet, leave) = (&**lat, &sheet[..], &leave[..]);
-    room.prepare_by(kept, bag, k, |tally| {
-        // with no play and no exchange a rack must pass, keeping every tile
-        let best = census::best_equity_of(lat, sheet, leave, tally).raw();
-        let best = if best < i32::MIN / 8 {
-            leave[lat.rank(tally)? as usize]
-        } else {
-            best
-        };
-        Ok(f64::from(best) / f64::from(equity::SCALE))
-    })
+    Ok(())
 }
 
 // leaves with their weights, packed for lists of millions, with no allocation
@@ -5283,7 +5365,7 @@ mod tests {
                 let vocab = crate::movegen::Vocab::bare(kwg);
                 let board_snapshot =
                     movegen::BoardSnapshot::new(&board_tiles, game_config, &vocab, &klv);
-                let room = &mut crate::simmer::DrawValueRoom::empty();
+                let room = &mut simmer::DrawValueRoom::empty();
                 let mut value_by = |generate| {
                     draw_value_valued(
                         &mut tables,
