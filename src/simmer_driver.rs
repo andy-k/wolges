@@ -31,7 +31,7 @@ impl Question {
         fen_str: &str,
         rack: &str,
     ) -> Result<Question, error::MyError> {
-        let alphabet = game_config.alphabet();
+        let alphabet = game_config.alphabet().recorded();
         let racks_alphabet_reader = alphabet::AlphabetReader::new_for_racks(alphabet);
         let board_layout = game_config.board_layout();
         let dim = board_layout.dim();
@@ -69,12 +69,48 @@ pub struct Position<'a> {
     pub scores: &'a [i32],
 }
 
-pub struct Options {
+#[derive(clap::Args)]
+pub struct SearchArgs {
+    #[arg(
+        long,
+        value_name = "PLIES",
+        help = "a rollout whose bag is empty after its candidate searches the rest of its game \
+                PLIES deep, counting the spread at the end the search finds (else it plays it \
+                out by equity)"
+    )]
+    pub endgame_plies: Option<std::num::NonZeroU8>,
+    #[arg(
+        long,
+        value_name = "TILES",
+        requires = "endgame_plies",
+        help = "search a rollout's endgame only where the bag holds at most TILES tiles at the \
+                decision"
+    )]
+    pub endgame_bag: Option<usize>,
+    #[arg(
+        long,
+        value_name = "MOVES",
+        requires = "emptying_plies",
+        help = "the player on turn in a rollout with at most a rack's worth of tiles in the bag \
+                picks, of its MOVES best moves by equity, the one worth the most: a move that \
+                empties the bag by what follows it searched, on a draw of the tiles it cannot \
+                see, and any other by its equity (else the best by equity)"
+    )]
+    pub emptying_moves: Option<std::num::NonZeroUsize>,
+    #[arg(
+        long,
+        value_name = "PLIES",
+        requires = "emptying_moves",
+        help = "how deep --emptying-moves searches what follows each move that empties the bag"
+    )]
+    pub emptying_plies: Option<std::num::NonZeroU8>,
+    #[arg(
+        long,
+        help = streams::Seed::<simmer::DefaultRng>::help(
+            "the simulation's seed, printed; random if omitted"
+        )
+    )]
     pub seed: Option<streams::Seed<simmer::DefaultRng>>,
-    pub lean: bool,
-    pub memory: Option<endgame::MemoryLimit>,
-    pub endgame_search: Option<simmer::EndgameSearch>,
-    pub emptying_search: Option<simmer::EmptyingSearch>,
 }
 
 // the position's best moves simmed, their leaderboard printed as they are
@@ -83,18 +119,13 @@ pub fn run<K: GameKind, const LEAN: bool>(
     kwg: &std::sync::Arc<kwg::Kwg<kwg::Node24>>,
     klv: &std::sync::Arc<klv::Klv<kwg::Node24>>,
     position: &Position<'_>,
-    options: Options,
+    lean: bool,
+    memory: Option<endgame::MemoryLimit>,
+    args: &SearchArgs,
 ) -> error::Returns<()>
 where
     endgame::Arm<LEAN>: Arms<K::Moves>,
 {
-    let Options {
-        seed,
-        lean,
-        memory,
-        endgame_search,
-        emptying_search,
-    } = options;
     let scores = position.scores;
     let question = Question::from_fen(game_config, position.fen, position.rack)?;
     let mut kibitzer = kibitzer::Kibitzer::new();
@@ -193,7 +224,7 @@ where
     )?;
 
     let sim_iters = 10000u64;
-    let seed = streams::Seed::or_random(seed.as_ref())?;
+    let seed = streams::Seed::or_random(args.seed.as_ref())?;
     let mut driver = move_picker::Simmer::<_, _, true, _, K::Moves, LEAN>::with_rng(
         game_config,
         &vocab,
@@ -208,8 +239,12 @@ where
             positional: None,
             dynamic_root: None,
             turn_time: None,
-            endgame_search,
-            emptying_search,
+            endgame_search: (args.endgame_plies).map(|plies| simmer::EndgameSearch {
+                plies,
+                most_in_bag: args.endgame_bag,
+            }),
+            emptying_search: (args.emptying_moves.zip(args.emptying_plies))
+                .map(|(moves, plies)| simmer::EmptyingSearch { moves, plies }),
             exact_emptying: false,
             exact_split: 0,
             to_win: false,
