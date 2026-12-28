@@ -4,9 +4,11 @@
 // waits for, and the commands that run a line, kept apart from the line
 // editor that reads the lines
 
-use crate::{error, shell_session, text};
+use crate::game_kind::{Arms, GameKind};
+use crate::{endgame, error, rlhelper, shell_session, text};
+use rustyline::ExternalPrinter as _;
 use shell_session::commands::{Command, Killed};
-use std::io::Write;
+use std::io::{IsTerminal as _, Write};
 
 // what a line waits for before the lines after it run: a job's end, the end of
 // every job, a time, or the end of a job fg brought forward (which Ctrl+C
@@ -47,10 +49,13 @@ pub struct Shell {
 impl Shell {
     // the next line of the file that runs, unless what its last line runs is
     // still to be waited for
-    pub fn next_file_line(
+    pub fn next_file_line<K: GameKind, const LEAN: bool>(
         &mut self,
-        session: &shell_session::Session,
-    ) -> Option<(String, String, usize)> {
+        session: &shell_session::Session<K, LEAN>,
+    ) -> Option<(String, String, usize)>
+    where
+        endgame::Arm<LEAN>: Arms<K::Moves>,
+    {
         loop {
             let file = self.files.front_mut()?;
             if file.waiting.as_ref().is_some_and(|w| waited(w, session)) {
@@ -68,7 +73,13 @@ impl Shell {
     }
 
     // the soonest time a line waits for, or a job is to be stopped
-    pub fn next_time(&self, session: &shell_session::Session) -> Option<std::time::Instant> {
+    pub fn next_time<K: GameKind, const LEAN: bool>(
+        &self,
+        session: &shell_session::Session<K, LEAN>,
+    ) -> Option<std::time::Instant>
+    where
+        endgame::Arm<LEAN>: Arms<K::Moves>,
+    {
         let until = |waiting: &Option<Waiting>| match waiting {
             Some(Waiting::Until(until)) => Some(*until),
             _ => None,
@@ -83,7 +94,13 @@ impl Shell {
     // Ctrl+C: a wait, a sleep, or an fg typed ends (the job fg brought forward
     // stopped); else the file that runs stops, and the job its line runs, the
     // files waiting in line left to run
-    pub fn interrupted(&mut self, session: &mut shell_session::Session) -> error::Returns<()> {
+    pub fn interrupted<K: GameKind, const LEAN: bool>(
+        &mut self,
+        session: &mut shell_session::Session<K, LEAN>,
+    ) -> error::Returns<()>
+    where
+        endgame::Arm<LEAN>: Arms<K::Moves>,
+    {
         if let Some(waiting) = self.waiting.take() {
             // the job fg brought forward stops, its work kept, as pause stops
             // it
@@ -111,7 +128,13 @@ impl Shell {
 }
 
 // whether what a line waits for has come
-pub fn waited(waiting: &Waiting, session: &shell_session::Session) -> bool {
+pub fn waited<K: GameKind, const LEAN: bool>(
+    waiting: &Waiting,
+    session: &shell_session::Session<K, LEAN>,
+) -> bool
+where
+    endgame::Arm<LEAN>: Arms<K::Moves>,
+{
     match waiting {
         Waiting::Job(n) | Waiting::Fg(n) => !session.job_running(*n),
         Waiting::Jobs => !session.any_running(),
@@ -122,12 +145,15 @@ pub fn waited(waiting: &Waiting, session: &shell_session::Session) -> bool {
 // a line run, typed or from the file that runs: a line of a file runs to its
 // end before the next unless it ends with &; a line typed at a terminal leaves
 // the job it starts in the background. False to leave the shell
-pub fn run_line(
+pub fn run_line<K: GameKind, const LEAN: bool>(
     shell: &mut Shell,
-    session: &mut shell_session::Session,
+    session: &mut shell_session::Session<K, LEAN>,
     line: &str,
     typed: bool,
-) -> error::Returns<bool> {
+) -> error::Returns<bool>
+where
+    endgame::Arm<LEAN>: Arms<K::Moves>,
+{
     // an exit that asked first leaves at the next command only if that is an
     // exit too
     let asked = std::mem::take(&mut shell.asked);
@@ -555,6 +581,190 @@ pub fn ctrl_c(
     }
     // with the shell gone, no one is there to hear it
     events.send(shell_session::Event::Interrupt).ok();
+}
+
+// what a program's options say of its shell: whether it prints no progress,
+// the memory it keeps within, the threads it runs on, the rules, and the tiles
+// and the board that these are made of
+pub struct ShellOptions {
+    pub quiet: bool,
+    pub memory: Option<endgame::MemoryLimit>,
+    pub threads: Option<i64>,
+    pub rules: crate::game_config::GameConfig,
+    pub parts: shell_session::PresetParts,
+}
+
+// the shell of a kind of game, from its first prompt to its exit
+pub fn run_shell<K: GameKind, const LEAN: bool>(options: ShellOptions) -> error::Returns<()>
+where
+    endgame::Arm<LEAN>: Arms<K::Moves>,
+{
+    let ShellOptions {
+        quiet,
+        memory,
+        threads,
+        rules,
+        parts,
+    } = options;
+    let commands = shell_session::commands::shared_commands();
+    let mut rl = rlhelper::new_rl_editor(
+        std::sync::Arc::clone(&commands),
+        shell_session::commands::SHORT_FORMS,
+    )?;
+    // Ctrl+C at the prompt does nothing: the line typed stays
+    rl.bind_sequence(rustyline::KeyEvent::ctrl('C'), rustyline::Cmd::Noop);
+    let terminal = std::io::stdin().is_terminal();
+    let prompt = if terminal { ">> " } else { "" };
+    // at a terminal, a sim or an endgame runs as a job, saying what it finds
+    // above the prompt, through the line editor, on a thread of its own, in
+    // the order said: the editor takes it only while it reads a line, and the
+    // shell says a bot's move as it comes, whether or not a line is read
+    let printer: Option<shell_session::Printer> = match terminal {
+        true => {
+            let mut printer = rl.create_external_printer()?;
+            let (said, to_say) = std::sync::mpsc::channel::<String>();
+            std::thread::spawn(move || {
+                for text in to_say {
+                    if printer.print(text).is_err() {
+                        break;
+                    }
+                }
+            });
+            Some(std::sync::Arc::new(std::sync::Mutex::new(move |text| {
+                Ok(said.send(text)?)
+            })))
+        }
+        false => None,
+    };
+    let mut session = shell_session::Session::<K, LEAN>::new(
+        quiet,
+        memory,
+        std::sync::Arc::new(rules),
+        printer,
+        commands,
+    )?;
+    if let Some(threads) = threads {
+        session.use_threads(threads)?;
+    }
+    session.name_parts(parts);
+    // Ctrl+C never ends the shell (ctrl_c): it stops the command of a line
+    // typed that runs here, a wait or a sleep typed, and a file sourced with
+    // the command of it that runs; at any other time it does nothing
+    let pause = session.pause();
+    let sourcing = shell_session::Flag::default();
+    let typing = shell_session::Flag::default();
+    let interrupts = session.events();
+    let (stops, typed, sourced) = (pause.clone(), typing.clone(), sourcing.clone());
+    ctrlc::set_handler(move || ctrl_c(&typed, &sourced, &stops, &interrupts))?;
+    // lines are read on a thread of their own, each once the shell has nothing
+    // to run, so that the prompt shows while jobs run
+    let (ready, read_ready) = std::sync::mpsc::channel::<()>();
+    let reads = session.events();
+    std::thread::spawn(move || {
+        while read_ready.recv().is_ok() {
+            let read = rl.readline(prompt).and_then(|text| {
+                for line in text::lines(&text) {
+                    rl.add_history_entry(line)?;
+                }
+                Ok(text)
+            });
+            // the terminal's size as the line was typed, for size to say
+            let size = rl.dimensions().map_or(0, |(columns, rows)| {
+                (u64::from(columns) << 32) | u64::from(rows)
+            });
+            shell_session::TERMINAL_SIZE.store(size, std::sync::atomic::Ordering::Relaxed);
+            if reads.send(shell_session::Event::Read(read)).is_err() {
+                break;
+            }
+        }
+    });
+    let mut shell = Shell {
+        files: Default::default(),
+        typed: Default::default(),
+        waiting: None,
+        reading: false,
+        sourcing,
+        terminal,
+        asked: false,
+    };
+    loop {
+        session.stop_late_jobs()?;
+        // a wait typed waits for the files too
+        let files_done =
+            |n: Option<usize>| !(shell.files.iter()).any(|file| n.is_none_or(|n| file.number == n));
+        let typed_waited = match &shell.waiting {
+            Some(Waiting::Job(n)) => files_done(Some(*n)) && !session.job_running(*n),
+            Some(Waiting::Jobs) => files_done(None) && !session.any_running(),
+            Some(waiting) => waited(waiting, &session),
+            None => false,
+        };
+        if typed_waited {
+            shell.waiting = None;
+        }
+        if shell.waiting.is_none()
+            && let Some(line) = shell.typed.pop_front()
+        {
+            // a Ctrl+C while it runs is its own, and done with once it ends
+            typing.store(true, std::sync::atomic::Ordering::SeqCst);
+            let went_on = run_line(&mut shell, &mut session, &line, true);
+            typing.store(false, std::sync::atomic::Ordering::SeqCst);
+            pause.store(false, std::sync::atomic::Ordering::SeqCst);
+            if !went_on? {
+                break;
+            }
+            continue;
+        }
+        if let Some((line, name, line_num)) = shell.next_file_line(&session) {
+            writeln!(session.out(), "{name}:{line_num}> {line}")?;
+            shell
+                .sourcing
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let went_on = run_line(&mut shell, &mut session, &line, false);
+            shell
+                .sourcing
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            if !went_on? {
+                break;
+            }
+            continue;
+        }
+        // nothing to run: the next line may be typed, unless a line typed
+        // waits; then whatever is heard first
+        if shell.waiting.is_none() && !shell.reading {
+            ready.send(())?;
+            shell.reading = true;
+            session.prompt_shown(terminal);
+        }
+        match session.next_event(shell.next_time(&session)) {
+            Some(shell_session::Event::Read(read)) => {
+                shell.reading = false;
+                session.prompt_shown(false);
+                match read {
+                    // a paste of several lines comes back as one: each line is
+                    // a command of its own, run in the order pasted
+                    Ok(text) => shell.typed.extend(text::lines(&text).map(String::from)),
+                    Err(rustyline::error::ReadlineError::Interrupted) => {}
+                    // the end of the input is an exit typed: at a terminal
+                    // with moves not saved, it asks first as exit does
+                    Err(rustyline::error::ReadlineError::Eof) => {
+                        writeln!(std::io::stdout(), "exit")?;
+                        shell.typed.push_back("exit".into());
+                    }
+                    Err(err) => {
+                        writeln!(std::io::stdout(), "Error: {err}")?;
+                        break;
+                    }
+                }
+            }
+            Some(shell_session::Event::Done(n, spawn)) => session.job_ended(n, spawn)?,
+            Some(shell_session::Event::Interrupt) => {
+                pause.store(false, std::sync::atomic::Ordering::SeqCst);
+                shell.interrupted(&mut session)?;
+            }
+            None => {}
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
