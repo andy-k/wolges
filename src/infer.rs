@@ -22,6 +22,25 @@ pub fn bag_size(board_tiles: &[u8], game_config: &game_config::GameConfig) -> i6
         - (on_board + i64::from(game_config.num_players()) * i64::from(game_config.rack_size()))
 }
 
+// with an empty bag, what keeping these tiles is worth, as the generator
+// values it; all of a rack is kept by a pass
+#[inline]
+fn kept_with_no_bag<S: play_scorer::Scores>(
+    game_config: &game_config::GameConfig,
+    kept: &[u8],
+    passed: bool,
+) -> i32 {
+    let points = (0u8..)
+        .zip(kept)
+        .map(|(tile, &count)| i32::from(count) * i32::from(game_config.alphabet().score(tile)))
+        .sum::<i32>();
+    let lost = match passed {
+        true => S::pass_penalty(points),
+        false => S::kept_penalty(points),
+    };
+    -lost * equity::SCALE
+}
+
 pub struct SpellTables<'a, N: kwg::Node, L: kwg::Node> {
     pub game_config: &'a game_config::GameConfig,
     pub graphs: &'a movegen::Vocab<N>,
@@ -1262,6 +1281,8 @@ pub fn weigh_racks_by_generation<
         None => (&mut 0, None),
     };
     let pause = parts.as_ref().map(|&(_, pause)| pause);
+    let game_config = board_snapshot.game_config;
+    let no_bag = bag_size(board_snapshot.board_tiles, game_config) <= 0;
     // whether it is done, not left off
     let mut weigh = |drawn: &[u8]| -> error::Returns<bool> {
         for (r, (&d, &p)) in rack.iter_mut().zip(drawn.iter().zip(placed)) {
@@ -1306,9 +1327,6 @@ pub fn weigh_racks_by_generation<
             }
             _ => top.equity.raw(),
         };
-        if passed {
-            best = best.max(leave[rank as usize]);
-        }
         let ln_prior = rack
             .iter()
             .zip(pool)
@@ -1318,7 +1336,14 @@ pub fn weigh_racks_by_generation<
         let (value, kept) = match tiles {
             MoveTiles::Placed(_) => {
                 let kept = lat.rank_in_lattice(drawn);
-                (move_value + leave[kept as usize], kept)
+                let worth = match no_bag {
+                    true => kept_with_no_bag::<M::Scorer>(game_config, drawn, passed),
+                    false => leave[kept as usize],
+                };
+                if passed {
+                    best = best.max(worth);
+                }
+                (move_value + worth, kept)
             }
             MoveTiles::Exchanged(n) if LEAN => {
                 let keep = rack_size.saturating_sub(n);
@@ -4482,6 +4507,7 @@ pub fn each_weighed_rack<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
         return Ok(true);
     }
     let board_allows = game_config.bag_allows_exchange(bag_size(board_tiles, game_config));
+    let no_bag = bag_size(board_tiles, game_config) <= 0;
     // the tiles every rack holds, then those left to deal it from
     let required = &mut *kept;
     required.clear();
@@ -4557,7 +4583,11 @@ pub fn each_weighed_rack<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
         let value = match exchanged {
             None => {
                 keep.extend(rack.iter().zip(placed.iter()).map(|(&r, &p)| r - p));
-                let value = move_value + klv.leave_value_from_tally(keep).raw();
+                let worth = match no_bag {
+                    true => kept_with_no_bag::<M::Scorer>(game_config, keep, num_placed == 0),
+                    false => klv.leave_value_from_tally(keep).raw(),
+                };
+                let value = move_value + worth;
                 ranks.clear();
                 ranks.push(lat.rank_in_lattice(keep));
                 value
@@ -8142,11 +8172,12 @@ mod tests {
         }
     }
 
-    // an inference weighs each rack by its generated best, on a board that
-    // leaves a bag too small to exchange with, or none
+    // an inference weighs each rack by its generated best and values the move
+    // as the generator would, on a board that leaves a bag too small to
+    // exchange with, or none
     #[test]
     #[inline]
-    fn an_inference_late_in_a_game_weighs_what_each_rack_would_play() {
+    fn an_inference_late_in_a_game_values_moves_as_the_generator_does() {
         const FUZZ: f64 = 3.0;
         let kwg = std::sync::Arc::new(tiny_kwg());
         let vocab = crate::movegen::Vocab::bare(&kwg);
@@ -8162,6 +8193,7 @@ mod tests {
             game_config::make_english_game_config(),
             game_config::make_jumbled_english_game_config(),
         ] {
+            let alphabet = game_config.alphabet();
             let rack_size = usize::from(game_config.rack_size());
             let mut tables = InferTables::new(&game_config, &klv).unwrap();
             let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
@@ -8170,6 +8202,7 @@ mod tests {
                 let board_snapshot =
                     movegen::BoardSnapshot::new(&board_tiles, &game_config, &vocab, &klv);
                 let pool = game_config.tiles_off_board(&board_tiles).unwrap();
+                let bag_is_empty = pool.iter().map(|&n| usize::from(n)).sum::<usize>() <= 14;
                 for play in [exchange_of(0), ta.clone()] {
                     let passed = matches!(play, movegen::Play::Exchange { .. });
                     let mut placed = vec![0; pool.len()];
@@ -8201,8 +8234,18 @@ mod tests {
                         )
                         .unwrap()
                         .unwrap();
-                        let value = f64::from(score + klv.leave_value_from_tally(&drawn).raw())
-                            / f64::from(equity::SCALE);
+                        let points = (0u8..)
+                            .zip(&drawn)
+                            .map(|(tile, &n)| i32::from(n) * i32::from(alphabet.score(tile)))
+                            .sum::<i32>();
+                        let kept = match bag_is_empty {
+                            true => f64::from(-10 - 2 * points),
+                            false => {
+                                f64::from(klv.leave_value_from_tally(&drawn).raw())
+                                    / f64::from(equity::SCALE)
+                            }
+                        };
+                        let value = f64::from(score) / f64::from(equity::SCALE) + kept;
                         let gap = (best - value).max(0.0);
                         racks.push((tables.lat.rank_in_lattice(&drawn), gap, ways));
                         if !next_tally(&left, &mut drawn) {

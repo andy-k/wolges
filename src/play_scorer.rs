@@ -79,6 +79,12 @@ pub trait Scores: Send + 'static {
     // with an empty bag, the points a player loses by keeping tiles that make
     // these
     fn kept_penalty(points: i32) -> i32;
+
+    // the same by passing, which keeps the whole rack
+    #[inline(always)]
+    fn pass_penalty(points: i32) -> i32 {
+        Self::kept_penalty(points)
+    }
 }
 
 impl Scores for PlayScorer {
