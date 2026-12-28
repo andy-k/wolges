@@ -6637,11 +6637,9 @@ where
             [word] if word != "pass" && notation::parse_coord(word, dim).is_none() => (word, None),
             [word, score] if word != "exch" && notation::parse_coord(word, dim).is_none() => (
                 word,
-                Some(
-                    score
-                        .parse::<i32>()
-                        .map_err(|_| "play WORD SCORE, SCORE a number")?,
-                ),
+                Some(score.parse::<i32>().map_err(|_| {
+                    format!("play {} SCORE, SCORE a number", K::LINE.to_uppercase())
+                })?),
             ),
             _ => return Ok(args.to_vec()),
         };
@@ -7053,36 +7051,38 @@ where
         if self.final_scores.is_some() {
             return Err("the game is over".into());
         }
-        let play =
-            match args {
-                [pass] if pass == "pass" => movegen::Play::Exchange {
-                    tiles: [][..].into(),
-                },
-                [exch, tiles] if exch == "exch" => {
-                    let (readers, v) = (&self.readers, &mut self.play_tiles);
-                    readers.typed_tiles(tiles, v)?;
-                    movegen::Play::Exchange {
-                        tiles: v[..].into(),
-                    }
+        let play = match args {
+            [pass] if pass == "pass" => movegen::Play::Exchange {
+                tiles: [][..].into(),
+            },
+            [exch, tiles] if exch == "exch" => {
+                let (readers, v) = (&self.readers, &mut self.play_tiles);
+                readers.typed_tiles(tiles, v)?;
+                movegen::Play::Exchange {
+                    tiles: v[..].into(),
                 }
-                [coord, word] => {
-                    let dim = self.game_config.board_layout().dim();
-                    let coord = notation::parse_coord(coord, dim).ok_or("no such coordinate")?;
-                    let v = &mut self.play_tiles;
-                    (self.readers).place_word(&self.state.board_tiles, dim, &coord, word, v)?;
-                    movegen::Play::Place {
-                        down: coord.down,
-                        lane: coord.lane,
-                        idx: coord.idx,
-                        word: v[..].into(),
-                        score: equity::Equity::ZERO,
-                    }
+            }
+            [coord, word] => {
+                let dim = self.game_config.board_layout().dim();
+                let coord = notation::parse_coord(coord, dim).ok_or("no such coordinate")?;
+                let v = &mut self.play_tiles;
+                (self.readers).place_word(&self.state.board_tiles, dim, &coord, word, v)?;
+                movegen::Play::Place {
+                    down: coord.down,
+                    lane: coord.lane,
+                    idx: coord.idx,
+                    word: v[..].into(),
+                    score: equity::Equity::ZERO,
                 }
-                _ => return Err(
-                    "play 8D WORD, play D8 WORD, play WORD [SCORE], play exch TILES, or play pass"
-                        .into(),
-                ),
-            };
+            }
+            _ => {
+                let line = K::LINE.to_uppercase();
+                return Err(format!(
+                        "play 8D {line}, play D8 {line}, play {line} [SCORE], play exch TILES, or play pass"
+                    )
+                    .into());
+            }
+        };
         self.checked_play(play)
     }
 
