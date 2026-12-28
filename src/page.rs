@@ -5982,31 +5982,42 @@ impl EndgameGraph {
     }
 }
 
+// what few requests need, kept apart for a page's first call
+fn apart<T>(mut run: impl FnMut() -> T) -> T {
+    std::hint::black_box(&mut run as &mut dyn FnMut() -> T)()
+}
+
+type StepSolver<'a, K> =
+    endgame::EndgameSolver<'a, kwg::Node24, kwg::Node24, true, <K as GameKind>::Moves>;
+
 // a step's solver: the one earlier steps kept, else one made within the step's
 // cap, none where it has no room
 macro_rules! step_solver {
     ($endgame: expr, $vocab: expr, $memory: expr) => {
+        step_solver!($endgame, $endgame.game_config, $vocab, $memory)
+    };
+    ($endgame: expr, $rules: expr, $vocab: expr, $memory: expr) => {
         match $endgame.solver.take() {
             Some(kept) => endgame::EndgameSolver::with_kept(
-                &$endgame.game_config,
+                &$rules,
                 $vocab,
                 $endgame.kwg.run_letters()?,
                 kept,
             )
             .map(Some),
             None => {
-                match $endgame.game_config.own_generator_within($memory)? {
+                match $rules.own_generator_within($memory)? {
                     Some(movegen) => endgame::EndgameSolver::<
                         kwg::Node24,
                         kwg::Node24,
                         true,
                         K::Moves,
                     >::with_generator_within(
-                        &$endgame.game_config,
+                        &$rules,
                         $vocab,
                         $endgame.kwg.run_letters()?,
                         movegen,
-                        (&$endgame.game_config.no_leaves, $memory),
+                        (&$rules.no_leaves, $memory),
                     ),
                     None => Ok(None),
                 }
@@ -6566,8 +6577,9 @@ impl<K: PageKind> Endgame<K> {
             return Ok(());
         };
         let cap = self.cap(memory);
+        let game_config = std::sync::Arc::clone(&self.game_config);
         let vocab = movegen::Vocab::bare(self.kwg.kwg());
-        let Some(mut solver) = step_solver!(self, &vocab, cap.clone()) else {
+        let Some(mut solver) = step_solver!(self, game_config, &vocab, cap.clone()) else {
             self.answer.stopped = Some("memory");
             return Ok(());
         };
@@ -6589,115 +6601,15 @@ impl<K: PageKind> Endgame<K> {
             clock: Some(clock),
             stop: None,
         };
-        let lead = points(equity::Equity::new(self.lead));
-        let steps = self.answer.steps + 1;
-        let answer = if let Some(progress) = self.peg_bag.as_mut() {
-            let peg = solver.resume_peg_best(progress, &limits, 1, priority);
-            let peg = peg
-                .map_err(wolges_err)
-                .and_then(|peg| peg.map_err(|unsupported| unsupported.to_string()));
-            let peg = match peg {
-                Ok(peg) => peg,
-                Err(e) => {
-                    self.table = Some(solver.take_table());
-                    self.solver = Some(solver.into_kept());
-                    return Err(e);
-                }
-            };
-            // the search's margins are the leads the game ends with; none yet
-            // when a limit stopped it before it valued a move, as before a
-            // step
-            let valued = peg.best_move.is_some();
-            let value = valued.then(|| points(peg.expected_margin) - lead);
-            let (endgames, nodes) = progress.searched();
-            let (k, n) = progress.part_of();
-            EndgameAnswer {
-                stopped: stopped_by(peg.exact, peg.out_of_memory),
-                part: (n > 1).then_some([k, n]),
-                out_of_memory_in: None,
-                bag: self.bag,
-                steps,
-                nodes,
-                exact: peg.exact,
-                play: peg.best_move.as_ref().map(Into::into),
-                value,
-                spread: lead + value.unwrap_or(0.0),
-                depth: Some(peg.depth),
-                line: None,
-                win: valued.then_some(peg.win_pct),
-                // listed from the search as a read asks (listed)
-                candidates: Some(Vec::new()),
-                endgames: Some(endgames),
-                moves: progress.moves().map(|(valued, of)| [valued, of]),
-                depth_in_progress: Some(progress.depth_under_way()),
-            }
-        } else {
-            let mut racks = [Vec::new(), Vec::new()];
-            racks[self.turn as usize].extend_from_slice(&self.rack);
-            racks[1 - self.turn as usize].extend(
-                (0u8..)
-                    .zip(&self.unseen)
-                    .flat_map(|(tile, &count)| std::iter::repeat_n(tile, count as usize)),
-            );
-            solver.init_after_scoreless_turns(
-                &self.board_tiles,
-                [&racks[0], &racks[1]],
-                self.pass_turns,
-                self.zero_turns,
-            );
-            let root_moves = match &mut self.running {
-                Some(running) => running,
-                None => &mut self.root_moves,
-            };
-            let solved = solver.solve_a_step(self.turn, &limits, self.finished, root_moves);
-            let solved = match solved {
-                Ok(solved) => solved,
-                Err(e) => {
-                    self.table = Some(solver.take_table());
-                    self.solver = Some(solver.into_kept());
-                    return Err(wolges_err(e));
-                }
-            };
-            self.nodes += solver.searched();
-            if let Some(value) = solved.value {
-                self.finished = Some((solved.depth, value));
-            }
-            let mut line = Vec::new();
-            solver
-                .collect_pv(self.turn, &mut line, root_moves)
-                .map_err(wolges_err)?;
-            let value = solved.value.map(points);
-            EndgameAnswer {
-                stopped: stopped_by(solved.exact, solved.out_of_memory),
-                part: None,
-                out_of_memory_in: solved.out_of_memory_in_moves.then_some("moves"),
-                bag: 0,
-                steps,
-                nodes: self.nodes,
-                exact: solved.exact,
-                play: line
-                    .first()
-                    .map(|(_, play)| kibitzer::JsonPlay::of::<ScorerOf<K>>(play)),
-                value,
-                spread: lead + value.unwrap_or(0.0),
-                depth: Some(solved.depth),
-                line: Some(
-                    (line.iter())
-                        .map(|(value, play)| EndgamePly {
-                            play: kibitzer::JsonPlay::of::<ScorerOf<K>>(play),
-                            value: points(*value),
-                        })
-                        .collect(),
-                ),
-                win: None,
-                candidates: None,
-                endgames: None,
-                moves: None,
-                depth_in_progress: None,
-            }
+        // kept apart for a page's first call
+        let search = match self.peg_bag {
+            Some(_) => Self::searched_with_bag as fn(_, _, _, _) -> _,
+            None => Self::searched_alone as _,
         };
+        let answer = search(&mut *self, &mut solver, &limits, priority);
         self.table = Some(solver.take_table());
         self.solver = Some(solver.into_kept());
+        let answer = answer?;
         let candidates = if self.keep_first_moves {
             Some(self.answer.candidates.take())
         } else if !self.in_bag && !self.steered.is_empty() {
@@ -6710,6 +6622,114 @@ impl<K: PageKind> Endgame<K> {
             self.answer.candidates = candidates;
         }
         Ok(())
+    }
+
+    // solve's answer with tiles in the bag
+    fn searched_with_bag(
+        &mut self,
+        solver: &mut StepSolver<'_, K>,
+        limits: &endgame::Limits,
+        priority: &[movegen::Play],
+    ) -> Result<EndgameAnswer, String> {
+        let Some(progress) = self.peg_bag.as_mut() else {
+            return Err("endgame: no tiles in the bag".into());
+        };
+        let peg = (solver.resume_peg_best(progress, limits, 1, priority))
+            .map_err(wolges_err)?
+            .map_err(|unsupported| unsupported.to_string())?;
+        // the search's margins are the leads the game ends with; none yet when
+        // a limit stopped it before it valued a move, as before a step
+        let lead = points(equity::Equity::new(self.lead));
+        let valued = peg.best_move.is_some();
+        let value = valued.then(|| points(peg.expected_margin) - lead);
+        let (endgames, nodes) = progress.searched();
+        let (k, n) = progress.part_of();
+        Ok(EndgameAnswer {
+            stopped: stopped_by(peg.exact, peg.out_of_memory),
+            part: (n > 1).then_some([k, n]),
+            out_of_memory_in: None,
+            bag: self.bag,
+            steps: self.answer.steps + 1,
+            nodes,
+            exact: peg.exact,
+            play: peg.best_move.as_ref().map(Into::into),
+            value,
+            spread: lead + value.unwrap_or(0.0),
+            depth: Some(peg.depth),
+            line: None,
+            win: valued.then_some(peg.win_pct),
+            // listed from the search as a read asks (listed)
+            candidates: Some(Vec::new()),
+            endgames: Some(endgames),
+            moves: progress.moves().map(|(valued, of)| [valued, of]),
+            depth_in_progress: Some(progress.depth_under_way()),
+        })
+    }
+
+    // solve's answer with an empty bag
+    fn searched_alone(
+        &mut self,
+        solver: &mut StepSolver<'_, K>,
+        limits: &endgame::Limits,
+        _: &[movegen::Play],
+    ) -> Result<EndgameAnswer, String> {
+        let mut racks = [Vec::new(), Vec::new()];
+        racks[self.turn as usize].extend_from_slice(&self.rack);
+        racks[1 - self.turn as usize].extend(
+            (0u8..)
+                .zip(&self.unseen)
+                .flat_map(|(tile, &count)| std::iter::repeat_n(tile, count as usize)),
+        );
+        solver.init_after_scoreless_turns(
+            &self.board_tiles,
+            [&racks[0], &racks[1]],
+            self.pass_turns,
+            self.zero_turns,
+        );
+        let root_moves = match &mut self.running {
+            Some(running) => running,
+            None => &mut self.root_moves,
+        };
+        let solved = (solver.solve_a_step(self.turn, limits, self.finished, root_moves))
+            .map_err(wolges_err)?;
+        self.nodes += solver.searched();
+        if let Some(value) = solved.value {
+            self.finished = Some((solved.depth, value));
+        }
+        let mut line = Vec::new();
+        solver
+            .collect_pv(self.turn, &mut line, root_moves)
+            .map_err(wolges_err)?;
+        let lead = points(equity::Equity::new(self.lead));
+        let value = solved.value.map(points);
+        Ok(EndgameAnswer {
+            stopped: stopped_by(solved.exact, solved.out_of_memory),
+            part: None,
+            out_of_memory_in: solved.out_of_memory_in_moves.then_some("moves"),
+            bag: 0,
+            steps: self.answer.steps + 1,
+            nodes: self.nodes,
+            exact: solved.exact,
+            play: line
+                .first()
+                .map(|(_, play)| kibitzer::JsonPlay::of::<ScorerOf<K>>(play)),
+            value,
+            spread: lead + value.unwrap_or(0.0),
+            depth: Some(solved.depth),
+            line: Some(
+                (line.iter())
+                    .map(|(value, play)| EndgamePly {
+                        play: kibitzer::JsonPlay::of::<ScorerOf<K>>(play),
+                        value: points(*value),
+                    })
+                    .collect(),
+            ),
+            win: None,
+            candidates: None,
+            endgames: None,
+            moves: None,
+            depth_in_progress: None,
+        })
     }
 
     // with an empty bag, every first move's value, on the table the steps
@@ -7365,7 +7385,7 @@ impl<K: PageKind> Page<K> {
             endgame.solve(ms, clock, memory, priority)?;
         }
         if let Some(ms) = req.first_moves_ms {
-            endgame.value_first_moves(ms, clock, memory, priority)?;
+            apart(|| endgame.value_first_moves(ms, clock, memory, priority))?;
         }
         let no_draws = endgame.peg_bag.is_none();
         if req.brief && (draws_of.is_none() || no_draws) && req.candidates_range.is_none() {
@@ -7420,8 +7440,12 @@ impl<K: PageKind> Page<K> {
             .unwrap_or([0, total])
             .map(|at| at.min(total));
         let to = to.max(from);
-        let rows = match endgame.draws(&play, from..to, clock, memory)? {
-            Ok(rows) => rows,
+        let draws = apart(|| {
+            let rows = endgame.draws(&play, from..to, clock, memory)?;
+            Ok::<_, String>(rows.map(|rows| bag_draws(rows, lead, req.drawn_range)))
+        })?;
+        let draws = match draws {
+            Ok(draws) => draws,
             Err(endgame::PegBagRowsMissing::Stopped {
                 out_of_memory: true,
             }) => {
@@ -7439,7 +7463,6 @@ impl<K: PageKind> Page<K> {
             }
             Err(missing) => return Err(format!("draws_of: no rows, {missing}")),
         };
-        let draws = bag_draws(rows, lead, req.drawn_range);
         if let Some(range) = req.candidates_range {
             return endgame.answer_page(range, Some((i, draws, total)));
         }
