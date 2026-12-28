@@ -3720,7 +3720,7 @@ fn reply_position<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
             ..
         } => {
             let strider = game_config.board_layout().dim().lane(*down, *lane);
-            for (i, &tile) in (*idx..).zip(word.iter()) {
+            for (&tile, i) in word.iter().zip(*idx..) {
                 if tile != 0 {
                     board_tiles[strider.at_in_lane(i)] = tile;
                     *used

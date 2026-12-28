@@ -99,10 +99,10 @@ fn placed_squares(
     (down, lane, idx, word): (bool, i8, i8, &[u8]),
     cols: usize,
 ) -> impl Iterator<Item = usize> + '_ {
-    (idx..)
-        .zip(word)
-        .filter(|&(_, &tile)| tile != 0)
-        .map(move |(i, _)| {
+    (word.iter())
+        .zip(idx..)
+        .filter(|&(&tile, _)| tile != 0)
+        .map(move |(_, i)| {
             let (row, col) = if down { (i, lane) } else { (lane, i) };
             row as usize * cols + col as usize
         })
