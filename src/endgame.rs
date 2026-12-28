@@ -12639,6 +12639,20 @@ struct GroupWalk<'w> {
     results: &'w mut PegOrderResults,
     r: &'w mut WalkRoom,
     limits: &'w Limits,
+    plies: usize, // its calls under way
+    later: Vec<LaterWalk>,
+}
+
+// a walk put off (BagSearch::group_walk): the position, and what GroupWalk and
+// WalkRoom held of it, its orders alone
+struct LaterWalk {
+    pos: InBag,
+    gained: [i32; 2],
+    groups: Vec<u8>,
+    ends: Vec<usize>,
+    under: Vec<u8>,
+    under_at: usize,
+    orders: Option<(Vec<u8>, Vec<usize>)>,
 }
 
 impl GroupWalk<'_> {
@@ -12774,6 +12788,34 @@ struct ReplyRoom {
     left: Vec<u8>,
     tail: Vec<u8>,
     order: Vec<u8>,
+    calls: Option<ReplyCalls>, // a node's walked apart (BagSearch::reply_apart)
+}
+
+// a node of the reply models' walk apart from its caller: its orders, that of
+// them whose line is kept with the model it is kept under, what each player
+// has gained, the models asked, and what its calls below it found so far
+struct ReplyFrame {
+    items: Vec<ReplyItem>,
+    traced: Option<(usize, usize)>,
+    gained: [i32; 2],
+    asks: ReplyAsks,
+    done: Vec<Replied>,
+}
+
+// what a node found: each order's result under each model, what each player
+// gains on the order traced, and its line
+struct Replied {
+    res: Vec<[(u8, i32); REPLY_MODELS]>,
+    gains: [i32; 2],
+    line: Vec<(u8, movegen::Play)>,
+}
+
+// the calls below a node walked apart, which come in the same order each time
+// it is walked: those answered, how many it made, and the one not answered
+struct ReplyCalls {
+    done: Vec<Replied>,
+    made: usize,
+    next: Option<ReplyFrame>,
 }
 
 impl ReplyRoom {
@@ -12807,6 +12849,7 @@ impl ReplyRoom {
             left: Vec::new(),
             tail: Vec::new(),
             order: Vec::new(),
+            calls: None,
         }
     }
 }
@@ -12895,6 +12938,28 @@ fn keep_reply_line(
     kept[d].clear();
     kept[d].push((mover, play.clone()));
     kept[d].extend_from_slice(&after[0]);
+}
+
+// what a node found written for its caller: its results under the models
+// asked, and its line at depth d
+fn reply_written(
+    replied: &Replied,
+    res: &mut [[(u8, i32); REPLY_MODELS]],
+    lines: &mut Vec<Vec<(u8, movegen::Play)>>,
+    d: usize,
+    asks: ReplyAsks,
+) {
+    for (into, from) in res.iter_mut().zip(&replied.res) {
+        for model in 0..REPLY_MODELS {
+            if asks[model].is_some() {
+                into[model] = from[model];
+            }
+        }
+    }
+    if lines.len() <= d {
+        lines.resize_with(d + 1, Vec::new);
+    }
+    lines[d].clone_from(&replied.line);
 }
 
 // an outcome's worth to the first mover: a win 2, a tie 1, a loss 0
@@ -15727,6 +15792,13 @@ impl BagHeap {
     }
 }
 
+// how many plies deep calls go within calls: a ply valued takes up to 7 kB of
+// a thread's 2 MiB stack and 3.5 kB of a wasm's 1 MiB, one walked up to 3 kB.
+// Past them the first go on the heap (use_heap), and a reply model's and a
+// line's walk from snapshots (reply_apart, LaterWalk)
+const CALLED_PLIES: usize = 64;
+const WALKED_PLIES: usize = 96;
+
 struct NeedBagHeapValue;
 
 impl std::fmt::Debug for NeedBagHeapValue {
@@ -15847,9 +15919,14 @@ where
         }
     }
 
+    // whether the position valued is searched on the heap: one running, or so
+    // many plies down that calls would overflow the stack, or a line of
+    // exchanges that long to come
     #[inline(always)]
     fn use_heap(&self, board: &[u8], bag: usize, made: [i16; 2]) -> bool {
-        self.heap.is_some() || long_finite_exchanges(self.gc, board, bag, made)
+        self.heap.is_some()
+            || self.ply >= CALLED_PLIES
+            || long_finite_exchanges(self.gc, board, bag, made)
     }
 
     fn heap_in_bag(
@@ -16944,6 +17021,8 @@ where
             results,
             r,
             limits,
+            plies: 0,
+            later: Vec::new(),
         };
         for (opp_rack, bag, _) in splits {
             let count = class_count_of(bag, class, &mut walk.r.group);
@@ -16991,6 +17070,20 @@ where
                     None
                 };
                 self.group_walk(pos, &mut walk, Some(play), orders)?;
+                while let Some(mut later) = walk.later.pop() {
+                    walk.r.set_for(bag);
+                    walk.gained = later.gained;
+                    let r = &mut *walk.r;
+                    (r.groups, r.ends) = (later.groups, later.ends);
+                    (r.under, r.under_at) = (later.under, later.under_at);
+                    let orders = later.orders.map(|(orders, places)| {
+                        let count = places.len();
+                        (r.orders, r.places) = (orders, places);
+                        (0, count)
+                    });
+                    self.group_walk(&mut later.pos, &mut walk, None, orders)?;
+                }
+                walk.gained = [0, 0];
             }
             walk.base += count;
         }
@@ -17052,6 +17145,47 @@ where
     // the orders parted by the move the search chooses for each; at the game's
     // end the lead written into each order the groups walked stand for
     fn group_walk(
+        &mut self,
+        pos: &mut InBag,
+        w: &mut GroupWalk<'_>,
+        play: Option<&movegen::Play>,
+        orders: Option<(usize, usize)>,
+    ) -> error::Returns<()> {
+        if w.plies >= WALKED_PLIES {
+            return self.group_walk_later(pos, w, orders);
+        }
+        w.plies += 1;
+        let walked = self.group_walk_on(pos, w, play, orders);
+        w.plies -= 1;
+        walked
+    }
+
+    // the walk from pos put off till the calls under way have returned
+    fn group_walk_later(
+        &mut self,
+        pos: &InBag,
+        w: &mut GroupWalk<'_>,
+        orders: Option<(usize, usize)>,
+    ) -> error::Returns<()> {
+        let s = w.bag_len();
+        let r = &*w.r;
+        let orders =
+            orders.map(|(a, b)| (r.orders[a * s..b * s].to_vec(), r.places[a..b].to_vec()));
+        let later = LaterWalk {
+            pos: pos.clone(),
+            gained: w.gained,
+            groups: r.groups.clone(),
+            ends: r.ends.clone(),
+            under: r.under.clone(),
+            under_at: r.under_at,
+            orders,
+        };
+        self.limits.room(&mut w.later, 1)?;
+        w.later.push(later);
+        Ok(())
+    }
+
+    fn group_walk_on(
         &mut self,
         pos: &mut InBag,
         w: &mut GroupWalk<'_>,
@@ -17526,6 +17660,141 @@ where
         if r.items[r.at[a]].pos.bag_len() == 0 {
             return self.reply_end(r, (d, gained), (a, b, out), (walk, asks), false);
         }
+        if r.calls.is_some() {
+            return self.reply_answered(r, (d, gained), (a, b, out), (walk, asks));
+        }
+        if d >= WALKED_PLIES {
+            return self.reply_apart(r, (d, gained), (a, b, out), (walk, asks));
+        }
+        self.reply_node_here(r, (d, gained), (a, b, out), (walk, asks))
+    }
+
+    // a node as one apart from its caller
+    fn reply_frame(
+        &self,
+        r: &ReplyRoom,
+        gained: [i32; 2],
+        (a, b): (usize, usize),
+        (walk, asks): (&ReplyWalk<'_>, ReplyAsks),
+    ) -> error::Returns<ReplyFrame> {
+        let at = &r.at[a..b];
+        let pos = &r.items[at[0]].pos;
+        let each = std::mem::size_of::<ReplyItem>()
+            + pos.board.len()
+            + pos.bag.len()
+            + pos.order.len()
+            + pos.racks.iter().map(Vec::len).sum::<usize>();
+        let _items = self.limits.reserve(at.len().saturating_mul(each))?;
+        Ok(ReplyFrame {
+            items: (at.iter())
+                .map(|&i| ReplyItem {
+                    pos: r.items[i].pos.clone(),
+                    weight: r.items[i].weight,
+                })
+                .collect(),
+            traced: walk.traced.and_then(|(place, model)| {
+                let at = at.iter().position(|&i| i == place)?;
+                Some((at, model))
+            }),
+            gained,
+            asks,
+            done: Vec::new(),
+        })
+    }
+
+    // what a call of a node walked apart found, written as reply_node writes
+    // it; an error, the call left in next, where it is not answered yet
+    fn reply_answered(
+        &mut self,
+        r: &mut ReplyRoom,
+        (d, gained): (usize, [i32; 2]),
+        (a, b, out): (usize, usize, usize),
+        (walk, asks): (&ReplyWalk<'_>, ReplyAsks),
+    ) -> error::Returns<[i32; 2]> {
+        if let Some(calls) = &mut r.calls {
+            calls.made += 1;
+            if let Some(replied) = calls.done.get(calls.made - 1) {
+                reply_written(replied, &mut r.res[out..], &mut r.lines, d, asks);
+                return Ok(replied.gains);
+            }
+        }
+        let next = self.reply_frame(r, gained, (a, b), (walk, asks))?;
+        if let Some(calls) = &mut r.calls {
+            calls.next = Some(next);
+        }
+        Err(Box::new(NeedBagHeapValue))
+    }
+
+    // a node walked, and those below it, each apart: one that calls another
+    // not answered yet is walked again once that one is
+    fn reply_apart(
+        &mut self,
+        r: &mut ReplyRoom,
+        (d, gained): (usize, [i32; 2]),
+        (a, b, out): (usize, usize, usize),
+        (walk, asks): (&ReplyWalk<'_>, ReplyAsks),
+    ) -> error::Returns<[i32; 2]> {
+        let mut callers = Vec::new();
+        let mut frame = self.reply_frame(r, gained, (a, b), (walk, asks))?;
+        let mut room = ReplyRoom::new();
+        loop {
+            let n = frame.items.len();
+            room.tallies.clear();
+            room.turns.clear();
+            room.at.clear();
+            room.at.extend(0..n);
+            room.res.clear();
+            room.res.resize(n, [(0, 0); REPLY_MODELS]);
+            room.items = std::mem::take(&mut frame.items);
+            room.calls = Some(ReplyCalls {
+                done: std::mem::take(&mut frame.done),
+                made: 0,
+                next: None,
+            });
+            let own = ReplyWalk {
+                first: walk.first,
+                lead: walk.lead,
+                traced: frame.traced,
+                given: walk.given,
+            };
+            let own = (&own, frame.asks);
+            let found = self.reply_node_here(&mut room, (0, frame.gained), (0, n, 0), own);
+            frame.items = std::mem::take(&mut room.items);
+            let next = room.calls.take().and_then(|calls| {
+                frame.done = calls.done;
+                calls.next
+            });
+            match (found, next) {
+                (Ok(gains), _) => {
+                    let replied = Replied {
+                        res: room.res[..n].to_vec(),
+                        gains,
+                        line: room.lines.first().cloned().unwrap_or_default(),
+                    };
+                    let Some(caller) = callers.pop() else {
+                        reply_written(&replied, &mut r.res[out..], &mut r.lines, d, asks);
+                        return Ok(gains);
+                    };
+                    frame = caller;
+                    self.limits.room(&mut frame.done, 1)?;
+                    frame.done.push(replied);
+                }
+                (Err(e), Some(next)) if e.is::<NeedBagHeapValue>() => {
+                    self.limits.room(&mut callers, 1)?;
+                    callers.push(std::mem::replace(&mut frame, next));
+                }
+                (Err(e), _) => return Err(e),
+            }
+        }
+    }
+
+    fn reply_node_here(
+        &mut self,
+        r: &mut ReplyRoom,
+        (d, gained): (usize, [i32; 2]),
+        (a, b, out): (usize, usize, usize),
+        (walk, asks): (&ReplyWalk<'_>, ReplyAsks),
+    ) -> error::Returns<[i32; 2]> {
         let mover = r.items[r.at[a]].pos.mover;
         if r.lists.len() <= d {
             r.lists.resize_with(d + 1, PlyLists::default);
