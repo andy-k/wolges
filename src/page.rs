@@ -1057,15 +1057,15 @@ impl<K: PageKind> Job<K> for AnalyzeJob<K> {
         });
         let plays = moves.plays();
         while let Some(play) = plays.get(*at) {
-            writer.list_next(*at).map_err(err_to_str)?;
+            writer.list_next(*at);
             let play = ValuedPlayJson::<K>::from(play);
-            serde_json::to_writer(&mut *writer, &play).map_err(err_to_str)?;
+            serde_json::to_writer(Writing(writer), &play).map_err(err_to_str)?;
             *at += 1;
             if !writer.refused && infer::paused_after(*at, Some(pause)) {
                 return Ok(None);
             }
         }
-        writer.list_end(*at).map_err(err_to_str)?;
+        writer.list_end(*at);
         if writer.refused {
             return_error!(OUT_OF_MEMORY.to_string());
         }
@@ -2092,16 +2092,20 @@ struct TryWriter {
     refused: bool,
 }
 
-impl std::io::Write for TryWriter {
+// a TryWriter lent to a serializer
+struct Writing<'a>(&'a mut TryWriter);
+
+impl std::io::Write for Writing<'_> {
+    #[inline(always)]
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if !self.refused {
-            if self.list.try_reserve(buf.len()).is_ok() {
-                self.list.extend_from_slice(buf);
-            } else {
-                self.refused = true;
-            }
-        }
+        self.0.put(buf);
         Ok(buf.len())
+    }
+
+    #[inline(always)]
+    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        self.0.put(buf);
+        Ok(())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -2110,14 +2114,25 @@ impl std::io::Write for TryWriter {
 }
 
 impl TryWriter {
+    #[inline(always)]
+    fn put(&mut self, buf: &[u8]) {
+        if !self.refused {
+            if self.list.try_reserve(buf.len()).is_ok() {
+                self.list.extend_from_slice(buf);
+            } else {
+                self.refused = true;
+            }
+        }
+    }
+
     // a json list's opening or comma, before its entry at
-    fn list_next(&mut self, at: usize) -> std::io::Result<()> {
-        std::io::Write::write_all(self, if at == 0 { b"[" } else { b"," })
+    fn list_next(&mut self, at: usize) {
+        self.put(if at == 0 { b"[" } else { b"," });
     }
 
     // its end, after at entries
-    fn list_end(&mut self, at: usize) -> std::io::Result<()> {
-        std::io::Write::write_all(self, if at == 0 { b"[]" } else { b"]" })
+    fn list_end(&mut self, at: usize) {
+        self.put(if at == 0 { b"[]" } else { b"]" });
     }
 }
 
@@ -2135,7 +2150,7 @@ fn try_json_kept<K: PageKind>(
     };
     let previous_len = writer.list.len();
     writer.list.clear();
-    let written = serde_json::to_writer(&mut writer, value);
+    let written = serde_json::to_writer(Writing(&mut writer), value);
     let refused = writer.refused;
     *taken = writer.list;
     // a refused write keeps the room it grew for the smaller answer written in
@@ -2174,7 +2189,7 @@ fn json_in_kept_room<K: PageKind>(
         refused: false,
     };
     writer.list.clear();
-    match serde_json::to_writer(&mut writer, value) {
+    match serde_json::to_writer(Writing(&mut writer), value) {
         Ok(()) if writer.refused => Err(OUT_OF_MEMORY.into()),
         Ok(()) => String::from_utf8(writer.list).map_err(err_to_str),
         Err(e) => Err(err_to_str(e)),

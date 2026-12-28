@@ -161,9 +161,19 @@ impl<'a, S> From<&'a [u8]> for NumberedWord<'a, S> {
     }
 }
 
-impl<S: play_scorer::Scores> serde::Serialize for NumberedWord<'_, S> {
+struct TileNumber(i8);
+
+impl serde::Serialize for TileNumber {
+    #[inline(always)]
     fn serialize<W: serde::Serializer>(&self, serializer: W) -> Result<W::Ok, W::Error> {
-        serializer.collect_seq(self.0.iter().map(|&x| S::number_of(x)))
+        serializer.serialize_i8(self.0)
+    }
+}
+
+impl<S: play_scorer::Scores> serde::Serialize for NumberedWord<'_, S> {
+    #[inline(always)]
+    fn serialize<W: serde::Serializer>(&self, serializer: W) -> Result<W::Ok, W::Error> {
+        serializer.collect_seq(self.0.iter().map(|&x| TileNumber(S::number_of(x))))
     }
 }
 
