@@ -67,9 +67,9 @@ where
             | commands::Sim::Remove(held)
             | commands::Sim::Pause(held)
             | commands::Sim::Resume(held) => self.sim_change(what, held)?,
-            commands::Sim::Show { n } => {
+            commands::Sim::Show { n, errors } => {
                 let mut out = self.out();
-                self.sim_show(*n, &mut out)?;
+                self.sim_show(*n, *errors, &mut out)?;
             }
             commands::Sim::Fresh { iterations } => self.sim_run(*iterations, true)?,
             commands::Sim::Against(held) => self.sim_against(held)?,
@@ -652,7 +652,7 @@ where
     // equity, the equity's spread and leaves parts, its objective (each a mean
     // and a standard deviation), its static equity, and each ply's score and
     // share of whole racks played
-    fn sim_show(&mut self, n: usize, out: &mut impl Write) -> error::Returns<()> {
+    fn sim_show(&mut self, n: usize, errors: bool, out: &mut impl Write) -> error::Returns<()> {
         let walk = self.walk_vocab()?;
         let (flipped, dim) = (self.flipped(), self.game_config.board_layout().dim());
         let snapshot = movegen::BoardSnapshot::new(
@@ -674,7 +674,11 @@ where
         self.listed_moves.clear();
         for (rank, c) in candidates.iter().take(n).enumerate() {
             let stat = |stats: &crate::stats::Stats| {
-                format!("{:.3} sd {:.3}", stats.mean(), stats.standard_deviation())
+                let (mean, sd) = (stats.mean(), stats.standard_deviation());
+                match errors && stats.count() > 0.0 {
+                    true => format!("{mean:.3} sd {sd:.3} se {:.3}", sd / stats.count().sqrt()),
+                    false => format!("{mean:.3} sd {sd:.3}"),
+                }
             };
             writeln!(
                 out,
