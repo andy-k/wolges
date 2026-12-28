@@ -1629,7 +1629,11 @@ where
             Some(tables) => tables,
             none => {
                 (self.game_config).supports(game_config::Op::Inference)?;
-                *none = Some(infer::InferTables::new(&self.game_config, &self.klv.1)?);
+                *none = Some(infer::InferTables::of::<K::Moves, _>(
+                    &self.game_config,
+                    &self.klv.1,
+                    self.memory.clone(),
+                )?);
                 return Ok(false);
             }
         };
@@ -1643,7 +1647,15 @@ where
                 inferring.at += 1;
                 continue;
             }
-            let rack = match inferring.at + 1 == position.made.len() {
+            let is_last = inferring.at + 1 == position.made.len();
+            // by rack, an inference reads nothing carried
+            if K::Moves::infers_by_rack() && !is_last {
+                inferring.put_back.clear();
+                inferring.known = true;
+                inferring.at += 1;
+                continue;
+            }
+            let rack = match is_last {
                 true => &position.state.players[watcher].rack,
                 false => &made.racks[watcher],
             };

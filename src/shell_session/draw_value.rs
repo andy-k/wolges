@@ -136,7 +136,12 @@ where
                 parts,
             )
         } else {
-            let tables = infer_tables_for(&mut self.infer_tables, &self.game_config, &self.klv)?;
+            let tables = infer_tables_for::<K::Moves>(
+                &mut self.infer_tables,
+                &self.game_config,
+                &self.klv,
+                &self.memory,
+            )?;
             infer::draw_value_best(
                 tables,
                 &mut held.room,
