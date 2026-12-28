@@ -5094,6 +5094,11 @@ impl<K: PageKind> Page<K> {
         let board_snapshot =
             &movegen::BoardSnapshot::new(&board_tiles, &sim.game_config, &vocab, &sim.klv.klv);
         let mut answer = Vec::with_capacity(held.len());
+        if matches!(change, sim::SimChange::Add | sim::SimChange::Pin)
+            && !sim.sim.room_for_plays(held.len())
+        {
+            return Err(OUT_OF_MEMORY.into());
+        }
         for held in &held {
             let (stream, was) = match sim.sim.find(held) {
                 Some((stream, state)) => (Some(stream), state.name()),
@@ -5214,6 +5219,9 @@ impl<K: PageKind> Page<K> {
                     let static_equity = (sim.sim)
                         .static_equity(&sim.game_config, &vocab, &sim.klv.klv, (play, score))
                         .map_err(wolges_err)?;
+                    if !sim.sim.room_for_plays(1) {
+                        return Err(OUT_OF_MEMORY.into());
+                    }
                     let stream = sim.sim.add(Some(id), (play, false, static_equity), pin);
                     by_id.insert(id, (stream, 1));
                 }
@@ -5895,7 +5903,7 @@ fn stopped_by(exact: bool, out_of_memory: bool) -> Option<&'static str> {
 // the solver's table between steps, with tiles in the bag the search so far
 // (one tile's, or two or more's), and the last answer
 struct Endgame<K: PageKind> {
-    start: Option<Box<EndgameStart<K>>>, // what its first steps have to make
+    start: Vec<EndgameStart<K>>, // none or one: what its first steps have to make
     shortlist: Option<Shared<K>>,
     priority: Option<std::sync::Arc<[movegen::Play]>>,
     game_config: std::sync::Arc<CachedRules<K>>,
@@ -6057,7 +6065,7 @@ impl<K: PageKind> Endgame<K> {
     // for the prune the lexicon's own graph stays, whatever the prune took let
     // go (the prune is for speed alone)
     fn start_on(&mut self, pause: Option<infer::Pause<'_>>) -> Result<bool, String> {
-        let Some(start) = &mut self.start else {
+        let Some(start) = self.start.last_mut() else {
             return Ok(true);
         };
         let built = match start.job.prune_on(pause)? {
@@ -6065,10 +6073,9 @@ impl<K: PageKind> Endgame<K> {
             prune::Pruned::Refused => false,
             prune::Pruned::Built => true,
         };
-        let Some(start) = self.start.take() else {
+        let Some(EndgameStart { job, warm }) = self.start.pop() else {
             return Ok(true);
         };
-        let EndgameStart { job, warm } = *start;
         let memory = job.memory.clone();
         let graph = built.then_some(job).map(PruneJob::graph);
         if let Some(graph) = graph.transpose()?.flatten() {
@@ -6089,7 +6096,7 @@ impl<K: PageKind> Endgame<K> {
         time: Option<std::time::Duration>,
         clock: endgame::Clock,
     ) -> Result<Option<Option<std::time::Duration>>, String> {
-        if self.start.is_none() {
+        if self.start.is_empty() {
             return Ok(Some(time));
         }
         let from = clock();
@@ -6469,7 +6476,7 @@ impl<K: PageKind> Endgame<K> {
             );
             let plays = solver.root_plays(self.turn, &mut self.root_moves);
             // one on the lexicon's own graph goes once another is made
-            self.solver = (self.start.is_none()).then(|| solver.into_kept());
+            self.solver = self.start.is_empty().then(|| solver.into_kept());
             self.root_plays = plays.map_err(wolges_err)?.ok_or(OUT_OF_MEMORY)?;
         }
         if !self.root_plays.contains(play) {
@@ -7151,7 +7158,7 @@ impl<K: PageKind> Page<K> {
                 let source = (endgames.live.get_mut(&from))
                     .ok_or_else(|| format!("warm_from: {}", no_endgame(from)))?;
                 let table = source.table.take();
-                let start = source.start.as_mut();
+                let start = source.start.last_mut();
                 (config, table.or_else(|| start?.warm.take()))
             }
             None => (std::sync::Arc::clone(&game_config), None),
@@ -7165,7 +7172,7 @@ impl<K: PageKind> Page<K> {
             let graph = EndgameGraph::Lexicon(std::sync::Arc::clone(&kwg), bits);
             let vocab = movegen::Vocab::bare(&kwg.kwg);
             let table = warm.map(|table| table.for_another_graph(&vocab));
-            (graph, table, None)
+            (graph, table, Vec::new())
         } else {
             let job = PruneJob::new(
                 (
@@ -7176,8 +7183,12 @@ impl<K: PageKind> Page<K> {
                 limit.clone(),
                 Vec::new(),
             )?;
-            let start = Box::new(EndgameStart { job, warm });
-            (EndgameGraph::of_lexicon(kwg), None, Some(start))
+            let mut start = Vec::new();
+            if start.try_reserve_exact(1).is_err() {
+                return Err(OUT_OF_MEMORY.into());
+            }
+            start.push(EndgameStart { job, warm });
+            (EndgameGraph::of_lexicon(kwg), None, start)
         };
         let kwg = std::sync::Arc::new(graph);
         let reserve = (req.reserve_mb.unwrap_or(0).saturating_mul(1 << 20))
@@ -13666,7 +13677,7 @@ mod tests {
             for handle in [pieces, warm] {
                 let starting = || {
                     let endgames = page().endgames.lock().unwrap();
-                    endgames.live[&handle].start.is_some()
+                    !endgames.live[&handle].start.is_empty()
                 };
                 assert!(starting());
                 let mut steps = 0;
