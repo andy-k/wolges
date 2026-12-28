@@ -14273,7 +14273,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
 
         let max_gen = params.max_gen;
 
-        let mut found_moves = K::from_vec(std::mem::take(&mut self.plays));
+        let mut found_moves = K::from_vec(std::mem::take(&mut self.plays), params.max_gen);
         let mut equity_predicate = equity_predicate;
         let threshold = std::cell::Cell::new(equity::Equity::NEG_INFINITY);
 
@@ -15520,7 +15520,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         );
 
         let mut selected = CappedMoves {
-            kept: K::from_vec(std::mem::take(&mut self.plays)),
+            kept: K::from_vec(std::mem::take(&mut self.plays), params.max_gen),
             predicate: equity_predicate,
             pair: other.map(|(_, pair)| pair),
             threshold: &threshold,
@@ -15807,7 +15807,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         }
 
         let mut selected = CappedMoves {
-            kept: K::from_vec(std::mem::take(&mut self.plays)),
+            kept: K::from_vec(std::mem::take(&mut self.plays), params.max_gen),
             predicate: equity_predicate,
             pair: other.map(|(_, pair)| pair),
             threshold: &threshold,
@@ -16369,19 +16369,18 @@ impl PairedHasty {
     }
 }
 
-// the moves a capped generation keeps: in a heap, the worst on top; or, for
-// the best one alone, in one slot, with no heap work. Either is made from the
-// generator's list, so its room is reused, and gives the moves back sorted
+// the moves a capped generation keeps: in a list, once it is full (it holds
+// max_gen) in a heap, the worst on top; or, for the best one alone, in one
+// slot, with no heap work. Either is made from the generator's list, so its
+// room is reused, and gives the moves back sorted
 trait Kept {
-    fn from_vec(plays: Vec<ValuedMove>) -> Self;
-    fn len(&self) -> usize;
-    #[inline(always)]
-    fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-    fn push(&mut self, candidate: ValuedMove) -> bool;
+    fn from_vec(plays: Vec<ValuedMove>, max_gen: usize) -> Self;
+    fn is_full(&self) -> bool;
+    fn is_empty(&self) -> bool;
+    fn push(&mut self, candidate: ValuedMove, max_gen: usize) -> bool;
     fn refused(&self) -> bool;
-    // the candidate in place of the worst kept, false if it is no better
+    // once it is full: the candidate in place of the worst kept, false if it
+    // is no better
     fn replace_worst(&mut self, candidate: ValuedMove) -> bool;
     fn worst_equity(&self) -> equity::Equity;
     fn into_sorted_vec(self) -> Vec<ValuedMove>;
@@ -16389,37 +16388,60 @@ trait Kept {
     fn into_vec(self) -> Vec<ValuedMove>;
 }
 
-struct KeptHeap(std::collections::BinaryHeap<ValuedMove>, bool);
+#[derive(Default)]
+struct KeptHeap {
+    list: Vec<ValuedMove>, // till it is full
+    heap: std::collections::BinaryHeap<ValuedMove>,
+    refused: bool,
+}
 
 impl Kept for KeptHeap {
     #[inline(always)]
-    fn from_vec(plays: Vec<ValuedMove>) -> Self {
-        Self(std::collections::BinaryHeap::from(plays), false)
+    fn from_vec(plays: Vec<ValuedMove>, max_gen: usize) -> Self {
+        if plays.len() < max_gen {
+            Self {
+                list: plays,
+                ..Default::default()
+            }
+        } else {
+            Self {
+                heap: plays.into(),
+                ..Default::default()
+            }
+        }
     }
 
     #[inline(always)]
-    fn len(&self) -> usize {
-        self.0.len()
+    fn is_full(&self) -> bool {
+        !self.heap.is_empty()
     }
 
     #[inline(always)]
-    fn push(&mut self, candidate: ValuedMove) -> bool {
-        if self.0.try_reserve(1).is_err() {
-            self.1 = true;
+    fn is_empty(&self) -> bool {
+        self.list.is_empty() && self.heap.is_empty()
+    }
+
+    #[inline(always)]
+    fn push(&mut self, candidate: ValuedMove, max_gen: usize) -> bool {
+        if self.list.try_reserve(1).is_err() {
+            self.refused = true;
             return false;
         }
-        self.0.push(candidate);
+        self.list.push(candidate);
+        if self.list.len() >= max_gen {
+            self.heap = std::mem::take(&mut self.list).into();
+        }
         true
     }
 
     #[inline(always)]
     fn refused(&self) -> bool {
-        self.1
+        self.refused
     }
 
     #[inline(always)]
     fn replace_worst(&mut self, candidate: ValuedMove) -> bool {
-        let mut worst = self.0.peek_mut().unwrap();
+        let mut worst = self.heap.peek_mut().unwrap();
         if candidate >= *worst {
             return false;
         }
@@ -16429,17 +16451,24 @@ impl Kept for KeptHeap {
 
     #[inline(always)]
     fn worst_equity(&self) -> equity::Equity {
-        self.0.peek().unwrap().equity
+        self.heap.peek().unwrap().equity
     }
 
     #[inline(always)]
-    fn into_sorted_vec(self) -> Vec<ValuedMove> {
-        self.0.into_sorted_vec()
+    fn into_sorted_vec(mut self) -> Vec<ValuedMove> {
+        if self.is_full() {
+            return self.heap.into_sorted_vec();
+        }
+        self.list.sort_unstable();
+        self.list
     }
 
     #[inline(always)]
     fn into_vec(self) -> Vec<ValuedMove> {
-        self.0.into_vec()
+        if self.is_full() {
+            return self.heap.into_vec();
+        }
+        self.list
     }
 }
 
@@ -16451,18 +16480,23 @@ struct KeptOne {
 
 impl Kept for KeptOne {
     #[inline(always)]
-    fn from_vec(mut plays: Vec<ValuedMove>) -> Self {
+    fn from_vec(mut plays: Vec<ValuedMove>, _: usize) -> Self {
         let best = plays.pop();
         Self { best, plays }
     }
 
     #[inline(always)]
-    fn len(&self) -> usize {
-        usize::from(self.best.is_some())
+    fn is_full(&self) -> bool {
+        self.best.is_some()
     }
 
     #[inline(always)]
-    fn push(&mut self, candidate: ValuedMove) -> bool {
+    fn is_empty(&self) -> bool {
+        self.best.is_none()
+    }
+
+    #[inline(always)]
+    fn push(&mut self, candidate: ValuedMove, _: usize) -> bool {
         debug_assert!(self.best.is_none());
         self.best = Some(candidate);
         true
@@ -16513,21 +16547,21 @@ fn push_kept<K: Kept, F: FnOnce() -> Play>(
     equity: equity::Equity,
     construct_play: F,
 ) {
-    if threshold.get() > equity && (found_moves.len() >= max_gen || found_moves.refused()) {
+    if threshold.get() > equity && (found_moves.is_full() || found_moves.refused()) {
         return;
     }
     let play = construct_play();
     if equity_pred.test(equity, &play) {
         let candidate = ValuedMove { equity, play };
-        if found_moves.len() >= max_gen {
+        if found_moves.is_full() {
             if !found_moves.replace_worst(candidate) {
                 return;
             }
-        } else if !found_moves.push(candidate) {
+        } else if !found_moves.push(candidate, max_gen) {
             threshold.set(equity::Equity::INFINITY);
             return;
         }
-        if found_moves.len() >= max_gen {
+        if found_moves.is_full() {
             threshold.set(found_moves.worst_equity());
         }
     }
