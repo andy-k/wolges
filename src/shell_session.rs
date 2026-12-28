@@ -2571,6 +2571,16 @@ where
             let text = text.strip_prefix("error: ").unwrap_or(&text);
             return Err(text.trim_end().to_string().into());
         }
+        // tiles that read -- are tiles, not the end of the flags
+        let mut tiles = Vec::new();
+        let words = match words.iter().position(|word| word == "--") {
+            Some(at) if self.readers.as_typed && (at == 1 || words[0] == "rack") => {
+                tiles.extend_from_slice(words);
+                tiles.insert(at, "--".into());
+                &tiles
+            }
+            _ => words,
+        };
         match commands::parse_with_runs(&mut commands, words, runs) {
             Ok(read) => Ok(Some(read)),
             Err(commands::Refused::Help(text)) => {
@@ -14709,6 +14719,30 @@ pub mod tests {
         // the encoding declared on a line so ended counts too
         let bytes = text.replace('\n', "\r").into_bytes();
         assert_eq!(gcg_decode(&bytes).unwrap(), text.replace('\n', "\r"));
+    }
+
+    #[test]
+    #[inline]
+    fn two_dashes_are_two_tiles_where_a_tile_is_a_dash() {
+        let dashed = || session_of(|rules| rules.alphabet = crate::alphabet::tests::dashed());
+        let mut first = dashed();
+        run(&mut first, "new 5").unwrap();
+        run(&mut first, "player 1 given").unwrap();
+        for (typed, held) in [
+            ("--", "[-][-]"),
+            ("---", "[-][-][-]"),
+            ("-", ""),
+            ("[-]", "[-]"),
+        ] {
+            run(&mut first, &format!("rack 1 {typed}")).unwrap();
+            let line = first.cgp_text().unwrap();
+            assert!(line.contains(&format!(" {held}/")), "{typed}: {line}");
+        }
+        let mut second = dashed();
+        let text = "#player1 a A\n#player2 b B\n>a: --A - +0 0\n>b: -- - +0 0\n";
+        second.load_moves(&mut gcg_moves(text).unwrap()).unwrap();
+        let text = second.gcg_text().unwrap();
+        assert!(text.contains("\n>b: [-][-]"), "{text}");
     }
 
     #[test]
