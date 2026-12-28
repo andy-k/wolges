@@ -12181,6 +12181,13 @@ pub enum PoolPass<'f> {
     Through((i8, i8), usize),
 }
 
+// how a list ended (Moves::gen_raw_lanes_until)
+pub enum Listed {
+    Whole,
+    Refused, // cut short by the memory limit
+    LeftOff,
+}
+
 // what a search takes of a game's move generator. A lane's plays depend on
 // its tiles and each empty square's run across it alone; each play is listed
 // once; of equal equities the smaller play is kept
@@ -12223,6 +12230,23 @@ pub trait Moves: Sized + Send + 'static {
         lanes: (u128, u128),
         limit: Option<HeldBytes>,
     ) -> error::Returns<bool>;
+
+    // the same, a list left off once stop answers true, to go on with where
+    // the same is asked for again; a game may list it whole all the same
+    #[inline(always)]
+    fn gen_raw_lanes_until<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        run_letter_bits: Option<&[u64]>,
+        board_snapshot: &BoardSnapshot<'_, N, L>,
+        rack: &[u8],
+        lanes: (u128, u128),
+        limit: Option<HeldBytes>,
+        _stop: impl Fn() -> bool,
+    ) -> error::Returns<Listed> {
+        let cut =
+            self.gen_raw_lanes::<LEAN, N, L>(run_letter_bits, board_snapshot, rack, lanes, limit)?;
+        Ok(if cut { Listed::Refused } else { Listed::Whole })
+    }
 
     // the same, every lane, with the exchanges
     fn gen_raw_all<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
