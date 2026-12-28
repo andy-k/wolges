@@ -97,7 +97,9 @@ impl WinPctAccumulator {
         // each field written into the one buffer, and then out
         let mut field = Vec::new();
         for ((bag, my, opp), hist) in self.rows() {
-            let total: u64 = hist.iter().map(|&(_, _, count)| count).sum();
+            let total = (hist.iter())
+                .try_fold(0u64, |sum, &(_, _, count)| sum.checked_add(count))
+                .ok_or_else(|| format!("win_pct: key ({bag},{my},{opp}) count overflows"))?;
             for value in [u64::from(bag), u64::from(my), u64::from(opp), total] {
                 field.clear();
                 write!(field, "{value}")?;
@@ -278,7 +280,7 @@ pub fn win_prob(
         }
     }
     Ok((
-        crate::simmer::win_prob_unfinished(spread, bag + my + opp),
+        crate::simmer::win_prob_unfinished(spread, bag.saturating_add(my).saturating_add(opp)),
         false,
     ))
 }
