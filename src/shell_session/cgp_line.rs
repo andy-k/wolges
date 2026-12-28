@@ -177,7 +177,10 @@ impl Session {
         seed: super::GameSeed,
     ) -> error::Returns<()> {
         let game_config = &self.game_config.clone();
-        let (alphabet, dim) = (game_config.alphabet(), game_config.board_layout().dim());
+        let (alphabet, dim) = (
+            game_config.alphabet().recorded(),
+            game_config.board_layout().dim(),
+        );
         let players = self.players.len();
         let mut board = read.board.clone();
         let mut scores = read.scores.clone();
@@ -289,7 +292,10 @@ impl Session {
     pub(super) fn cgp_text(&self) -> error::Returns<String> {
         let game = self.game.as_ref().ok_or("no game: new first")?;
         let game_config = &self.game_config.clone();
-        let (alphabet, dim) = (game_config.alphabet(), game_config.board_layout().dim());
+        let (alphabet, dim) = (
+            game_config.alphabet().recorded(),
+            game_config.board_layout().dim(),
+        );
         let state = &self.state;
         let players = state.players.len();
         let order = (0..players)

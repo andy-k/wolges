@@ -998,10 +998,12 @@ struct Listed {
     exchanges: i16,
 }
 
-// the readers of a play's tiles and an exchange's, of the rules' alphabet
+// the readers of a play's tiles and an exchange's, of the rules' alphabet, and
+// whether it reads them as typed
 struct Readers {
     plays: alphabet::AlphabetReader,
     racks: alphabet::AlphabetReader,
+    as_typed: bool,
 }
 
 impl Readers {
@@ -1010,6 +1012,7 @@ impl Readers {
         Self {
             plays: alphabet::AlphabetReader::new_for_plays(game_config.alphabet()),
             racks: alphabet::AlphabetReader::new_for_racks(game_config.alphabet()),
+            as_typed: game_config.alphabet().reads_as_typed(),
         }
     }
 
@@ -1018,6 +1021,9 @@ impl Readers {
     // other letters are real tiles where none of them is a capital, else as
     // typed (a small one a blank)
     fn typed_word(&self, word: &str) -> String {
+        if self.as_typed {
+            return word.to_string();
+        }
         // each piece of the word, and whether it is a blank marked so
         let mut pieces = Vec::<(&str, bool)>::new();
         let mut rest = word;
@@ -1064,6 +1070,9 @@ impl Readers {
     // tiles typed as a rack (rack, known, unseen, kept) or an exchange, read
     // into v: letters of either case real tiles, ? or / a blank
     fn typed_tiles(&self, tiles: &str, v: &mut Vec<u8>) -> error::Returns<()> {
+        if self.as_typed {
+            return self.racks.set_word(tiles, v);
+        }
         self.racks
             .set_word(&tiles.replace('/', "?").to_uppercase(), v)
     }
@@ -1403,7 +1412,7 @@ impl std::fmt::Display for KeptText<'_> {
         let mut tally = [0u8; 64];
         let tally = &mut tally[..self.alphabet.len() as usize];
         let mut skipped = [0u8; 64];
-        let mut kept = 0;
+        let mut kept = None;
         for &tile in self.rack {
             let at = tile as usize;
             if skipped.get(at) < taken.get(at) {
@@ -1413,11 +1422,17 @@ impl std::fmt::Display for KeptText<'_> {
             if let Some(count) = tally.get_mut(at) {
                 *count = count.saturating_add(1);
             }
-            f.write_str(self.alphabet.of_rack(tile).ok_or(std::fmt::Error)?)?;
-            kept += 1;
+            let label = self.alphabet.of_rack(tile).ok_or(std::fmt::Error)?;
+            match kept.replace("") {
+                None if label == "-" => kept = Some(label),
+                Some("-") => write!(f, "-{label}")?,
+                _ => f.write_str(label)?,
+            }
         }
-        if kept == 0 {
-            f.write_str("-")?;
+        match kept {
+            None => f.write_str("-")?,
+            Some("-") => f.write_str("[-]")?,
+            Some(_) => {}
         }
         write!(
             f,
@@ -5994,8 +6009,18 @@ impl Session {
                 return Err("no such command, help for the commands".into());
             }
         };
-        self.log
-            .push(if logged.is_empty() { line } else { &logged });
+        match (logged.is_empty(), command) {
+            (false, _) => self.log.push(&logged),
+            (
+                true,
+                Command::Move(
+                    commands::MoveCommand::Rack { .. }
+                    | commands::MoveCommand::Play { .. }
+                    | commands::MoveCommand::Challenge { .. },
+                ),
+            ) => (self.log).push(&self.game_config.alphabet().as_written(line)),
+            (true, _) => self.log.push(line),
+        }
         // a change ends the analysis of the position before it: the sim, and
         // the endgame's solves kept to go on with; the moves of the side to
         // move are listed, if its rack is now known (kibitz)
@@ -9137,11 +9162,11 @@ impl Session {
     // rack, or that a challenge lost the game.
     fn gcg_text(&self) -> error::Returns<String> {
         let game = self.game.as_ref().ok_or("no game: new first")?;
-        let alphabet = self.game_config.alphabet();
+        let alphabet = self.game_config.alphabet().recorded();
         let mut text = String::from("#character-encoding UTF-8\n");
         // GCG has no board to start from: a position's, as notes
         if let Some(position) = &game.position {
-            position.write_notes(&self.game_config, &mut text)?;
+            position.write_notes((&self.game_config, alphabet), &mut text)?;
         }
         let mut nicknames = Vec::<String>::new();
         for player in 0..self.players.len() {
@@ -9205,7 +9230,12 @@ impl Session {
                 }
             };
             let held_tiles = &board.players[mover].rack;
-            let rack = rack_text(&self.game_config, turn.given, held_tiles, held_tiles);
+            let rack = rack_text(
+                (&self.game_config, alphabet),
+                turn.given,
+                held_tiles,
+                held_tiles,
+            );
             let before = board.players[mover].score.descaled().raw();
             let mut totals = (board.players.iter())
                 .map(|player| player.score.descaled().raw())
@@ -9235,8 +9265,13 @@ impl Session {
             replay.play_turn(&self.game_config, &mut rng, turn)?;
             final_scores = replay.end_of_turn(&self.game_config, turn, held)?;
             let after_rack = &replay.state.players[mover].rack;
-            let after_rack = rack_text(&self.game_config, turn.given, after_rack, after_rack);
-            let left = rack_text(&self.game_config, turn.given, &left, &left);
+            let after_rack = rack_text(
+                (&self.game_config, alphabet),
+                turn.given,
+                after_rack,
+                after_rack,
+            );
+            let left = rack_text((&self.game_config, alphabet), turn.given, &left, &left);
             let taken_back = turn.after.len() - turn.since_withdrawn().len();
             let mut total = before + scored;
             for (k, after) in turn.after.iter().enumerate() {
@@ -9283,7 +9318,12 @@ impl Session {
                             Some(given) if *player != mover => given,
                             _ => &replay.state.players[*player].rack,
                         };
-                        let held = rack_text(&self.game_config, replay.given[*player], held, held);
+                        let held = rack_text(
+                            (&self.game_config, alphabet),
+                            replay.given[*player],
+                            held,
+                            held,
+                        );
                         text.push_str(&format!(
                             ">{}: {} (penalty) {:+} {}\n",
                             nicknames[*player], held, -points, *left_to
@@ -9303,7 +9343,7 @@ impl Session {
                 for (at, player) in self.state.players.iter().enumerate() {
                     if !player.rack.is_empty() {
                         let (given, rack) = (self.racks_given[at], &player.rack);
-                        let rack = rack_text(&self.game_config, given, rack, rack);
+                        let rack = rack_text((&self.game_config, alphabet), given, rack, rack);
                         text.push_str(&format!("#rack{} {rack}\n", at + 1));
                     }
                 }
@@ -9348,7 +9388,7 @@ impl Session {
                     let (given, held) =
                         (self.racks_given[player], &self.state.players[player].rack);
                     (
-                        rack_text(&self.game_config, given, held, held).to_string(),
+                        rack_text((&self.game_config, alphabet), given, held, held).to_string(),
                         self.state.players[player].score.descaled().raw() - spent,
                     )
                 }
@@ -9587,7 +9627,17 @@ impl Session {
         match play {
             movegen::Play::Exchange { tiles } if tiles.is_empty() => text.push_str("pass"),
             movegen::Play::Exchange { tiles } => {
+                let at = text.len();
                 write!(text, "exch {}", self.game_config.alphabet().fmt_rack(tiles))?;
+                // exch N is N tiles no one saw
+                if text[at + "exch ".len()..]
+                    .bytes()
+                    .all(|b| b.is_ascii_digit())
+                {
+                    text.truncate(at);
+                    let alphabet = self.game_config.alphabet().recorded();
+                    write!(text, "exch {}", alphabet.fmt_rack(tiles))?;
+                }
             }
             movegen::Play::Place { .. } => {
                 let at = text.len();
@@ -10824,12 +10874,11 @@ fn on_line(line_number: usize, what: impl std::fmt::Display) -> String {
 // a rack as GCG writes it: its tiles, or for a player given, the known tiles
 // and an _ for each of the rest of a full rack (none past full)
 fn rack_text(
-    game_config: &game_config::GameConfig,
+    (game_config, alphabet): (&game_config::GameConfig, &alphabet::Alphabet),
     given: bool,
     known: &[u8],
     held: &[u8],
 ) -> String {
-    let alphabet = game_config.alphabet();
     if !given {
         return alphabet.fmt_rack(held).to_string();
     }
