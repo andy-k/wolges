@@ -4,6 +4,20 @@ use super::{
     equity, error, game_config, game_state, jumbled_woadwage, kwg, move_filter, movegen, woadwage,
 };
 
+// why validate_play refuses a move that the rules forbid but a game can hold
+pub const TOO_FEW_TO_EXCHANGE: &str = "not enough tiles to allow exchanges";
+pub const NO_EXCHANGES_LEFT: &str = "no exchanges left for this player";
+pub const TOO_SHORT: &str = "word is too short";
+pub const OFF_THE_STAR: &str = "word does not cover starting square";
+pub const DETACHED: &str = "word is detached from existing tiles";
+pub const RULED_OUT: [&str; 5] = [
+    TOO_FEW_TO_EXCHANGE,
+    NO_EXCHANGES_LEFT,
+    TOO_SHORT,
+    OFF_THE_STAR,
+    DETACHED,
+];
+
 pub struct PlayScorer {
     rack_tally: Vec<u8>,
     word_iter: move_filter::LimitedVocabChecker,
@@ -153,7 +167,7 @@ impl PlayScorer {
                 if tiles.is_empty() {
                     return Ok(None);
                 } else if !game_config.bag_allows_exchange(game_state.bag.len()) {
-                    return_error!("not enough tiles to allow exchanges".into());
+                    return Err(TOO_FEW_TO_EXCHANGE.into());
                 } else if tiles.len() > game_state.bag.len() {
                     // the tiles thrown back are drawn for first, so the bag
                     // must hold as many (the generator offers no more)
@@ -161,7 +175,7 @@ impl PlayScorer {
                 } else if game_state.current_player().num_exchanges
                     >= game_config.exchanges_allowed_per_player()
                 {
-                    return_error!("no exchanges left for this player".into());
+                    return Err(NO_EXCHANGES_LEFT.into());
                 }
 
                 let alphabet = game_config.alphabet();
@@ -287,7 +301,7 @@ impl PlayScorer {
                 // board can hold, so a move failing only these is one a game
                 // can still show
                 if word_len < 2 {
-                    return_error!("word is too short".into());
+                    return Err(TOO_SHORT.into());
                 }
 
                 if !game_state.board_tiles.iter().any(|&tile| tile != 0) {
@@ -302,10 +316,10 @@ impl PlayScorer {
                             *idx <= star_idx && star_idx < end_idx_exclusive as i8
                         }
                     } {
-                        return_error!("word does not cover starting square".into());
+                        return Err(OFF_THE_STAR.into());
                     }
                 } else if !attaches_to_existing_tile {
-                    return_error!("word is detached from existing tiles".into());
+                    return Err(DETACHED.into());
                 }
 
                 if num_played == 1
