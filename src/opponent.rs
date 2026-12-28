@@ -154,7 +154,8 @@ pub fn opponent_leaves(
     }
     let leaves = &inferred.leaves;
     let mut left = vec![0u8; unseen.len()];
-    for i in 0..leaves.len() {
+    let known_to_fit = leaves.are_drawn_from(unseen, opponent_rack);
+    for i in 0..if known_to_fit { 0 } else { leaves.len() } {
         let leave = leaves.leave(i);
         if leave.len() > opponent_rack {
             return_error!(format!(

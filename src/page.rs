@@ -2399,10 +2399,13 @@ impl<K: PageKind> InferJob<K> {
 
     fn told(
         &self,
-        made: inferred::Inferred,
+        mut made: inferred::Inferred,
         read_for: (Vec<u8>, usize),
         stopped: Option<&'static str>,
     ) -> (Inferred, InferAnswer) {
+        if let Some(leaves) = std::sync::Arc::get_mut(&mut made.leaves) {
+            leaves.say_drawn_from(read_for.0.clone(), read_for.1);
+        }
         let leaves = (self.likeliest.iter())
             .map(|&i| WeightedLeave {
                 tiles: made.leaves.leave(i as usize).to_vec(),
