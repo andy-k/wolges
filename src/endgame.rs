@@ -13027,6 +13027,7 @@ fn reply_items(
     let (mut s, mut under_way) = match *laid {
         Some((laid_class, s, under_way)) if laid_class == class => (s, under_way),
         _ => {
+            *laid = None;
             *count = 0;
             let size = std::mem::size_of::<ReplyItem>();
             let fits = (limits.memory.as_ref()).map_or(usize::MAX, |memory| memory.room() / size);
@@ -26714,6 +26715,63 @@ mod tests {
                 egs.peg_line(&mut progress, &play, &[1, 8], &none),
                 Ok(Ok(_))
             ));
+        }
+    }
+
+    // under a reply model a play's line is the same after one of a play that
+    // draws another number of tiles was stopped at once
+    #[test]
+    fn a_stopped_line_leaves_the_lines_of_other_draws() {
+        let gc = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
+        );
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
+        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
+        let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+        let mut board = empty_board();
+        put_word(&mut board, 7, 6, &[1, 20]); // AT
+        let mut unseen_tally = vec![0u8; gc.alphabet().len() as usize];
+        for tile in [1, 8, 20] {
+            unseen_tally[tile] += 1; // A H T
+        }
+        for model in [super::PegModel::Adversarial, super::PegModel::Cooperative] {
+            let mut position =
+                bag_position(&board, &[2, 5, 19], &unseen_tally, 2, equity::Equity::ZERO);
+            position.model = model;
+            let choices = super::PegBagChoices {
+                part: (0, 1),
+                estimates: false,
+                cuts: false,
+                mover_unknown: 0,
+                roots: super::PegBagRoots::Every,
+            };
+            let mut progress = super::PegBagProgress::new(&gc, position, choices).unwrap();
+            let none = super::Limits::NONE;
+            let result = (egs.resume_peg(&mut progress, &none, 1, &[])).unwrap();
+            let plays = result.unwrap().moves.into_iter().map(|valued| valued.play);
+            let plays = plays.collect::<Vec<_>>();
+            let of = |class: usize| plays.iter().find(|play| progress.draw_class(play) == class);
+            let (one, none_drawn) = (of(1).unwrap().clone(), of(0).unwrap().clone());
+            let line = |egs: &mut EndgameSolver<'_, kwg::Node24, kwg::Node24>,
+                        progress: &mut super::PegBagProgress,
+                        play: &movegen::Play,
+                        limits: &super::Limits| {
+                (egs.peg_line(progress, play, &[1, 8], limits).unwrap().ok())
+                    .map(|line| (line.plays, line.gained, line.outcome))
+            };
+            let before = line(&mut egs, &mut progress, &one, &none);
+            assert!(before.is_some());
+            let at_once = super::Limits {
+                time: Some(std::time::Duration::ZERO),
+                states: None,
+                memory: None,
+                clock: None,
+                stop: None,
+            };
+            assert!(line(&mut egs, &mut progress, &none_drawn, &at_once).is_none());
+            assert!(line(&mut egs, &mut progress, &one, &none) == before);
         }
     }
 
