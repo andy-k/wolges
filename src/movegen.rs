@@ -895,6 +895,8 @@ struct WorkingBuffer<G: LaneBits, const BAG_TERM: bool, S: BoardStore> {
     anagrams_fit_config: bool,
     is_census: bool,
     no_leaves: bool,
+    // a play ranks by its score alone, the bag empty or not
+    by_score: bool,
     room: endgame::Room, // the request's limit, and any growth it refused
 }
 
@@ -1001,6 +1003,7 @@ impl<G: LaneBits, const BAG_TERM: bool, S: BoardStore> Clone for WorkingBuffer<G
             rack_tally_shadowr: self.rack_tally_shadowr,
             is_census: self.is_census,
             no_leaves: self.no_leaves,
+            by_score: self.by_score,
             anagrams_fit_config: self.anagrams_fit_config,
             room: self.room.copied(),
         }
@@ -1114,6 +1117,7 @@ impl<G: LaneBits, const BAG_TERM: bool, S: BoardStore> Clone for WorkingBuffer<G
             .clone_from(&source.rack_tally_shadowr);
         self.is_census = source.is_census;
         self.no_leaves = source.no_leaves;
+        self.by_score = source.by_score;
         self.anagrams_fit_config = source.anagrams_fit_config;
     }
 }
@@ -1263,6 +1267,7 @@ impl<G: LaneBits, const BAG_TERM: bool, S: BoardStore> WorkingBuffer<G, BAG_TERM
             rack_tally_shadowr: [0u8; MAX_ALPHABET_LEN],
             is_census: false,
             no_leaves: false,
+            by_score: false,
             anagrams_fit_config: false,
             room,
         }
@@ -1427,6 +1432,9 @@ impl<G: LaneBits, const BAG_TERM: bool, S: BoardStore> WorkingBuffer<G, BAG_TERM
         self.rcs_pending_rows |= dirty_rows;
         self.rcs_pending_cols |= dirty_cols;
         self.num_tiles_in_bag = bag_count_wide(board_snapshot.game_config, self.num_tiles_on_board);
+        if self.by_score {
+            self.num_tiles_in_bag = self.num_tiles_in_bag.max(1);
+        }
         let play_out_bonus = if self.num_tiles_in_bag <= 0 {
             2 * ((0u8..)
                 .zip(self.rack_tally.iter().take(alphabet.len() as usize))
@@ -14541,6 +14549,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         };
         let walk = self.working_buffer.jumbled.walk;
         self.working_buffer.jumbled.walk = JUMBLED_ONCE_PER_RACK_TILES;
+        self.working_buffer.by_score = true;
         self.gen_sheet_impl(
             &params,
             PlacePredicate::Dyn(&mut |down, lane, idx, word: &[u8], score: equity::Equity| {
@@ -14554,6 +14563,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             EquityPredicate::AcceptAll,
             false,
         );
+        self.working_buffer.by_score = false;
         self.working_buffer.jumbled.walk = walk;
         self.working_buffer.pool.walked = walked;
         self.plays.clear();
@@ -14606,6 +14616,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         self.working_buffer.jumbled.window = window;
         self.working_buffer.jumbled.seen = 0;
         self.working_buffer.jumbled.floor = floor.0;
+        self.working_buffer.by_score = true;
         self.gen_sheet_impl(
             &params,
             PlacePredicate::Dyn(&mut |down, lane, idx, word: &[u8], score: equity::Equity| {
@@ -14619,6 +14630,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             EquityPredicate::AcceptAll,
             false,
         );
+        self.working_buffer.by_score = false;
         let seen = self.working_buffer.jumbled.seen;
         self.working_buffer.jumbled.floor = i32::MIN;
         self.working_buffer.jumbled.window = 0..u64::MAX;

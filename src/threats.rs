@@ -2474,6 +2474,48 @@ mod tests {
 
     // a step whose stop is set walks a lane and weighs nothing; the next, its
     // stop clear, goes on to the answer once gives
+    // the bag empty, the opponent holding every tile unseen, 1 to 7 of them:
+    // as many of the plays as asked for, the best first, as all listed say
+    #[test]
+    fn threats_list_as_many_plays_as_asked_once_the_bag_is_empty() {
+        for game_config in [
+            game_config::make_english_game_config(),
+            game_config::make_woadwage_english_game_config(),
+            game_config::make_jumbled_english_game_config(),
+            game_config::make_jumbled_woadwage_english_game_config(),
+        ] {
+            for held in 1..=7 {
+                let unseen = [S, E, 0, T, B, S, D];
+                let rack = [&unseen[held..], &[0]].concat();
+                let asked = Asked::under(game_config.clone(), &unseen[..held], &rack);
+                let listed = |count| {
+                    let mut threats = asked.threats(nothing_known(), count, 0).unwrap();
+                    asked.with_tables(|tables| {
+                        let answer = threats.once(tables, (None, None), &|| 0.0).unwrap();
+                        let mut plays = (answer.plays.iter())
+                            .map(|play| {
+                                let place = (play.down, play.lane, play.idx, play.word.to_vec());
+                                (std::cmp::Reverse(play.score.raw()), place)
+                            })
+                            .collect::<Vec<_>>();
+                        assert!(plays.is_sorted());
+                        plays.truncate(count.unwrap_or(usize::MAX));
+                        plays
+                    })
+                };
+                let all = listed(None);
+                assert!(!all.is_empty());
+                for count in 1..=all.len() + 1 {
+                    assert_eq!(
+                        listed(Some(count)),
+                        all[..count.min(all.len())],
+                        "{held} held"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn threats_step_stops_once_its_flag_is_set() {
         let asked = Asked::new(&[S, S, B, D, F, G, H, I, J], &[0, 0, I, I, I, I, I]);
