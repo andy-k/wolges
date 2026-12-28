@@ -7958,11 +7958,18 @@ where
             &work_buffer.stop_limit,
         );
         const PART: usize = 1 << 12;
-        for (part, orders) in work_buffer.orders[ply].chunks(PART).enumerate() {
+        // all at once where nothing can stop it
+        let most = if stop.is_some() { PART } else { usize::MAX };
+        // a cutoff ends it, and of a root's moves only the first is read
+        'reading: for (part, orders) in work_buffer.orders[ply].chunks(most).enumerate() {
             if part != 0 && stop.as_ref().is_some_and(|stop| stop()) {
                 break;
             }
-            for (i, &ordered) in (part * PART..).zip(orders) {
+            for (i, &ordered) in orders.iter().enumerate() {
+                let leads = part == 0 && i == 0;
+                if frame.root && !leads {
+                    break 'reading;
+                }
                 let found = ordered_play_index(ordered);
                 let candidate = &self.work_buffer.lists[ply][found];
                 if candidate.plays_out {
@@ -7978,23 +7985,23 @@ where
                     continue;
                 };
                 let value = candidate.valuation.finite_sub(entry.value);
-                if entry.bound != Bound::Lower
-                    && value >= beta
-                    && cutoff.is_none()
-                    && (!frame.root || i == 0)
-                {
-                    cutoff = Some((Some(found), value, entry.depth == COMPLETE));
-                }
-                if i == 0
+                if leads
                     && (entry.bound == Bound::Exact
                         || entry.bound == Bound::Lower && value <= alpha)
                 {
                     first = Some((candidate.index, value, entry.depth == COMPLETE));
                 }
+                if entry.bound != Bound::Lower && value >= beta {
+                    cutoff = Some((Some(found), value, entry.depth == COMPLETE));
+                    break 'reading;
+                }
             }
         }
         drop(stop);
-        if self.allows_pass(frame.root) && !self.pass_ends_the_line(scoreless.clone()) {
+        if cutoff.is_none()
+            && self.allows_pass(frame.root)
+            && !self.pass_ends_the_line(scoreless.clone())
+        {
             let forced = self.work_buffer.lists[ply].is_empty();
             let child_depth = depth - i8::from(!forced);
             if let Some(entry) = self
@@ -8004,7 +8011,6 @@ where
                 && entry.depth >= child_depth
                 && entry.bound != Bound::Lower
                 && -entry.value >= beta
-                && cutoff.is_none()
                 && (!frame.root || forced)
             {
                 cutoff = Some((None, -entry.value, entry.depth == COMPLETE));
