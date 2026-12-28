@@ -437,7 +437,7 @@ mod tests {
         let standard = said_to(&mut session, &said, "gen 5");
         run(&mut session, "coordinates flipped").unwrap();
         let flipped = said_to(&mut session, &said, "gen 5");
-        assert_eq!(standard.lines().count(), 5);
+        assert_eq!(standard.lines().count(), 6);
         let mut traded_any = false;
         for (standard, flipped) in standard.lines().zip(flipped.lines()) {
             let standard = standard.split_whitespace().collect::<Vec<_>>();
@@ -454,7 +454,7 @@ mod tests {
         // the list shown flipped plays by number as typed standard
         let first = flipped
             .lines()
-            .next()
+            .nth(1)
             .unwrap()
             .split_whitespace()
             .collect::<Vec<_>>();
