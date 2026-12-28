@@ -349,6 +349,9 @@ impl DrawValueRoom {
                     let Some(value) = value_of(rack)? else {
                         return Ok(false);
                     };
+                    values.try_reserve(1)?;
+                    draws.try_reserve(draw.len())?;
+                    weights.try_reserve(1)?;
                     values.push(value);
                     draws.extend_from_slice(draw);
                     weights.push(match (w.clone(), all.clone()) {

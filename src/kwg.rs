@@ -1,6 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{error, infer::Pause, infer::paused_after, klv};
+use super::{endgame, error, infer::Pause, infer::paused_after, klv};
 
 pub trait Node: Copy + Send + Sync {
     fn new(v: u32) -> Self;
@@ -186,11 +186,25 @@ impl RunLetters<'_> {
 
     // the run letters, if they are of this graph's nodes
     #[inline(always)]
-    pub fn of<N: Node>(&self, kwg: &Kwg<N>) -> error::Returns<Option<&std::sync::Arc<[u64]>>> {
+    pub fn of<N: Node>(&self, kwg: &Kwg<N>) -> error::Returns<Option<&SharedBits>> {
         if self.bits.nodes != kwg.0.as_ptr().addr() {
             return Err("the run letters are of another graph".into());
         }
         Ok(self.bits.bits.as_ref())
+    }
+}
+
+// a word a node, shared: a list, as room for a shared slice cannot be asked
+// for but only taken
+#[derive(Clone, Debug, PartialEq)]
+pub struct SharedBits(std::sync::Arc<Vec<u64>>);
+
+impl std::ops::Deref for SharedBits {
+    type Target = [u64];
+
+    #[inline(always)]
+    fn deref(&self) -> &[u64] {
+        &self.0
     }
 }
 
@@ -199,16 +213,16 @@ impl RunLetters<'_> {
 // of their own graph (RunBits::of)
 #[derive(Clone)]
 pub struct RunBits {
-    bits: Option<std::sync::Arc<[u64]>>,
+    bits: Option<SharedBits>,
     nodes: usize,
 }
 
 impl RunBits {
     // the bytes run letters of a graph of this many nodes hold: a word a node,
-    // and the shared count's two words before them
+    // and the shared count's two words with the list's three
     #[inline(always)]
     pub fn bytes_for(nodes: usize) -> usize {
-        nodes * std::mem::size_of::<u64>() + 2 * std::mem::size_of::<usize>()
+        nodes * std::mem::size_of::<u64>() + 5 * std::mem::size_of::<usize>()
     }
 
     // the run letters themselves, for their holder
@@ -342,6 +356,36 @@ pub(crate) struct Counting {
 // the bytes a table is read by at a time
 pub(crate) const PIECE: usize = if cfg!(test) { 64 } else { 1 << 14 };
 
+// as Vec::with_capacity, but none where there is no room: asked of the
+// allocator itself, as after a try_reserve each push is slower
+#[inline(always)]
+pub(crate) fn with_room<T>(len: usize) -> Option<Vec<T>> {
+    let layout = std::alloc::Layout::array::<T>(len).ok()?;
+    if layout.size() == 0 {
+        return Some(Vec::new());
+    }
+    // SAFETY: the layout is not of no bytes
+    let at = std::ptr::NonNull::new(unsafe { std::alloc::alloc(layout) })?.cast::<T>();
+    // SAFETY: the global allocator gave this room with the layout of a Vec of
+    // this capacity, none of it is read yet, and nothing else holds it
+    Some(unsafe { Vec::from_raw_parts(at.as_ptr(), 0, len) })
+}
+
+// as vec![0; len], whose bytes the allocator may have zeroed already, but none
+// where it has no room for them
+#[inline(always)]
+pub(crate) fn zeros(len: usize) -> Option<Vec<u8>> {
+    let layout = std::alloc::Layout::array::<u8>(len).ok()?;
+    if len == 0 {
+        return Some(Vec::new());
+    }
+    // SAFETY: the layout is not of no bytes
+    let at = std::ptr::NonNull::new(unsafe { std::alloc::alloc_zeroed(layout) })?;
+    // SAFETY: the global allocator gave these len bytes, each a 0, with the
+    // layout of a Vec of len bytes, and nothing else holds them
+    Some(unsafe { Vec::from_raw_parts(at.as_ptr(), len, len) })
+}
+
 fn not_whole_nodes(len: usize) -> error::BoxAnyError {
     format!(
         "a word graph of {len} {} is not whole nodes",
@@ -397,8 +441,8 @@ impl<N: Node> Kwg<N> {
         if kwg_len == 0 || !len.is_multiple_of(4) {
             return Err(not_whole_nodes(len));
         }
-        let mut elts = Vec::with_capacity(kwg_len.max(2));
-        let mut buf = vec![0u8; piece_len.min(len)];
+        let mut elts = with_room(kwg_len.max(2)).ok_or(endgame::Refused)?;
+        let mut buf = zeros(piece_len.min(len)).ok_or(endgame::Refused)?;
         let mut at = 0;
         while at < len {
             let piece = &mut buf[..piece_len.min(len - at)];
@@ -412,8 +456,7 @@ impl<N: Node> Kwg<N> {
         Ok(Kwg(elts))
     }
 
-    // the checks from_pieces makes of a graph's nodes once they are read, and
-    // the copy an empty lexicon's dawg node gets
+    // check_nodes, the largest arc not yet known
     #[inline(always)]
     fn finish_nodes(elts: &mut Vec<N>) -> error::Returns<()> {
         // the largest arc, found in one pass with no early exit
@@ -421,6 +464,8 @@ impl<N: Node> Kwg<N> {
         Self::check_nodes(elts, max_arc_index)
     }
 
+    // the checks from_pieces makes of a graph's nodes once they are read, and
+    // the copy an empty lexicon's dawg node gets
     #[inline(always)]
     fn check_nodes(elts: &mut Vec<N>, max_arc_index: i32) -> error::Returns<()> {
         let kwg_len = elts.len();
@@ -650,7 +695,9 @@ impl<N: Node> Kwg<N> {
 
     #[inline(always)]
     pub fn count_words_alloc(&self) -> error::Returns<Box<[u32]>> {
-        let mut word_counts = vec![0u32; self.0.len()];
+        let mut word_counts = Vec::new();
+        word_counts.try_reserve_exact(self.0.len())?;
+        word_counts.resize(self.0.len(), 0);
         self.count_words(&mut word_counts)?;
         Ok(word_counts.into_boxed_slice())
     }
@@ -772,12 +819,14 @@ impl<N: Node> Kwg<N> {
     }
 
     // as run_letters, only if keep allows the bytes they would hold (asked
-    // only of a graph whose runs ascend), else none
+    // only of a graph whose runs ascend), else none, as where there is no room
+    // for them: a walk without them finds the same
     #[inline]
     pub fn run_bits_if(&self, keep: impl FnOnce(usize) -> bool) -> RunBits {
         RunBits {
             bits: (self.runs_ascend() && keep(RunBits::bytes_for(self.0.len())))
-                .then(|| self.run_bits_made()),
+                .then(|| self.run_bits_made())
+                .flatten(),
             nodes: self.0.as_ptr().addr(),
         }
     }
@@ -787,23 +836,20 @@ impl<N: Node> Kwg<N> {
     #[inline]
     pub(crate) fn run_bits_ascending(&self) -> RunBits {
         RunBits {
-            bits: Some(self.run_bits_made()),
+            bits: self.run_bits_made(),
             nodes: self.0.as_ptr().addr(),
         }
     }
 
-    // the run letters, made in place in their shared slice, so no copy is held
-    // beside it
+    // the run letters, made in place in the list they are shared in, so no
+    // copy is held beside it; none where there is no room for them
     #[inline]
-    fn run_bits_made(&self) -> std::sync::Arc<[u64]> {
-        let mut bits = (0..self.0.len())
-            .map(|_| 0u64)
-            .collect::<std::sync::Arc<[u64]>>();
-        let Some(letter_bits) = std::sync::Arc::get_mut(&mut bits) else {
-            unreachable!("an Arc just made has no other holder");
-        };
-        self.fill_run_letter_bits(letter_bits);
-        bits
+    fn run_bits_made(&self) -> Option<SharedBits> {
+        let mut bits = Vec::new();
+        bits.try_reserve_exact(self.0.len()).ok()?;
+        bits.resize(self.0.len(), 0);
+        self.fill_run_letter_bits(&mut bits);
+        Some(SharedBits(std::sync::Arc::new(bits)))
     }
 
     // by node, the tiles from it to the end of its run, and those among them

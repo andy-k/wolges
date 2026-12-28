@@ -170,6 +170,7 @@ fn grow<T: Copy>(
     match pause {
         Some(pause) => grow_in_steps(list, to, with, pause),
         None => {
+            list.try_reserve(to.saturating_sub(list.len()))?;
             list.resize(to, with);
             Ok(true)
         }
