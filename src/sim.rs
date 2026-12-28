@@ -536,6 +536,16 @@ where
         Ok(sim)
     }
 
+    // another graph of the same words for its rollouts, before any is run
+    pub fn use_words(&mut self, vocab: &movegen::Vocab<N>) {
+        self.engine.use_words(vocab);
+    }
+
+    // the words the opponent knows, before any rollout is run
+    pub fn use_their_words(&mut self, kwg: std::sync::Arc<kwg::Kwg<N>>) {
+        self.engine.use_their_words(kwg);
+    }
+
     // the threads its rollouts run on from its next step
     #[cfg(not(target_family = "wasm"))]
     pub fn use_threads(&mut self, threads: usize) {

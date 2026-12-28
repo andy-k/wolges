@@ -292,6 +292,8 @@ pub struct Page<K: PageKind> {
     draw_values: std::sync::Mutex<DrawValueRoom>,
     analyze_jobs: std::sync::Mutex<Jobs<AnalyzeJob<K>>>,
     draw_value_jobs: std::sync::Mutex<Jobs<DrawValueJob<K>>>,
+    kbwg_jobs: std::sync::Mutex<Jobs<PruneJob<K>>>,
+    kbwgs_built: std::sync::Mutex<Made<Vec<u8>>>,
     inferences: std::sync::Mutex<Inferences<K>>,
     infer_pairs: std::sync::Mutex<Jobs<InferPairJob>>,
     infer_leaves: std::sync::Mutex<Jobs<InferLeaveJob>>,
@@ -369,6 +371,8 @@ impl<K: PageKind> Page<K> {
             draw_values: std::sync::Mutex::new(empty_draw_value_room()),
             analyze_jobs: Default::default(),
             draw_value_jobs: Default::default(),
+            kbwg_jobs: Default::default(),
+            kbwgs_built: Default::default(),
             inferences: Default::default(),
             infer_pairs: Default::default(),
             infer_leaves: Default::default(),
@@ -1604,59 +1608,44 @@ struct HeldLateKwg {
 }
 
 impl<K: PageKind> Page<K> {
-    // the lexicon's graph pruned for the board: the one held when it was
-    // pruned for these rules and this very board, else pruned anew from the
-    // lexicon's own and held in its place (as wolges's sims keep theirs). A
-    // board with tiles added is pruned anew too: the tiles may be a phony left
-    // standing, beside which a valid move makes a word the graph held dropped
-    fn late_kwg(
+    // the lexicon's graph held that was pruned for these rules and this very
+    // board, if any; else the one held for the lexicon goes, so that it and
+    // the one to be made are never held at once. A board with tiles added is
+    // pruned anew too: the tiles may be a phony left standing, beside which a
+    // valid move makes a word the graph held dropped
+    fn held_late_kwg(
         &self,
         lexicon: &str,
         rules: &str,
-        game_config: &CachedRules<K>,
         board_tiles: &[u8],
-        kwg: &CachedKwg,
-    ) -> Result<std::sync::Arc<CachedKwg>, String> {
+    ) -> Result<Option<std::sync::Arc<CachedKwg>>, String> {
         let mut cached = self.late_kwgs.write().map_err(err_to_str)?;
         if let Some(held) = cached.get(lexicon)
             && held.rules == rules
             && held.board_tiles[..] == board_tiles[..]
         {
-            return Ok(held.kwg.clone());
+            return Ok(Some(held.kwg.clone()));
         }
-        // the graph held is pruned again in place when nothing else holds it
-        if let Some(held) = cached.get_mut(lexicon).and_then(std::sync::Arc::get_mut)
-            && let Some(pruned) = std::sync::Arc::get_mut(&mut held.kwg)
-            && let Some(nodes) = std::sync::Arc::get_mut(&mut pruned.kwg)
-        {
-            if let Err(e) = prune_into(game_config, board_tiles, kwg, nodes) {
-                cached.remove(lexicon);
-                return Err(e);
-            }
-            pruned.max_tile = pruned.kwg.0.iter().map(kwg::Node::tile).max();
-            held.rules.clear();
-            held.rules.push_str(rules);
-            if held.board_tiles.len() == board_tiles.len() {
-                held.board_tiles.copy_from_slice(board_tiles);
-            } else {
-                held.board_tiles = board_tiles.into();
-            }
-            return Ok(held.kwg.clone());
-        }
-        // else the graph held goes before the next is made, never two at once
         cached.remove(lexicon);
-        let pruned =
-            std::sync::Arc::new(CachedKwg::new(pruned_kwg(game_config, board_tiles, kwg)?));
-        cached.insert(
-            lexicon.into(),
-            HeldLateKwg {
-                rules: rules.into(),
-                board_tiles: board_tiles.into(),
-                kwg: pruned.clone(),
-            }
-            .into(),
-        );
-        Ok(pruned)
+        Ok(None)
+    }
+
+    // a graph pruned from the lexicon's own, held for these rules and this
+    // board
+    fn hold_late_kwg(
+        &self,
+        lexicon: String,
+        rules: String,
+        board_tiles: &[u8],
+        kwg: &std::sync::Arc<CachedKwg>,
+    ) -> Result<(), String> {
+        let held = HeldLateKwg {
+            rules,
+            board_tiles: board_tiles.into(),
+            kwg: kwg.clone(),
+        };
+        (self.late_kwgs.write().map_err(err_to_str)?).insert(lexicon, held.into());
+        Ok(())
     }
 }
 
@@ -1757,8 +1746,151 @@ struct BuildKbwgRequest {
     max_memory_mb: Option<usize>,
 }
 
+// a lexicon's graph being pruned for a board, with all it reads: without the
+// words unknown, each growth taken within memory, if given
+struct PruneJob<K: PageKind> {
+    game_config: std::sync::Arc<CachedRules<K>>,
+    kwg: std::sync::Arc<CachedKwg>,
+    board_tiles: Box<[u8]>,
+    move_generator: K::Moves,
+    memory: Option<endgame::MemoryLimit>,
+    unknown: Vec<bites::Bites>,
+    words: Vec<bites::Bites>,
+    builder: build::Builder,
+    part: prune::PrunePart,
+}
+
+impl<K: PageKind> PruneJob<K> {
+    fn new(
+        (game_config, kwg): (std::sync::Arc<CachedRules<K>>, std::sync::Arc<CachedKwg>),
+        board_tiles: &[u8],
+        memory: Option<endgame::MemoryLimit>,
+        unknown: Vec<bites::Bites>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            move_generator: game_config.own_generator()?,
+            game_config,
+            kwg,
+            board_tiles: board_tiles.into(),
+            memory,
+            unknown,
+            words: Vec::new(),
+            builder: build::Builder::default(),
+            part: prune::PrunePart::begin(),
+        })
+    }
+
+    fn prune_on(&mut self, pause: Option<infer::Pause<'_>>) -> Result<prune::Pruned, String> {
+        if !self.part.found() {
+            let found = prune::words_on(
+                &mut self.move_generator,
+                &movegen::BoardSnapshot::new(
+                    &self.board_tiles,
+                    &self.game_config,
+                    &movegen::Vocab::bare(&self.kwg.kwg),
+                    &self.game_config.no_leaves,
+                ),
+                self.memory.as_ref(),
+                &mut self.words,
+                &self.unknown,
+                (&mut self.part, pause),
+            )
+            .map_err(wolges_err)?;
+            if !matches!(found, prune::Pruned::Built) {
+                return Ok(found);
+            }
+            // its buffers go before the build makes its own
+            K::let_go_of_prune(&mut self.move_generator);
+        }
+        prune::build_on(
+            &self.game_config,
+            self.memory.as_ref(),
+            (&self.words, &mut self.builder),
+            (&mut self.part, pause),
+        )
+        .map_err(wolges_err)
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        let bytes = self.builder.built();
+        let mut out = Vec::new();
+        endgame::room_in(self.memory.as_ref(), &mut out, bytes.len()).map_err(|_| OUT_OF_MEMORY)?;
+        out.extend_from_slice(bytes);
+        Ok(out)
+    }
+
+    // the graph built, all else let go; none where the memory has not room
+    fn graph(self) -> Result<Option<Kwg>, String> {
+        let bytes = self.builder.built();
+        let mut graph = kwg::Kwg(Vec::new());
+        // as many nodes as the bytes hold, and room for an empty lexicon's two
+        let nodes = (bytes.len() / 4).max(2);
+        if endgame::room_in(self.memory.as_ref(), &mut graph.0, nodes).is_err() {
+            return Ok(None);
+        }
+        graph.refill_from_bytes(bytes).map_err(wolges_err)?;
+        Ok(Some(graph))
+    }
+}
+
+impl<K: PageKind> Job<K> for PruneJob<K> {
+    const NAME: &'static str = "build_kbwg";
+
+    fn go_on(
+        &mut self,
+        page: &Page<K>,
+        pause: Option<infer::Pause<'_>>,
+    ) -> Result<Option<String>, String> {
+        match self.prune_on(pause)? {
+            prune::Pruned::Paused => Ok(None),
+            prune::Pruned::Refused => Err(OUT_OF_MEMORY.into()),
+            prune::Pruned::Built => {
+                let bytes = self.bytes()?;
+                let mut built = page.kbwgs_built.lock().map_err(err_to_str)?;
+                Ok(Some(built.hold(bytes)?.to_string()))
+            }
+        }
+    }
+
+    fn walked(&self) -> f64 {
+        self.part.walked()
+    }
+
+    fn let_go(self, _: &Page<K>) {}
+}
+
 impl<K: PageKind> Page<K> {
     pub fn build_kbwg(&self, req_str: &str) -> Result<Vec<u8>, String> {
+        let mut job = self.prune_job(req_str)?;
+        match job.prune_on(None)? {
+            prune::Pruned::Built => job.bytes(),
+            prune::Pruned::Paused | prune::Pruned::Refused => Err(OUT_OF_MEMORY.into()),
+        }
+    }
+
+    // build_kbwg in steps, its answer a handle whose bytes build_kbwg_take
+    // gives
+    pub fn build_kbwg_new(&self, req_str: &str) -> Result<u32, String> {
+        let job = self.prune_job(req_str)?;
+        (self.kbwg_jobs.lock().map_err(err_to_str)?).hold(Some(Box::new(job)))
+    }
+
+    pub fn build_kbwg_step(&self, handle: u32, req_str: &str) -> Result<String, String> {
+        self.step_on(&self.kbwg_jobs, handle, req_str)
+    }
+
+    pub fn build_kbwg_free(&self, handle: u32) -> Result<(), String> {
+        self.free_job(&self.kbwg_jobs, handle)
+    }
+
+    // the bytes of a graph built in steps, let go of here
+    pub fn build_kbwg_take(&self, built: u32) -> Result<Vec<u8>, String> {
+        (self.kbwgs_built.lock().map_err(err_to_str)?.live)
+            .remove(&built)
+            .ok_or_else(|| format!("built kbwg {built}: none such, or taken"))
+    }
+
+    fn prune_job(&self, req_str: &str) -> Result<PruneJob<K>, String> {
         let req = serde_json::from_str::<BuildKbwgRequest>(req_str).map_err(err_to_str)?;
         let kwg = self.kwg(&req.lexicon)?;
         let game_config = self.rules(&req.rules)?;
@@ -1768,50 +1900,17 @@ impl<K: PageKind> Page<K> {
                 error::Quoted(&req.rules)
             ));
         }
-        let limit = self.host.cap(req.max_memory_mb);
         let mut kibitzer = kibitzer::Kibitzer::new();
         kibitzer
             .prepare_of::<ScorerOf<K>>(&game_config, &[], &req.board_tiles)
             .map_err(wolges_err)?;
-        let memory = limit.as_ref();
-        let mut words = Vec::<bites::Bites>::new();
-        let mut refused = false;
-        let mut generator = game_config.lend()?;
-        let pruned = generator.gen_remaining_words_within(
-            &movegen::BoardSnapshot::new(
-                &kibitzer.board_tiles,
-                &game_config,
-                &movegen::Vocab::bare(&kwg.kwg),
-                &game_config.no_leaves,
-            ),
+        let memory = self.host.cap(req.max_memory_mb);
+        PruneJob::new(
+            (game_config, kwg),
+            &kibitzer.board_tiles,
             memory,
-            |word: &[u8]| {
-                // a word too long to be held in its Bites takes its tiles'
-                // bytes too
-                refused = refused
-                    || endgame::room_in(memory, &mut words, 1).is_err()
-                    || (word.len() >= std::mem::size_of::<bites::Bites>()
-                        && memory.is_some_and(|memory| !memory.has_room(word.len())));
-                if !refused {
-                    words.push(word.into());
-                }
-            },
-        );
-        K::let_go_of_prune(&mut generator);
-        drop(generator);
-        if pruned.is_err() || refused {
-            return Err(OUT_OF_MEMORY.into());
-        }
-        let mut builder = build::Builder::default();
-        let bytes = match builder.build_for_game_within(&game_config, &words, memory) {
-            Ok(bytes) => bytes,
-            Err(e) if e.is::<endgame::Refused>() => return Err(OUT_OF_MEMORY.into()),
-            Err(e) => return Err(wolges_err(e)),
-        };
-        let mut out = Vec::new();
-        endgame::room_in(memory, &mut out, bytes.len()).map_err(|_| OUT_OF_MEMORY)?;
-        out.extend_from_slice(bytes);
-        Ok(out)
+            Vec::new(),
+        )
     }
 }
 
@@ -4000,6 +4099,7 @@ fn pruning_of(req: &SimStepRequest) -> Result<Option<sim::Pruning>, String> {
 // most memory it may take, and the order its candidates are read in, kept from
 // answer to answer
 struct Sim<K: PageKind> {
+    start: Option<Box<SimStart<K>>>, // what its first steps have to make
     shortlist: Option<Shared<K>>,
     game_config: std::sync::Arc<CachedRules<K>>,
     kwg: std::sync::Arc<CachedKwg>,
@@ -4008,6 +4108,72 @@ struct Sim<K: PageKind> {
     turn: usize,
     memory: Option<endgame::MemoryLimit>,
     order: Vec<(u64, usize, bool)>,
+}
+
+// what a sim's first steps make before any rollout: its graph pruned for the
+// board, held for later sims by its lexicon and rules, if given, then that
+// graph without the words the opponent does not know
+struct SimStart<K: PageKind> {
+    job: Option<PruneJob<K>>,
+    held_as: Option<(String, String)>,
+    unknown: Vec<bites::Bites>,
+    theirs: bool,  // whether job makes the opponent's
+    refused: bool, // the opponent's had no room
+}
+
+impl<K: PageKind> Sim<K> {
+    // goes on with what the first steps make: whether all is made, or it was
+    // told to pause
+    fn start_on(
+        &mut self,
+        page: &Page<K>,
+        pause: Option<infer::Pause<'_>>,
+    ) -> Result<bool, String> {
+        while let Some(start) = &mut self.start {
+            if start.refused {
+                return Err(OUT_OF_MEMORY.into());
+            }
+            let Some(job) = &mut start.job else {
+                if start.unknown.is_empty() {
+                    self.start = None;
+                    continue;
+                }
+                // the words taken as given: one the lexicon lacks matches
+                // nothing
+                start.theirs = true;
+                start.job = Some(PruneJob::new(
+                    (self.game_config.clone(), self.kwg.clone()),
+                    &self.sim.game_state.board_tiles,
+                    self.memory.clone(),
+                    std::mem::take(&mut start.unknown),
+                )?);
+                continue;
+            };
+            let built = match job.prune_on(pause)? {
+                prune::Pruned::Paused => return Ok(false),
+                prune::Pruned::Refused => false,
+                prune::Pruned::Built => true,
+            };
+            let job = start.job.take().filter(|_| built);
+            let graph = job.map(PruneJob::graph).transpose()?.flatten();
+            match graph {
+                Some(graph) if start.theirs => {
+                    (self.sim).use_their_words(std::sync::Arc::new(graph));
+                }
+                Some(graph) => {
+                    let kwg = std::sync::Arc::new(CachedKwg::new(graph));
+                    if let Some((lexicon, rules)) = start.held_as.take() {
+                        let board_tiles = &self.sim.game_state.board_tiles;
+                        page.hold_late_kwg(lexicon, rules, board_tiles, &kwg)?;
+                    }
+                    self.sim.use_words(&movegen::Vocab::bare(&kwg.kwg));
+                    self.kwg = kwg;
+                }
+                None => start.refused = start.theirs,
+            }
+        }
+        Ok(true)
+    }
 }
 
 impl<K: PageKind> Page<K> {
@@ -4434,58 +4600,41 @@ impl<K: PageKind> Page<K> {
         } else {
             rack_size
         };
-        let kwg = if K::TAKES_GRAPH
-            && !req.pruned
-            && prune::pays(&game_config, board_tiles, mover, 1)
-        {
-            match &memory {
-                None => self.late_kwg(&req.lexicon, &req.rules, &game_config, board_tiles, &kwg)?,
+        // the graph pruned for the board, and the lexicon the opponent knows
+        // (the sim's graph, pruned, without the words it does not know), are
+        // made in the sim's first steps
+        let mut start = SimStart {
+            job: None,
+            held_as: None,
+            unknown: (req.opponent_unknown.iter())
+                .map(|word| word[..].into())
+                .collect(),
+            theirs: false,
+            refused: false,
+        };
+        let mut kwg = kwg;
+        if K::TAKES_GRAPH && !req.pruned && prune::pays(&game_config, board_tiles, mover, 1) {
+            let held = match &memory {
+                None => self.held_late_kwg(&req.lexicon, &req.rules, board_tiles)?,
+                Some(_) => None,
+            };
+            match held {
+                Some(held) => kwg = held,
                 // under a cap, pruned within it, not held for later sims, and
                 // the lexicon's own where it has not room (the late graph is
                 // for speed alone)
-                Some(memory) => match pruned_graph_within(&game_config, board_tiles, &kwg, memory)?
-                {
-                    Some(graph) => std::sync::Arc::new(CachedKwg::new(graph)),
-                    None => kwg,
-                },
+                None => {
+                    start.held_as = (memory.is_none()).then_some((req.lexicon, req.rules));
+                    start.job = Some(PruneJob::new(
+                        (game_config.clone(), kwg.clone()),
+                        board_tiles,
+                        memory.clone(),
+                        Vec::new(),
+                    )?);
+                }
             }
-        } else {
-            kwg
-        };
+        }
         let seed = req.seed.map_or_else(random_seed, Ok)?;
-        // the lexicon the opponent knows: the sim's graph pruned for the
-        // board, without the words it does not know
-        let theirs = if req.opponent_unknown.is_empty() {
-            None
-        } else {
-            // the words taken as given: one the lexicon lacks matches nothing
-            let unknown = (req.opponent_unknown.iter())
-                .map(|word| word[..].into())
-                .collect::<Vec<bites::Bites>>();
-            let empty_klv = Klv::empty().map_err(wolges_err)?;
-            let (mut words, mut builder) = (Vec::new(), build::Builder::default());
-            let bytes = prune::pruned_bytes_without(
-                &mut *game_config.lend()?,
-                &movegen::BoardSnapshot::new(
-                    board_tiles,
-                    &game_config,
-                    &movegen::Vocab::bare(&kwg.kwg),
-                    &empty_klv,
-                ),
-                memory.as_ref(),
-                &mut words,
-                &mut builder,
-                &unknown,
-            )
-            .map_err(wolges_err)?
-            .ok_or(OUT_OF_MEMORY)?;
-            let mut graph = kwg::Kwg(Vec::new());
-            if endgame::room_in(memory.as_ref(), &mut graph.0, (bytes.len() / 4).max(2)).is_err() {
-                return Err(OUT_OF_MEMORY.into());
-            }
-            graph.refill_from_bytes(bytes).map_err(wolges_err)?;
-            Some(std::sync::Arc::new(graph))
-        };
         let (known, kept, inferred) = self.opponent_rack_of((req.known, req.kept, req.inferred))?;
         let made = sim::Sim::new(
             sim::SimRun {
@@ -4518,13 +4667,14 @@ impl<K: PageKind> Page<K> {
                 part: req.part,
                 parts,
                 stratified: req.stratified,
-                theirs: theirs.as_ref(),
+                theirs: None,
                 pruned: true,
                 random: req.compare_random,
             },
         )
         .map_err(wolges_err)?;
         let sim = Sim {
+            start: (start.job.is_some() || !start.unknown.is_empty()).then(|| start.into()),
             shortlist,
             game_config,
             kwg,
@@ -4570,6 +4720,8 @@ impl<K: PageKind> Page<K> {
         if memory.is_some() {
             sim.memory = memory;
         }
+        let late = || deadline.is_some_and(|deadline| now() >= deadline);
+        let ready = sim.start_on(self, Some(&late))?;
         // the play to compare against, checked before any step
         let against = sim.stream_of(
             ("against", req.against.as_ref()),
@@ -4579,7 +4731,8 @@ impl<K: PageKind> Page<K> {
             Some(pruning) => move_picker::Prune::Every(pruning),
             None => move_picker::Prune::Off,
         };
-        let stepped = (sim.sim)
+        let iterations = if ready { iterations } else { 0 };
+        let (stepped, stop) = (sim.sim)
             .step::<true>(
                 (iterations, prune, sim.memory.clone()),
                 (None, until),
@@ -4587,7 +4740,8 @@ impl<K: PageKind> Page<K> {
                 &mut |_, _| Ok(std::time::Duration::ZERO),
             )
             .map_err(wolges_err)?;
-        sim.report(stepped, (against, req.prune_z), req.compact)
+        let stop = if ready { stop } else { sim::SimStop::Time };
+        sim.report((stepped, stop), (against, req.prune_z), req.compact)
     }
 }
 
@@ -4632,8 +4786,13 @@ impl<K: PageKind> Page<K> {
         let stream = sim
             .stream_of(("play", req.play.as_ref()), ("id", req.id))?
             .ok_or("give play or id")?;
+        let late = || deadline.is_some_and(|deadline| now() >= deadline);
+        let most = match sim.start_on(self, Some(&late))? {
+            true => req.iterations.unwrap_or(u64::MAX),
+            false => 0,
+        };
         let (rolled, left, stop) = (sim.sim)
-            .top_up(stream, req.iterations.unwrap_or(u64::MAX), || {
+            .top_up(stream, most, || {
                 deadline.is_some_and(|deadline| now() >= deadline)
             })
             .map_err(wolges_err)?
@@ -9579,6 +9738,24 @@ mod tests {
         page().sim_free(sim).unwrap();
     }
 
+    // the graph a sim of the board holds once it has started
+    fn late_kwg(lexicon: &str, board_tiles: &[u8]) -> std::sync::Arc<CachedKwg> {
+        let rules = "CrosswordGame";
+        if let Some(held) = page().held_late_kwg(lexicon, rules, board_tiles).unwrap() {
+            return held;
+        }
+        let Tables {
+            game_config, kwg, ..
+        } = page().tables(lexicon, "noleave", rules).unwrap();
+        let mut job = PruneJob::new((game_config, kwg), board_tiles, None, Vec::new()).unwrap();
+        job.prune_on(None).unwrap();
+        let graph = std::sync::Arc::new(CachedKwg::new(job.graph().unwrap().unwrap()));
+        page()
+            .hold_late_kwg(lexicon.into(), rules.into(), board_tiles, &graph)
+            .unwrap();
+        graph
+    }
+
     #[test]
     fn a_graph_pruned_in_kept_nodes_is_the_graph_pruned_anew() {
         tiny_lexicon("tiny-pruned-again");
@@ -9628,19 +9805,11 @@ mod tests {
             vec![0u8; dim.rows as usize * dim.cols as usize],
             board_with(7, &[C, A, T, S]),
         ];
-        // late graphs, each pruned again in the one held, on boards that do
-        // not only add tiles to the board before
+        // late graphs, each in place of the one held, on boards that do not
+        // only add tiles to the board before
         page().forget_late_kwg("tiny-pruned-again").unwrap();
         for board_tiles in &boards {
-            let late = page()
-                .late_kwg(
-                    "tiny-pruned-again",
-                    "CrosswordGame",
-                    &game_config,
-                    board_tiles,
-                    &kwg,
-                )
-                .unwrap();
+            let late = late_kwg("tiny-pruned-again", board_tiles);
             assert!(fields(&late.kwg) == anew(board_tiles));
         }
         page().forget_late_kwg("tiny-pruned-again").unwrap();
@@ -9649,6 +9818,63 @@ mod tests {
             let graph = pruned_kwg(&game_config, board_tiles, &kwg).unwrap();
             assert!(fields(&graph) == anew(board_tiles));
         }
+    }
+
+    // a sim stepped with no time at all makes its graph, and the one of the
+    // words its opponent knows, a part a step before it rolls out, and answers
+    // as one stepped at once; build_kbwg in steps gives build_kbwg's bytes
+    #[test]
+    fn a_sims_graphs_are_made_in_its_first_steps() {
+        let lexicon = "tiny-sim-starts";
+        tiny_lexicon(lexicon);
+        let Tables { game_config, .. } =
+            page().tables(lexicon, "noleave", "CrosswordGame").unwrap();
+        let board = serde_json::to_string(&all_but_seat_board(&game_config)).unwrap();
+        for more in ["", r#","opponent_unknown":[[1,20]]"#] {
+            let begun = || {
+                page().forget_late_kwg(lexicon).unwrap();
+                let sim = sim_of(lexicon, &board, more);
+                sim_add(sim, &format!("[{PASS}]")).unwrap();
+                sim
+            };
+            let whole = begun();
+            let want = step(whole, r#"{"iterations":8,"prune":false}"#);
+            let sim = begun();
+            let mut steps = 0;
+            loop {
+                let answer = step(sim, r#"{"iterations":8,"ms":0,"prune":false}"#);
+                assert_eq!(answer["stepped"], 0);
+                let starting = page().sims.lock().unwrap().live[&sim].start.is_some();
+                if !starting {
+                    break;
+                }
+                assert_eq!(answer["stopped"], "time");
+                steps += 1;
+            }
+            assert!(steps > 5, "{steps}");
+            assert_eq!(step(sim, r#"{"iterations":8,"prune":false}"#), want);
+            for sim in [whole, sim] {
+                page().sim_free(sim).unwrap();
+            }
+        }
+        page().forget_late_kwg(lexicon).unwrap();
+        let request = format!(
+            r#"{{"lexicon":"{lexicon}","rules":"CrosswordGame","board":{board},"max_memory_mb":null}}"#
+        );
+        let job = page().build_kbwg_new(&request).unwrap();
+        let built = loop {
+            let answer = report(&page().build_kbwg_step(job, r#"{"ms":0}"#).unwrap());
+            if answer["done"] == true {
+                break answer["answer"].as_u64().unwrap() as u32;
+            }
+            assert!(answer["walked"].as_f64().unwrap() < 1.0, "{answer}");
+        };
+        page().build_kbwg_free(job).unwrap();
+        assert_eq!(
+            page().build_kbwg_take(built).unwrap(),
+            page().build_kbwg(&request).unwrap()
+        );
+        assert!(page().build_kbwg_take(built).is_err());
     }
 
     // a late sim under a cap it never reaches steps as one with none; under
@@ -9837,17 +10063,7 @@ mod tests {
         let mut more = fewer.clone();
         more[8 * cols + 5] = O;
         assert!(anew(&fewer) != anew(&more));
-        let late = |board_tiles: &[u8]| {
-            page()
-                .late_kwg(
-                    "tiny-sim-added",
-                    "CrosswordGame",
-                    &game_config,
-                    board_tiles,
-                    &kwg,
-                )
-                .unwrap()
-        };
+        let late = |board_tiles: &[u8]| late_kwg("tiny-sim-added", board_tiles);
         page().forget_late_kwg("tiny-sim-added").unwrap();
         let first = late(&fewer);
         let again = late(&fewer);
@@ -11626,6 +11842,8 @@ mod tests {
             (late_board(&racks), true),
         ] {
             let sim = sim_of("tiny-prune-pays", &board, "");
+            // the graph is made in the first step
+            step(sim, r#"{"iterations":0,"prune":false}"#);
             let own = page().kwgs.read().unwrap()["tiny-prune-pays"].clone();
             let pruned = !std::sync::Arc::ptr_eq(&page().sims.lock().unwrap().live[&sim].kwg, &own);
             page().sim_free(sim).unwrap();
