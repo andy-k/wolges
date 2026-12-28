@@ -2409,8 +2409,9 @@ where
     }
 
     // graphs: the mover's lexicon, and the other players' where they know
-    // other words (simulate_lean_knowing)
-    #[inline(always)]
+    // other words (simulate_lean_knowing). Not inlined, for a page's first
+    // call
+    #[inline(never)]
     fn roll_out<const LEAN: bool, N: kwg::Node, L: kwg::Node, T: RolloutTerm>(
         &mut self,
         game_config: &game_config::GameConfig,
