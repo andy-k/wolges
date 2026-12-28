@@ -11,6 +11,15 @@ pub struct Interned {
     slots: Vec<u32>,  // a string's number + 1 (0: none), a power of 2 of them
 }
 
+#[inline(always)]
+fn hashed(key: &[u8]) -> usize {
+    use std::hash::Hasher as _;
+    let mut hasher = fash::MyHasher::default();
+    hasher.write_usize(key.len());
+    hasher.write(key);
+    hasher.finish() as usize
+}
+
 impl Interned {
     #[inline]
     pub fn new() -> Self {
@@ -60,8 +69,7 @@ impl Interned {
     #[inline(always)]
     fn slot(&self, key: &[u8]) -> usize {
         let mask = self.slots.len() - 1;
-        let hash = std::hash::BuildHasher::hash_one(&fash::MyHasherDefault::default(), key);
-        let mut at = hash as usize & mask;
+        let mut at = hashed(key) & mask;
         loop {
             match self.slots[at] {
                 0 => return at,
@@ -92,12 +100,14 @@ impl Interned {
             let len = (2 * (self.len() + 1)).next_power_of_two();
             slots.try_reserve_exact(len).ok()?;
             slots.resize(len, 0);
-            for n in std::mem::replace(&mut self.slots, slots) {
-                if n != 0 {
-                    let at = self.slot(self.get(n as usize - 1));
-                    self.slots[at] = n;
+            for (n, id) in (1..).zip(0..self.len()) {
+                let mut at = hashed(self.get(id)) & (len - 1);
+                while slots[at] != 0 {
+                    at = (at + 1) & (len - 1);
                 }
+                slots[at] = n;
             }
+            self.slots = slots;
         }
         self.bytes.try_reserve(key.len()).ok()?;
         self.ends.try_reserve(1).ok()?;
