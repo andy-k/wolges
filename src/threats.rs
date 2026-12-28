@@ -1,7 +1,7 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{
-    endgame, equity, error, game_config, inferred, interned, klv, kwg, movegen, opponent,
+    endgame, equity, error, game_config, infer, inferred, interned, klv, kwg, movegen, opponent,
     play_scorer,
 };
 use rand::RngExt;
@@ -965,6 +965,8 @@ pub struct Threats<M: movegen::Moves> {
     order: Vec<u32>,              // an answer's top plays, best first
     // the square and how many order is of, where it is of kept
     order_of: Option<(Option<usize>, usize)>,
+    ranked: Vec<u32>,         // every play kept, best first, once put in order
+    ranking: Option<usize>,   // how far that is under way
     page: Option<ThreatPage>, // the plays through the last square asked
     walk: Option<ThreatWalk>,
     lanes: usize,
@@ -1259,6 +1261,8 @@ impl<M: movegen::Moves> Threats<M> {
             found_list: room.found_list,
             order: room.order,
             order_of: None,
+            ranked: Vec::new(),
+            ranking: None,
             page: None,
             walk: None,
             lanes: dim.rows as usize + cols,
@@ -1621,9 +1625,36 @@ impl<M: movegen::Moves> Threats<M> {
         }
     }
 
-    // whether every play is listed and every rack counted
+    // whether every play is listed, and in order if steps have begun to put
+    // them so, and every rack counted
     pub fn is_exact(&self) -> bool {
-        self.all_listed && self.counted == self.racks.len() && self.walk.is_none()
+        self.all_listed
+            && self.counted == self.racks.len()
+            && self.walk.is_none()
+            && self.ranking.is_none()
+    }
+
+    // how many plays are kept: all, or as many as asked for
+    pub fn num_kept(&self) -> usize {
+        self.kept.heap.len()
+    }
+
+    // the plays kept put in order from where the last step left off, till told
+    // to pause; none on a refused growth
+    fn rank_kept(&mut self, pause: impl Fn() -> bool) -> Option<()> {
+        let held = self.kept.heap.as_slice();
+        if self.ranking.is_none() {
+            if self.ranked.len() == held.len() {
+                return Some(());
+            }
+            self.ranked.try_reserve_exact(held.len()).ok()?;
+            self.ranked.extend((0..).zip(held).map(|(at, _)| at));
+        }
+        let mut at = self.ranking.unwrap_or(0);
+        let rank = |&a: &u32, &b: &u32| held[a as usize].cmp(&held[b as usize]);
+        let is_done = infer::sort_in_steps(&mut self.ranked, rank, (&mut at, pause));
+        self.ranking = (!is_done).then_some(at);
+        Some(())
     }
 
     // a top let go, its plays' room kept for the next top
@@ -1873,6 +1904,8 @@ impl<M: movegen::Moves> Threats<M> {
                 self.kept_most = walk.top.most;
                 let kept = std::mem::replace(&mut self.kept, walk.top);
                 self.order_of = None;
+                self.ranked.clear();
+                self.ranking = None;
                 self.retire_top(kept);
                 let spare = std::mem::take(&mut self.kept.spare);
                 self.retire_list(spare);
@@ -2256,6 +2289,15 @@ impl<M: movegen::Moves> Threats<M> {
             self.spare_sums = drawn_sums;
         }
         let exact = self.all_listed && self.counted == self.racks.len();
+        if let Some(deadline) = deadline
+            && exact
+            && self.walk.is_none()
+        {
+            let pause = || stopped() || now() >= deadline;
+            refused |= self.rank_kept(pause).is_none();
+        }
+        let is_exact = self.is_exact();
+        let is_ranked = self.ranking.is_none() && self.ranked.len() == self.kept.heap.len();
         let walked = self.walked_of(self.walk.as_ref());
         let early = !self.all_listed && self.early.racks > 0;
         let samples = match early {
@@ -2273,7 +2315,6 @@ impl<M: movegen::Moves> Threats<M> {
         let page = self.page.as_mut().filter(|_| paged.is_some());
         out_of_memory |= page.as_ref().is_some_and(|page| page.refused);
         let is_paged = page.as_ref().is_none_or(|page| page.is_done());
-        let is_done = exact && self.walk.is_none() && is_paged;
         let top = match page {
             _ if self.early.told.is_some() => self.early.told.as_mut(),
             Some(page) => Some(&mut page.walk.top),
@@ -2282,14 +2323,17 @@ impl<M: movegen::Moves> Threats<M> {
         };
         let order_of = top.is_none().then_some((through, most));
         let from = top.unwrap_or(&mut self.kept);
+        let ranked = (order_of.is_some() && is_ranked).then_some(&self.ranked[..]);
         // kept are of any square
         let held = match (order_of, through) {
             (Some(_), Some(_)) => Some(from.heap.as_slice()),
+            _ if ranked.is_some() => Some(from.heap.as_slice()),
             _ => from.best(most),
         };
         out_of_memory |= held.is_none();
         let held = held.unwrap_or_default();
-        if order_of.is_none() || self.order_of != order_of {
+        let listed = ranked.filter(|_| through.is_none());
+        if listed.is_none() && (order_of.is_none() || self.order_of != order_of) {
             let cols = self.cols;
             let wanted = |play: &ThreatFound| {
                 through.is_none_or(|through| {
@@ -2298,7 +2342,16 @@ impl<M: movegen::Moves> Threats<M> {
                 })
             };
             self.order_of = order_of;
-            if best_first(held, wanted, most, &mut self.order).is_none() {
+            let ordered = match ranked {
+                Some(ranked) => {
+                    let wanted = |&&at: &&u32| wanted(&held[at as usize]);
+                    self.order.clear();
+                    (self.order.try_reserve(held.len()).ok())
+                        .map(|()| (self.order).extend(ranked.iter().filter(wanted).take(most)))
+                }
+                None => best_first(held, wanted, most, &mut self.order),
+            };
+            if ordered.is_none() {
                 self.order.clear();
                 self.order_of = None;
                 out_of_memory = true;
@@ -2333,12 +2386,12 @@ impl<M: movegen::Moves> Threats<M> {
             covered: if exact { 1.0 } else { self.covered },
             samples,
             list_ms: self.list_ms,
-            exact: is_done,
+            exact: is_exact && is_paged,
             walked,
             out_of_memory,
             plays: ThreatPlays {
                 held,
-                order: &self.order,
+                order: listed.map_or(&self.order, |listed| &listed[..most.min(listed.len())]),
                 keys: &self.keys,
                 holds: total(|sums| &sums.holds),
                 odds,
@@ -3385,13 +3438,15 @@ mod tests {
                         .collect::<Vec<_>>()
                 };
                 let all = listed(&whole.once(tables, (None, None), &now).unwrap());
-                for (row, col) in [(11, 9), (10, 6), (12, 8)] {
+                for square in [Some([11, 9]), Some([10, 6]), Some([12, 8]), None] {
                     let mut there = all.clone();
                     there.retain(|(_, (down, lane, idx, word))| {
-                        placed_squares((*down, *lane, *idx, word), 15)
-                            .any(|at| at == row * 15 + col)
+                        square.is_none_or(|[row, col]| {
+                            placed_squares((*down, *lane, *idx, word), 15)
+                                .any(|at| at == row * 15 + col)
+                        })
                     });
-                    assert!(!there.is_empty(), "{row} {col}");
+                    assert!(!there.is_empty(), "{square:?}");
                     let mut threats = asked.threats(nothing_known(), Some(usize::MAX), 0).unwrap();
                     let mut step = |millis: Option<f64>, count| {
                         let deadline = millis.map(|millis| now() + millis);
@@ -3403,7 +3458,7 @@ mod tests {
                             every: None,
                             weigh: millis != Some(0.0),
                             count,
-                            square: Some([row, col]),
+                            square,
                         };
                         let answer =
                             (threats.step(tables, step, &now, &mut |_, _| Ok(()))).unwrap();
@@ -3419,6 +3474,7 @@ mod tests {
                     assert!(steps > 1);
                     assert_eq!(last.2, there[..1]);
                     assert_eq!(step(Some(0.0), None), (true, last.1, there));
+                    assert!(threats.is_exact());
                 }
             });
         }
