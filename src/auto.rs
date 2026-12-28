@@ -1,6 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::game_kind::{Arms, GameKind, ScorerOf};
+use super::game_kind::{Arms, GameKind, ScorerOf, Words};
 use super::leave::LeaveKind;
 use super::movegen::BestMove;
 use super::players::{
@@ -83,6 +83,11 @@ struct Cli<K: LeaveKind> {
     quiet: bool,
     #[command(flatten)]
     game: game_args::GameArgs,
+}
+
+// the auto program of words, compiled here with what the library shares
+pub fn main_of_words() -> error::MainReturns {
+    main::<Words, false>()
 }
 
 // the auto program of a game; LEAN_ONLY as leave's

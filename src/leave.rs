@@ -1293,6 +1293,11 @@ where
     }
 }
 
+// the leave program of words, compiled here with what the library shares
+pub fn main_of_words() -> error::MainReturns {
+    main::<Words, false>()
+}
+
 // the leave program of a game; LEAN_ONLY: its sims and solves run on the lean
 // arm alone
 pub fn main<K: LeaveKind, const LEAN_ONLY: bool>() -> error::MainReturns
