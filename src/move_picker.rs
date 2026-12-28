@@ -3709,6 +3709,7 @@ where
         let mut retired = std::mem::take(&mut self.retired);
         let mut rows = std::mem::replace(&mut self.serial_rows, SimRows::new());
         let start = self.iters_done;
+        let end = start.saturating_add(count);
         let memory = self.memory.clone();
         self.simmer.begin_within(memory.clone(), self.pause.clone());
         if let Some(arm) = &mut self.random {
@@ -3744,7 +3745,7 @@ where
         );
         let mut midway = self.midway.take();
         let result = (|| -> error::Returns<bool> {
-            for sim_iter in (start + 1)..=(start + count) {
+            for sim_iter in (start + 1)..=end {
                 if sim_iter > start + 1 && stop() {
                     return Ok(false);
                 }
@@ -3798,10 +3799,7 @@ where
                 look_at(looks, held, (budget, self.to_win), sim_iter);
                 let out_of_time =
                     (self.turn_clock).is_some_and(|(began, time)| began.elapsed() >= time);
-                if sim_iter.is_multiple_of(looks.cadence)
-                    || sim_iter == start + count
-                    || out_of_time
-                {
+                if sim_iter.is_multiple_of(looks.cadence) || sim_iter == end || out_of_time {
                     let held = look(sim_iter - start, candidates.len())?;
                     if let Some((began, _)) = &mut self.turn_clock {
                         *began += held;
@@ -4102,7 +4100,7 @@ where
             &mut self.late_graph,
         );
         let start = self.iters_done;
-        let end = start + count;
+        let end = start.saturating_add(count);
         let mut broken = false;
         let result = (|| -> error::Returns<()> {
             while !self.turn_time_up() {
