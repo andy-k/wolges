@@ -1,7 +1,8 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{
-    equity, error, game_config, game_state, jumbled_woadwage, kwg, move_filter, movegen, woadwage,
+    equity, error, game_config, game_state, jumbled_woadwage, kibitzer, kwg, move_filter, movegen,
+    woadwage,
 };
 
 // why validate_play refuses a move that the rules forbid but a game can hold
@@ -29,6 +30,18 @@ pub trait Scores: Send + 'static {
 
     // the rack tile behind a tile a play places or a board holds
     fn held_tile(tile: u8) -> u8;
+
+    // the number json gives a tile a play places or a board holds, and the
+    // tile of a number
+    #[inline(always)]
+    fn number_of(tile: u8) -> i8 {
+        kibitzer::signed_tile(tile)
+    }
+
+    #[inline(always)]
+    fn tile_of(number: i8) -> u8 {
+        kibitzer::placed_tile(number)
+    }
 
     // as PlayScorer::validate_play
     fn validate_play<N: kwg::Node, L: kwg::Node>(

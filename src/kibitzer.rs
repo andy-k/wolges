@@ -20,9 +20,10 @@ pub enum JsonPlay {
     },
 }
 
-impl From<&movegen::Play> for JsonPlay {
+impl JsonPlay {
+    // a play in the numbers of its game's scorer
     #[inline(always)]
-    fn from(play: &movegen::Play) -> Self {
+    pub fn of<S: play_scorer::Scores>(play: &movegen::Play) -> Self {
         match &play {
             movegen::Play::Exchange { tiles } => {
                 // tiles: array of numbers. 0 for blank, 1 for A.
@@ -38,7 +39,7 @@ impl From<&movegen::Play> for JsonPlay {
                 score,
             } => {
                 // turn 0x81u8, 0x82u8 into -1i8, -2i8
-                let word_played = word.iter().map(|&x| signed_tile(x)).collect::<Vec<i8>>();
+                let word_played = word.iter().map(|&x| S::number_of(x)).collect::<Vec<i8>>();
                 // across plays: down=false, lane=row, idx=col (0-based).
                 // down plays: down=true, lane=col, idx=row (0-based).
                 // word: 0 for play-through, 1 for A, -1 for blank-as-A.
@@ -51,6 +52,45 @@ impl From<&movegen::Play> for JsonPlay {
                 }
             }
         }
+    }
+
+    #[inline(always)]
+    pub fn play<S: play_scorer::Scores>(&self) -> movegen::Play {
+        match self {
+            Self::Exchange { tiles } => {
+                // tiles: array of numbers. 0 for blank, 1 for A.
+                movegen::Play::Exchange {
+                    tiles: tiles[..].into(),
+                }
+            }
+            Self::Play {
+                down,
+                lane,
+                idx,
+                word,
+                score,
+            } => {
+                // turn -1i8, -2i8 into 0x81u8, 0x82u8
+                let word_played = word.iter().map(|&x| S::tile_of(x)).collect::<Vec<u8>>();
+                // across plays: down=false, lane=row, idx=col (0-based).
+                // down plays: down=true, lane=col, idx=row (0-based).
+                // word: 0 for play-through, 1 for A, -1 for blank-as-A.
+                movegen::Play::Place {
+                    down: *down,
+                    lane: *lane,
+                    idx: *idx,
+                    word: word_played[..].into(),
+                    score: equity::Points::new(*score).scaled(),
+                }
+            }
+        }
+    }
+}
+
+impl From<&movegen::Play> for JsonPlay {
+    #[inline(always)]
+    fn from(play: &movegen::Play) -> Self {
+        Self::of::<play_scorer::PlayScorer>(play)
     }
 }
 
@@ -66,7 +106,7 @@ pub(crate) fn signed_tile(x: u8) -> i8 {
 
 // signed_tile taken back
 #[inline(always)]
-fn placed_tile(x: i8) -> u8 {
+pub(crate) fn placed_tile(x: i8) -> u8 {
     if x < 0 {
         0x80 | x.unsigned_abs()
     } else {
@@ -76,7 +116,7 @@ fn placed_tile(x: i8) -> u8 {
 
 // a play as JsonPlay writes it, read where it is held, so that writing it
 // copies no tiles: its word and score as movegen::Play holds them
-pub enum JsonPlayRef<'a> {
+pub enum JsonPlayRef<'a, S = play_scorer::PlayScorer> {
     Exchange {
         tiles: &'a [u8],
     },
@@ -84,12 +124,12 @@ pub enum JsonPlayRef<'a> {
         down: bool,
         lane: i8,
         idx: i8,
-        word: &'a [u8],
+        word: NumberedWord<'a, S>,
         score: equity::Equity,
     },
 }
 
-impl<'a> From<&'a movegen::Play> for JsonPlayRef<'a> {
+impl<'a, S> From<&'a movegen::Play> for JsonPlayRef<'a, S> {
     #[inline(always)]
     fn from(play: &'a movegen::Play) -> Self {
         match play {
@@ -104,7 +144,7 @@ impl<'a> From<&'a movegen::Play> for JsonPlayRef<'a> {
                 down: *down,
                 lane: *lane,
                 idx: *idx,
-                word,
+                word: word[..].into(),
                 score: *score,
             },
         }
@@ -112,19 +152,26 @@ impl<'a> From<&'a movegen::Play> for JsonPlayRef<'a> {
 }
 
 // a word's tiles as JsonPlay's word writes them
-struct SignedWord<'a>(&'a [u8]);
+pub struct NumberedWord<'a, S>(&'a [u8], std::marker::PhantomData<S>);
 
-impl serde::Serialize for SignedWord<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.0.iter().map(|&x| signed_tile(x)))
+impl<'a, S> From<&'a [u8]> for NumberedWord<'a, S> {
+    #[inline(always)]
+    fn from(word: &'a [u8]) -> Self {
+        Self(word, std::marker::PhantomData)
+    }
+}
+
+impl<S: play_scorer::Scores> serde::Serialize for NumberedWord<'_, S> {
+    fn serialize<W: serde::Serializer>(&self, serializer: W) -> Result<W::Ok, W::Error> {
+        serializer.collect_seq(self.0.iter().map(|&x| S::number_of(x)))
     }
 }
 
 // the fields JsonPlay's derive writes, in its order, its tag first
-impl serde::Serialize for JsonPlayRef<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+impl<S: play_scorer::Scores> serde::Serialize for JsonPlayRef<'_, S> {
+    fn serialize<W: serde::Serializer>(&self, serializer: W) -> Result<W::Ok, W::Error> {
         use serde::ser::SerializeStruct;
-        match *self {
+        match self {
             Self::Exchange { tiles } => {
                 let mut play = serializer.serialize_struct("JsonPlay", 2)?;
                 play.serialize_field("action", "exchange")?;
@@ -140,10 +187,10 @@ impl serde::Serialize for JsonPlayRef<'_> {
             } => {
                 let mut play = serializer.serialize_struct("JsonPlay", 6)?;
                 play.serialize_field("action", "play")?;
-                play.serialize_field("down", &down)?;
-                play.serialize_field("lane", &lane)?;
-                play.serialize_field("idx", &idx)?;
-                play.serialize_field("word", &SignedWord(word))?;
+                play.serialize_field("down", down)?;
+                play.serialize_field("lane", lane)?;
+                play.serialize_field("idx", idx)?;
+                play.serialize_field("word", word)?;
                 play.serialize_field("score", &score.descaled().raw())?;
                 play.end()
             }
@@ -154,34 +201,7 @@ impl serde::Serialize for JsonPlayRef<'_> {
 impl From<&JsonPlay> for movegen::Play {
     #[inline(always)]
     fn from(play: &JsonPlay) -> Self {
-        match &play {
-            JsonPlay::Exchange { tiles } => {
-                // tiles: array of numbers. 0 for blank, 1 for A.
-                Self::Exchange {
-                    tiles: tiles[..].into(),
-                }
-            }
-            JsonPlay::Play {
-                down,
-                lane,
-                idx,
-                word,
-                score,
-            } => {
-                // turn -1i8, -2i8 into 0x81u8, 0x82u8
-                let word_played = word.iter().map(|&x| placed_tile(x)).collect::<Vec<u8>>();
-                // across plays: down=false, lane=row, idx=col (0-based).
-                // down plays: down=true, lane=col, idx=row (0-based).
-                // word: 0 for play-through, 1 for A, -1 for blank-as-A.
-                Self::Place {
-                    down: *down,
-                    lane: *lane,
-                    idx: *idx,
-                    word: word_played[..].into(),
-                    score: equity::Points::new(*score).scaled(),
-                }
-            }
-        }
+        play.play::<play_scorer::PlayScorer>()
     }
 }
 
@@ -215,14 +235,15 @@ impl From<&movegen::ValuedMove> for JsonPlayWithEquity {
 
 // a valued play as JsonPlayWithEquity writes it, read where it is held
 #[derive(serde::Serialize)]
-pub struct JsonPlayRefWithEquity<'a> {
+#[serde(bound = "S: play_scorer::Scores")]
+pub struct JsonPlayRefWithEquity<'a, S = play_scorer::PlayScorer> {
     #[serde(serialize_with = "equity_as_printed")]
     pub equity: f64,
     #[serde(flatten)]
-    pub play: JsonPlayRef<'a>,
+    pub play: JsonPlayRef<'a, S>,
 }
 
-impl<'a> From<&'a movegen::ValuedMove> for JsonPlayRefWithEquity<'a> {
+impl<'a, S> From<&'a movegen::ValuedMove> for JsonPlayRefWithEquity<'a, S> {
     #[inline(always)]
     fn from(play: &'a movegen::ValuedMove) -> Self {
         Self {
@@ -331,7 +352,7 @@ impl Kibitzer {
         for (row_num, row) in (0..).zip(signed_board_tiles.iter()) {
             for (col_num, &signed_tile) in (0..).zip(row) {
                 // turn -1i8, -2i8 into 0x81u8, 0x82u8
-                let placed = placed_tile(signed_tile);
+                let placed = S::tile_of(signed_tile);
                 self.board_tiles.push(placed);
                 if placed == 0 {
                     continue;
@@ -527,7 +548,7 @@ mod tests {
         ];
         for play in &plays {
             assert_eq!(
-                serde_json::to_string(&JsonPlayRef::from(play)).unwrap(),
+                serde_json::to_string(&<JsonPlayRef<'_>>::from(play)).unwrap(),
                 serde_json::to_string(&JsonPlay::from(play)).unwrap()
             );
             for equity in [32.0, -87.25, 71.303, 0.001, 0.0] {
@@ -536,7 +557,7 @@ mod tests {
                     play: play.clone(),
                 };
                 assert_eq!(
-                    serde_json::to_string(&JsonPlayRefWithEquity::from(&valued)).unwrap(),
+                    serde_json::to_string(&<JsonPlayRefWithEquity<'_>>::from(&valued)).unwrap(),
                     serde_json::to_string(&JsonPlayWithEquity::from(&valued)).unwrap()
                 );
             }

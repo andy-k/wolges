@@ -11,6 +11,7 @@ use super::{
 };
 use rand::TryRng as _;
 use std::hash::BuildHasher;
+use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
 
 macro_rules! return_error {
@@ -85,6 +86,20 @@ type DrawValueRoom = (simmer::DrawValueRoom, Vec<u8>, Vec<usize>);
 
 // what a page asks of a kind of game past what the shell does
 pub trait PageKind: GameKind {
+    // where a request names no rules, the names of the usual ones and of those
+    // it asks for with zeros_can_end_empty_board
+    const RULES: Option<[&'static str; 2]> = None;
+
+    // what an answer says of a play beside what it says for every game: fields
+    // written after the play's
+    type Beside: serde::Serialize;
+
+    fn beside<N: kwg::Node, L: kwg::Node>(
+        board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+        rack: &[u8],
+        play: &movegen::Play,
+    ) -> Self::Beside;
+
     // the best plays by equity, one of those that differ in nothing a page
     // shows; false where memory was refused. seen: buffers kept for it
     fn list<N: kwg::Node, L: kwg::Node>(
@@ -100,6 +115,17 @@ pub trait PageKind: GameKind {
 impl<G: movegen::LaneBits + 'static, const JUMPS: bool, const ANY_SIDE: bool> PageKind
     for Words<movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>>
 {
+    type Beside = NothingBeside;
+
+    #[inline(always)]
+    fn beside<N: kwg::Node, L: kwg::Node>(
+        _: &movegen::BoardSnapshot<'_, N, L>,
+        _: &[u8],
+        _: &movegen::Play,
+    ) -> NothingBeside {
+        NothingBeside {}
+    }
+
     fn list<N: kwg::Node, L: kwg::Node>(
         moves: &mut Self::Moves,
         params: &movegen::GenMovesParams<'_, N, L>,
@@ -154,6 +180,48 @@ impl<G: movegen::LaneBits + 'static, const JUMPS: bool, const ANY_SIDE: bool> Pa
     }
 }
 
+#[derive(serde::Serialize)]
+pub struct NothingBeside {}
+
+// the tiles a play leaves on the rack, and the play as text
+#[derive(serde::Serialize)]
+pub struct LeaveAndText {
+    pub leave: Vec<u8>,
+    pub text: String,
+}
+
+type PlayJson<'a, K> = kibitzer::JsonPlayRef<'a, ScorerOf<K>>;
+type ValuedPlayJson<'a, K> = kibitzer::JsonPlayRefWithEquity<'a, ScorerOf<K>>;
+
+// a valued play with what its game says beside it
+#[derive(serde::Serialize)]
+#[serde(bound = "")]
+struct ShownPlay<'a, K: PageKind> {
+    #[serde(flatten)]
+    valued: ValuedPlayJson<'a, K>,
+    #[serde(flatten)]
+    beside: K::Beside,
+}
+
+// a board as every call reads it, and the rack to move on it
+type Position<'a> = (
+    &'a movegen::BoardSnapshot<'a, kwg::Node24, kwg::Node24>,
+    &'a [u8],
+);
+
+fn shown<'a, K: PageKind>(
+    (board_snapshot, rack): Position<'_>,
+    (play, equity): (&'a movegen::Play, f64),
+) -> ShownPlay<'a, K> {
+    ShownPlay {
+        valued: ValuedPlayJson::<K> {
+            equity,
+            play: play.into(),
+        },
+        beside: K::beside(board_snapshot, rack, play),
+    }
+}
+
 pub struct Page<K: PageKind> {
     host: Host,
     kwgs: Cache<CachedKwg>,
@@ -174,6 +242,22 @@ pub struct Page<K: PageKind> {
     sims: std::sync::Mutex<Sims<K>>,
     endgames: std::sync::Mutex<Endgames<K>>,
     shortlists: std::sync::Mutex<Shortlists<K>>,
+}
+
+// the rules a request asks for
+fn rules_asked<K: PageKind>(req_str: &str, named: String) -> Result<String, String> {
+    #[derive(serde::Deserialize)]
+    struct Asked {
+        zeros_can_end_empty_board: Option<bool>,
+    }
+    let Some([usual, zeros]) = K::RULES else {
+        return Ok(named);
+    };
+    let asked = serde_json::from_str::<Asked>(req_str).map_err(err_to_str)?;
+    Ok(match asked.zeros_can_end_empty_board {
+        Some(true) => zeros.into(),
+        _ => usual.into(),
+    })
 }
 
 fn random_seed() -> Result<u64, String> {
@@ -212,9 +296,14 @@ impl<K: PageKind> Page<K> {
         let mut klvs = fash::MyHashMap::default();
         let none = CachedKlv::new(Klv::empty().map_err(wolges_err)?)?;
         klvs.insert("noleave".into(), none.into());
+        let mut kwgs = fash::MyHashMap::default();
+        if !K::TAKES_GRAPH {
+            let none = Kwg::from_bytes_alloc(kwg::EMPTY_KBWG_BYTES).map_err(wolges_err)?;
+            kwgs.insert(String::new(), CachedKwg::new(none).into());
+        }
         Ok(Self {
             host,
-            kwgs: Default::default(),
+            kwgs: std::sync::RwLock::new(kwgs),
             klvs: std::sync::RwLock::new(klvs),
             rules: std::sync::Arc::new(std::sync::RwLock::new(cached)),
             late_kwgs: Default::default(),
@@ -233,6 +322,8 @@ impl<K: PageKind> Page<K> {
     }
 
     fn kwg(&self, key: &str) -> Result<std::sync::Arc<CachedKwg>, String> {
+        // the graph of none, of a game that takes none
+        let key = if K::TAKES_GRAPH { key } else { "" };
         cached(&self.kwgs, key, "missing kwg")
     }
 
@@ -241,6 +332,10 @@ impl<K: PageKind> Page<K> {
     }
 
     fn rules(&self, key: &str) -> Result<std::sync::Arc<CachedRules<K>>, String> {
+        let key = match K::RULES {
+            Some([usual, zeros]) if key != zeros => usual,
+            _ => key,
+        };
         cached(&self.rules, key, "missing game_config")
     }
 
@@ -663,7 +758,7 @@ impl<K: PageKind> Page<K> {
         let room = &mut *taken;
         let kibitzer = &mut room.kibitzer;
         kibitzer
-            .prepare(&game_config, &req.rack, &req.board_tiles)
+            .prepare_of::<ScorerOf<K>>(&game_config, &req.rack, &req.board_tiles)
             .map_err(wolges_err)?;
 
         let mut move_generator = game_config.lend()?;
@@ -696,7 +791,10 @@ impl<K: PageKind> Page<K> {
             return_error!(OUT_OF_MEMORY.to_string());
         }
 
-        match try_json_kept(&game_config, &ValuedPlaysJson(move_generator.plays()))? {
+        match try_json_kept(
+            &game_config,
+            &ValuedPlaysJson::<K>(move_generator.plays(), PhantomData),
+        )? {
             Some(json) => Ok(json),
             None => Err(OUT_OF_MEMORY.into()),
         }
@@ -705,11 +803,11 @@ impl<K: PageKind> Page<K> {
 
 // valued plays as a list of kibitzer::JsonPlayWithEquity writes them, each
 // written from where it is held
-struct ValuedPlaysJson<'a>(&'a [movegen::ValuedMove]);
+struct ValuedPlaysJson<'a, K>(&'a [movegen::ValuedMove], PhantomData<K>);
 
-impl serde::Serialize for ValuedPlaysJson<'_> {
+impl<K: PageKind> serde::Serialize for ValuedPlaysJson<'_, K> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.0.iter().map(kibitzer::JsonPlayRefWithEquity::from))
+        serializer.collect_seq(self.0.iter().map(ValuedPlayJson::<K>::from))
     }
 }
 
@@ -741,7 +839,7 @@ impl<K: PageKind> Page<K> {
         game_state.reset();
         let kibitzer = &mut room.kibitzer;
         kibitzer
-            .prepare(&game_config, &req.rack, &req.board_tiles)
+            .prepare_of::<ScorerOf<K>>(&game_config, &req.rack, &req.board_tiles)
             .map_err(wolges_err)?;
         game_state
             .board_tiles
@@ -803,35 +901,46 @@ struct PlayScoring<'a, 'b, K: PageKind> {
 // a scored play as play_score answers it, its words and play read where they
 // are held
 #[derive(serde::Serialize)]
-#[serde(tag = "result")]
-enum ScoredPlayRef<'a> {
+#[serde(bound = "", tag = "result")]
+enum ScoredPlayRef<'a, K: PageKind> {
     #[serde(rename = "error")]
     Error { error: String },
     #[serde(rename = "scored")]
     Scored {
         canonical: bool,
         valid: bool,
-        invalid_words: WordsJson<'a>,
+        invalid_words: WordsJson<'a, K>,
         #[serde(flatten)]
-        json_play_with_equity: kibitzer::JsonPlayRefWithEquity<'a>,
+        play: ShownPlay<'a, K>,
     },
 }
 
 // words held as one list of tiles and each word's end, written as a list of
 // lists
-struct WordsJson<'a> {
+struct WordsJson<'a, K> {
+    kind: PhantomData<K>,
     words: &'a [u8],
     ends: &'a [usize],
 }
 
-impl serde::Serialize for WordsJson<'_> {
+impl<K: PageKind> serde::Serialize for WordsJson<'_, K> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let starts = std::iter::once(0).chain(self.ends.iter().copied());
         serializer.collect_seq(
             starts
                 .zip(self.ends)
-                .map(|(from, &to)| &self.words[from..to]),
+                .map(|(from, &to)| LineJson::<K>(&self.words[from..to], PhantomData)),
         )
+    }
+}
+
+// a line's tiles, a blank's as the tile it stands for
+struct LineJson<'a, K>(&'a [u8], PhantomData<K>);
+
+impl<K: PageKind> serde::Serialize for LineJson<'_, K> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let number = |&tile: &u8| ScorerOf::<K>::number_of(tile).unsigned_abs();
+        serializer.collect_seq(self.0.iter().map(number))
     }
 }
 
@@ -855,14 +964,14 @@ impl<K: PageKind> serde::Serialize for ScoredPlaysJson<'_, '_, K> {
             word_ends,
         } = &mut *scoring;
         for json_play in self.plays {
-            let adjusted = decode_json_play(json_play).and_then(|play| {
+            let adjusted = decode_json_play::<K>(json_play).and_then(|play| {
                 ps.validate_play(board_snapshot, game_state, &play)
                     .map(|adjusted| (play, adjusted))
                     .map_err(|err| err.to_string())
             });
             let (play, adjusted_play) = match adjusted {
                 Err(err) => {
-                    seq.serialize_element(&ScoredPlayRef::Error { error: err })?;
+                    seq.serialize_element(&ScoredPlayRef::<K>::Error { error: err })?;
                     continue;
                 }
                 Ok(plays) => plays,
@@ -890,17 +999,21 @@ impl<K: PageKind> serde::Serialize for ScoredPlaysJson<'_, '_, K> {
                     word_ends.push(words.len());
                 }
             });
-            seq.serialize_element(&ScoredPlayRef::Scored {
+            seq.serialize_element(&ScoredPlayRef::<K>::Scored {
                 canonical: is_canonical,
                 valid: word_ends.is_empty(),
-                invalid_words: WordsJson {
+                invalid_words: WordsJson::<K> {
+                    kind: PhantomData,
                     words,
                     ends: word_ends,
                 },
-                json_play_with_equity: kibitzer::JsonPlayRefWithEquity {
-                    equity: recounted_equity as f64 / equity::SCALE as f64,
-                    play: (&canonical_play).into(),
-                },
+                play: shown::<K>(
+                    (board_snapshot, &game_state.current_player().rack),
+                    (
+                        &canonical_play,
+                        recounted_equity as f64 / equity::SCALE as f64,
+                    ),
+                ),
             })?;
         }
         seq.end()
@@ -955,8 +1068,10 @@ impl<K: PageKind> Page<K> {
 struct DrawValuePrepareRequest {
     #[serde(rename = "board")]
     board_tiles: Vec<Vec<i8>>,
+    #[serde(default)]
     lexicon: String,
     leave: String,
+    #[serde(default)]
     rules: String,
     kept: Vec<u8>,
     unseen: Vec<u8>,
@@ -1019,7 +1134,7 @@ impl<K: PageKind> Page<K> {
         // the board read alone: kept and unseen are taken as given
         let mut kibitzer = kibitzer::Kibitzer::new();
         kibitzer
-            .prepare(&game_config, &[], &req.board_tiles)
+            .prepare_of::<ScorerOf<K>>(&game_config, &[], &req.board_tiles)
             .map_err(wolges_err)?;
         let len = usize::from(game_config.alphabet().len());
         let kept = tally_of(len, "kept", &req.kept)?;
@@ -1142,7 +1257,7 @@ impl<K: PageKind> Page<K> {
         }
         let mut kibitzer = kibitzer::Kibitzer::new();
         kibitzer
-            .prepare(&game_config, &[], &req.board_tiles)
+            .prepare_of::<ScorerOf<K>>(&game_config, &[], &req.board_tiles)
             .map_err(wolges_err)?;
         let mut hooks = Vec::new();
         let mut generator = game_config.lend()?;
@@ -1214,7 +1329,7 @@ impl<K: PageKind> Page<K> {
         let game_config = self.rules(&req.rules)?;
         let mut kibitzer = kibitzer::Kibitzer::new();
         kibitzer
-            .prepare(&game_config, &[], &req.board_tiles)
+            .prepare_of::<ScorerOf<K>>(&game_config, &[], &req.board_tiles)
             .map_err(wolges_err)?;
         Ok(prune::pays(
             &game_config,
@@ -1401,7 +1516,7 @@ impl<K: PageKind> Page<K> {
         let limit = self.host.cap(req.max_memory_mb);
         let mut kibitzer = kibitzer::Kibitzer::new();
         kibitzer
-            .prepare(&game_config, &[], &req.board_tiles)
+            .prepare_of::<ScorerOf<K>>(&game_config, &[], &req.board_tiles)
             .map_err(wolges_err)?;
         let memory = limit.as_ref();
         let mut words = Vec::<bites::Bites>::new();
@@ -1574,7 +1689,7 @@ where
     <Option<T> as serde::Deserialize>::deserialize(deserializer)
 }
 
-fn decode_json_play(play: &kibitzer::JsonPlay) -> Result<movegen::Play, String> {
+fn decode_json_play<K: PageKind>(play: &kibitzer::JsonPlay) -> Result<movegen::Play, String> {
     if let kibitzer::JsonPlay::Play { word, score, .. } = play {
         if word.contains(&i8::MIN) {
             return Err("invalid blank tile".into());
@@ -1583,10 +1698,10 @@ fn decode_json_play(play: &kibitzer::JsonPlay) -> Result<movegen::Play, String> 
             return Err("score out of range".into());
         }
     }
-    Ok(play.into())
+    Ok(play.play::<ScorerOf<K>>())
 }
 
-fn decode_root_plays(
+fn decode_root_plays<K: PageKind>(
     requested: &[kibitzer::JsonPlay],
     field: &str,
 ) -> Result<Vec<movegen::Play>, String> {
@@ -1595,7 +1710,7 @@ fn decode_root_plays(
         .try_reserve_exact(requested.len())
         .map_err(|_| OUT_OF_MEMORY)?;
     for (i, play) in requested.iter().enumerate() {
-        plays.push(decode_json_play(play).map_err(|err| format!("{field}[{i}]: {err}"))?);
+        plays.push(decode_json_play::<K>(play).map_err(|err| format!("{field}[{i}]: {err}"))?);
     }
     Ok(plays)
 }
@@ -1641,6 +1756,8 @@ struct InferRequest {
     fuzz: f64,
     list: usize,
     weigh_passes: bool,
+    // tiles the mover is known to have held, null or left out for none
+    known_opposing_tiles: Option<Vec<u8>>,
 }
 
 // a leave a player may have kept, and its weight
@@ -1704,11 +1821,14 @@ impl<K: PageKind> Page<K> {
             klv,
             game_config,
         } = self.tables(&req.lexicon, &req.leave, &req.rules)?;
-        let play = req.play.to_play().map_err(|err| format!("play: {err}"))?;
+        let play = req
+            .play
+            .to_play::<K>()
+            .map_err(|err| format!("play: {err}"))?;
         inferred::check_play(&game_config, &play).map_err(wolges_err)?;
         let mut kibitzer = kibitzer::Kibitzer::new();
         kibitzer
-            .prepare(&game_config, &req.rack, &req.board_tiles)
+            .prepare_of::<ScorerOf<K>>(&game_config, &req.rack, &req.board_tiles)
             .map_err(wolges_err)?;
         let mut move_generator = game_config.lend()?;
         let mut cached = self.infer_tables.lock().map_err(err_to_str)?;
@@ -1716,6 +1836,10 @@ impl<K: PageKind> Page<K> {
         // after an exchange, what it carries too: the racks its mover may hold
         // now
         let exchange = matches!(play, movegen::Play::Exchange { .. });
+        let held = match &req.known_opposing_tiles {
+            Some(known) if !known.is_empty() => infer::Held::Known(known),
+            _ => infer::Held::Any,
+        };
         let mut leaves = infer::PackedLeaves::new();
         let mut carried = infer::Carried::default();
         infer::kept_leaves_carried_into_lean(
@@ -1728,7 +1852,7 @@ impl<K: PageKind> Page<K> {
                 &klv.klv,
             ),
             &req.rack,
-            (&play, infer::Held::Any),
+            (&play, held),
             infer::InferOptions {
                 fuzz: req.fuzz,
                 threads: 1,
@@ -2016,9 +2140,10 @@ struct ThreatsRequest {
 // tiles: the tiles it places in tile order (0 for a blank). chance: the chance
 // the opponent's rack holds them.
 #[derive(serde::Serialize)]
-struct ThreatPlay<'a> {
+#[serde(bound = "")]
+struct ThreatPlay<'a, K: PageKind> {
     #[serde(flatten)]
-    play: kibitzer::JsonPlayRef<'a>,
+    play: PlayJson<'a, K>,
     tiles: &'a [u8],
     chance: f64,
 }
@@ -2059,10 +2184,10 @@ struct ThreatsAnswer<P, S> {
 }
 
 // a question's answer as threats answers it
-fn threats_answer<'a, 'b>(
+fn threats_answer<'a, 'b, K: PageKind>(
     answer: &'a threats::ThreatsAnswer<'b>,
     (rows, cols): (usize, usize),
-) -> ThreatsAnswer<ThreatPlaysJson<'a, 'b>, ThreatSquaresJson<'a, 'b>> {
+) -> ThreatsAnswer<ThreatPlaysJson<'a, 'b, K>, ThreatSquaresJson<'a, 'b>> {
     ThreatsAnswer {
         racks: answer.racks,
         count: answer.count,
@@ -2073,7 +2198,7 @@ fn threats_answer<'a, 'b>(
         list_ms: answer.list_ms,
         exact: answer.exact,
         walked: answer.walked,
-        plays: ThreatPlaysJson(&answer.plays),
+        plays: ThreatPlaysJson(&answer.plays, PhantomData),
         squares: ThreatSquaresJson {
             squares: &answer.squares,
             rows,
@@ -2083,18 +2208,18 @@ fn threats_answer<'a, 'b>(
     }
 }
 
-struct ThreatPlaysJson<'a, 'b>(&'a threats::ThreatPlays<'b>);
+struct ThreatPlaysJson<'a, 'b, K>(&'a threats::ThreatPlays<'b>, PhantomData<K>);
 
-impl serde::Serialize for ThreatPlaysJson<'_, '_> {
+impl<K: PageKind> serde::Serialize for ThreatPlaysJson<'_, '_, K> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.0.iter().map(|play| ThreatPlay {
+        serializer.collect_seq(self.0.iter().map(|play| ThreatPlay::<K> {
             tiles: play.tiles,
             chance: play.chance,
-            play: kibitzer::JsonPlayRef::Play {
+            play: PlayJson::<K>::Play {
                 down: play.down,
                 lane: play.lane,
                 idx: play.idx,
-                word: play.word,
+                word: play.word.into(),
                 score: play.score,
             },
         }))
@@ -2176,20 +2301,8 @@ fn no_threats(handle: u32) -> String {
 impl<K: PageKind> Page<K> {
     // what threats is asked, every play listed (ms not read)
     fn threats_made(&self, req: ThreatsRequest) -> Result<Threats<K>, String> {
-        let kwg = (self
-            .kwgs
-            .read()
-            .map_err(err_to_str)?
-            .get(&req.lexicon)
-            .cloned())
-        .ok_or("missing kwg")?;
-        let game_config = (self
-            .rules
-            .read()
-            .map_err(err_to_str)?
-            .get(&req.rules)
-            .cloned())
-        .ok_or("missing game_config")?;
+        let kwg = self.kwg(&req.lexicon)?;
+        let game_config = self.rules(&req.rules)?;
         self.threats_with(req, kwg, game_config)
     }
 
@@ -2287,7 +2400,7 @@ impl<K: PageKind> Page<K> {
             return Err(OUT_OF_MEMORY.into());
         }
         kibitzer
-            .prepare(&game_config, &req.rack, &req.board_tiles)
+            .prepare_of::<ScorerOf<K>>(&game_config, &req.rack, &req.board_tiles)
             .map_err(wolges_err)?;
         if let Some(unseen) = req.unseen {
             if !req.rack.is_empty() {
@@ -2389,12 +2502,12 @@ fn threats_json<K: PageKind>(
 ) -> Result<String, String> {
     let dim = rules.board_layout().dim();
     let size = (dim.rows as usize, dim.cols as usize);
-    match try_json_kept(rules, &threats_answer(&answer, size))? {
+    match try_json_kept(rules, &threats_answer::<K>(&answer, size))? {
         Some(json) => Ok(json),
         None => {
             answer.plays.clear();
             answer.out_of_memory = true;
-            json_in_kept_room(rules, &threats_answer(&answer, size))
+            json_in_kept_room(rules, &threats_answer::<K>(&answer, size))
         }
     }
 }
@@ -2576,14 +2689,9 @@ fn copy_plays<K: PageKind>(shared: &Shared<K>, ids: &[u32]) -> Result<Vec<movege
 impl<K: PageKind> Page<K> {
     pub fn shortlist_new(&self, req_str: &str) -> Result<u32, String> {
         let mut req = serde_json::from_str::<NewRequest>(req_str).map_err(err_to_str)?;
-        let rules = (self.rules.read().map_err(err_to_str)?)
-            .get(&req.rules)
-            .cloned()
-            .ok_or("missing game_config")?;
-        let kwg = (self.kwgs.read().map_err(err_to_str)?)
-            .get(&req.lexicon)
-            .cloned()
-            .ok_or("missing kwg")?;
+        req.rules = rules_asked::<K>(req_str, req.rules)?;
+        let rules = self.rules(&req.rules)?;
+        let kwg = self.kwg(&req.lexicon)?;
         if !kwg.fits_alphabet(rules.alphabet().len()) {
             return Err(format!(
                 "lexicon: has tiles the {} rules do not have",
@@ -2599,7 +2707,7 @@ impl<K: PageKind> Page<K> {
         }
         let mut kibitzer = kibitzer::Kibitzer::new();
         kibitzer
-            .prepare(&rules, &req.rack, &req.board)
+            .prepare_of::<ScorerOf<K>>(&rules, &req.rack, &req.board)
             .map_err(wolges_err)?;
         let unseen: usize = kibitzer.available_tally.iter().map(|&n| n as usize).sum();
         let opponent_tiles = (rules.num_players() - 1) as usize * rack_size;
@@ -2656,7 +2764,7 @@ impl<K: PageKind> Page<K> {
             .map_err(|_| OUT_OF_MEMORY)?;
         for (i, requested) in requested.iter().enumerate() {
             let play = (|| {
-                let play = requested.to_play()?;
+                let play = requested.to_play::<K>()?;
                 if let movegen::Play::Exchange { tiles } = &play
                     && tiles.len() > shortlist.position.bag.len()
                 {
@@ -2716,15 +2824,15 @@ impl<K: PageKind> Page<K> {
 
     // read the registered plays, in id order.
     pub fn shortlist_plays(&self, handle: u32) -> Result<String, String> {
-        struct Plays<'a>(&'a [movegen::Play]);
-        impl serde::Serialize for Plays<'_> {
+        struct Plays<'a, K>(&'a [movegen::Play], PhantomData<K>);
+        impl<K: PageKind> serde::Serialize for Plays<'_, K> {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                serializer.collect_seq(self.0.iter().map(kibitzer::JsonPlayRef::from))
+                serializer.collect_seq(self.0.iter().map(PlayJson::<K>::from))
             }
         }
         let shortlist = self.shortlist(handle)?;
         let shortlist = shortlist.lock().map_err(err_to_str)?;
-        try_json_kept(&shortlist.rules, &Plays(&shortlist.plays))?
+        try_json_kept(&shortlist.rules, &Plays::<K>(&shortlist.plays, PhantomData))?
             .ok_or_else(|| OUT_OF_MEMORY.into())
     }
 
@@ -2871,8 +2979,8 @@ enum SimPlay {
 }
 
 impl SimPlay {
-    fn to_play(&self) -> Result<movegen::Play, String> {
-        decode_json_play(&match self {
+    fn to_play<K: PageKind>(&self) -> Result<movegen::Play, String> {
+        decode_json_play::<K>(&match self {
             Self::Exchange { tiles } => kibitzer::JsonPlay::Exchange {
                 tiles: tiles.clone(),
             },
@@ -2991,7 +3099,7 @@ impl<K: PageKind> Sim<K> {
             } => (*bonus, *challenged_off),
             SimPlay::Exchange { .. } => (0, false),
         };
-        let play = sim_play.to_play()?;
+        let play = sim_play.to_play::<K>()?;
         self.sim
             .held(
                 &self.game_config,
@@ -3069,7 +3177,17 @@ impl<K: PageKind> Sim<K> {
                     rollouts_done,
                     rollouts_total,
                 },
-                candidates: SimCandidatesJson {
+                candidates: SimCandidatesJson::<K> {
+                    position: (
+                        &movegen::BoardSnapshot::new(
+                            &self.sim.game_state.board_tiles,
+                            &self.game_config,
+                            &movegen::Vocab::bare(&self.kwg.kwg),
+                            &self.klv.klv,
+                        ),
+                        &self.sim.game_state.current_player().rack,
+                    ),
+                    kind: PhantomData,
                     candidates: &candidates,
                     compact,
                     listed,
@@ -3090,7 +3208,9 @@ impl<K: PageKind> Sim<K> {
 
 // a sim's candidates as SimCandidateReport writes each, each written from
 // where the sim holds it; other: the candidate compared against
-struct SimCandidatesJson<'a> {
+struct SimCandidatesJson<'a, K: PageKind> {
+    position: Position<'a>,
+    kind: PhantomData<K>,
     candidates: &'a [move_picker::OpenCandidate<'a>],
     compact: bool,
     listed: usize,
@@ -3102,54 +3222,54 @@ struct SimCandidatesJson<'a> {
     noise_z: Option<f64>,
 }
 
-impl serde::Serialize for SimCandidatesJson<'_> {
+impl<K: PageKind> serde::Serialize for SimCandidatesJson<'_, K> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.candidates.iter().map(|c| SimCandidateReport {
-            change: self.random.then(|| {
-                let change = sim::SimFromRandom::of(c, self.noise_z);
-                SimChangeFromRandom {
-                    n: change.n as u64,
-                    equity: change.equity,
-                    equity_se: change.equity_se,
-                    win: change.win,
-                    win_se: change.win_se,
-                    z: change.z,
-                    beyond: change.beyond,
-                }
-            }),
-            exact: c.exact.is_some(),
-            deals: c.exact.map_or(0, |row| row.deals as u64),
-            lost: c.exact.map_or(0, |row| row.lost as u64),
-            tied: c.exact.map_or(0, |row| row.tied as u64),
-            id: c.id.filter(|_| self.compact),
-            static_equity: c.id.filter(|_| self.compact).map(|_| c.static_equity),
-            play: (!self.compact || c.id.is_none()).then(|| kibitzer::JsonPlayRefWithEquity {
-                equity: c.static_equity,
-                play: c.play.into(),
-            }),
-            challenged_off: c.challenged_off,
-            state: c.state.name(),
-            pinned: c.pinned,
-            n: c.objective.count() as u64,
-            win: c.win.into(),
-            equity: c.equity.into(),
-            spread: c.spread.into(),
-            leaves: c.leaves.into(),
-            objective: c.objective.into(),
-            plies: SimPliesJson {
-                plies: c.plies,
-                listed: self.listed,
-                turn: self.turn,
-                num_players: self.num_players,
-            },
-            against: self.other.map(|other| {
-                let against = sim::SimAgainst::of(c, other, self.weight);
-                SimAgainst {
-                    win: (&against.win).into(),
-                    equity: (&against.equity).into(),
-                    objective: (&against.objective).into(),
-                }
-            }),
+        serializer.collect_seq(self.candidates.iter().map(|c| {
+            SimCandidateReport {
+                change: self.random.then(|| {
+                    let change = sim::SimFromRandom::of(c, self.noise_z);
+                    SimChangeFromRandom {
+                        n: change.n as u64,
+                        equity: change.equity,
+                        equity_se: change.equity_se,
+                        win: change.win,
+                        win_se: change.win_se,
+                        z: change.z,
+                        beyond: change.beyond,
+                    }
+                }),
+                exact: c.exact.is_some(),
+                deals: c.exact.map_or(0, |row| row.deals as u64),
+                lost: c.exact.map_or(0, |row| row.lost as u64),
+                tied: c.exact.map_or(0, |row| row.tied as u64),
+                id: c.id.filter(|_| self.compact),
+                static_equity: c.id.filter(|_| self.compact).map(|_| c.static_equity),
+                play: (!self.compact || c.id.is_none())
+                    .then(|| shown::<K>(self.position, (c.play, c.static_equity))),
+                challenged_off: c.challenged_off,
+                state: c.state.name(),
+                pinned: c.pinned,
+                n: c.objective.count() as u64,
+                win: c.win.into(),
+                equity: c.equity.into(),
+                spread: c.spread.into(),
+                leaves: c.leaves.into(),
+                objective: c.objective.into(),
+                plies: SimPliesJson {
+                    plies: c.plies,
+                    listed: self.listed,
+                    turn: self.turn,
+                    num_players: self.num_players,
+                },
+                against: self.other.map(|other| {
+                    let against = sim::SimAgainst::of(c, other, self.weight);
+                    SimAgainst {
+                        win: (&against.win).into(),
+                        equity: (&against.equity).into(),
+                        objective: (&against.objective).into(),
+                    }
+                }),
+            }
         }))
     }
 }
@@ -3245,13 +3365,14 @@ struct SimAgainst {
 // leave left less the opponent's), objective, and plies (the first the
 // opponent's reply); with a play to compare against, itself less that play
 #[derive(serde::Serialize)]
-struct SimCandidateReport<'a> {
+#[serde(bound = "")]
+struct SimCandidateReport<'a, K: PageKind> {
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     static_equity: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    play: Option<kibitzer::JsonPlayRefWithEquity<'a>>,
+    play: Option<ShownPlay<'a, K>>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     challenged_off: bool,
     state: &'static str,
@@ -3294,13 +3415,14 @@ struct SimChangeFromRandom {
 // from the random arm (none without one), and its candidates in the order they
 // joined
 #[derive(serde::Serialize)]
-struct SimReport<'a> {
+#[serde(bound = "")]
+struct SimReport<'a, K: PageKind> {
     iterations: u64,
     stepped: u64,
     stopped: &'static str,
     noise_z: Option<f64>,
     progress: SimProgress,
-    candidates: SimCandidatesJson<'a>,
+    candidates: SimCandidatesJson<'a, K>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     out_of_memory: bool,
 }
@@ -3323,7 +3445,8 @@ struct SimProgress {
 impl<K: PageKind> Page<K> {
     // a new sim's handle
     pub fn sim_new(&self, req_str: &str) -> Result<u32, String> {
-        let req = serde_json::from_str::<SimNewRequest>(req_str).map_err(err_to_str)?;
+        let mut req = serde_json::from_str::<SimNewRequest>(req_str).map_err(err_to_str)?;
+        req.rules = rules_asked::<K>(req_str, req.rules)?;
         let policy = rollout_policy(&req)?;
         let Tables {
             kwg,
@@ -3351,7 +3474,7 @@ impl<K: PageKind> Page<K> {
 
         let mut kibitzer = kibitzer::Kibitzer::new();
         kibitzer
-            .prepare(&game_config, &req.rack, &req.board_tiles)
+            .prepare_of::<ScorerOf<K>>(&game_config, &req.rack, &req.board_tiles)
             .map_err(wolges_err)?;
         let shortlist = self.attach_shortlist(
             req.shortlist,
@@ -3367,7 +3490,10 @@ impl<K: PageKind> Page<K> {
         } else {
             rack_size
         };
-        let kwg = if !req.pruned && prune::pays(&game_config, board_tiles, mover, 1) {
+        let kwg = if K::TAKES_GRAPH
+            && !req.pruned
+            && prune::pays(&game_config, board_tiles, mover, 1)
+        {
             match &memory {
                 None => self.late_kwg(&req.lexicon, &req.rules, &game_config, board_tiles, &kwg)?,
                 // under a cap, pruned within it, not held for later sims, and
@@ -3604,8 +3730,9 @@ impl From<SimChange> for sim::SimChange {
 // whether it was challenged off (said only when it was), and where it stood
 // before the change ("absent" if not in the sim)
 #[derive(serde::Serialize)]
-struct SimChanged {
-    play: kibitzer::JsonPlayWithEquity,
+#[serde(bound = "")]
+struct SimChanged<'a, K: PageKind> {
+    play: ShownPlay<'a, K>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     challenged_off: bool,
     was: &'static str,
@@ -3628,19 +3755,23 @@ impl<K: PageKind> Page<K> {
         let held = (sim_plays.iter().enumerate())
             .map(|(i, sim_play)| sim.held(sim_play).map_err(|e| format!("plays[{i}]: {e}")))
             .collect::<Result<Vec<_>, _>>()?;
+        let board_tiles = sim.sim.game_state.board_tiles.clone();
+        let vocab = movegen::Vocab::bare(&sim.kwg.kwg);
+        let board_snapshot =
+            &movegen::BoardSnapshot::new(&board_tiles, &sim.game_config, &vocab, &sim.klv.klv);
         let mut answer = Vec::with_capacity(held.len());
-        for held in held {
-            let (stream, was) = match sim.sim.find(&held) {
+        for held in &held {
+            let (stream, was) = match sim.sim.find(held) {
                 Some((stream, state)) => (Some(stream), state.name()),
                 None => (None, "absent"),
             };
             let play = (&held.play, held.challenged_off, held.static_equity);
             sim.sim.change_at(&change, stream, None, play);
             answer.push(SimChanged {
-                play: kibitzer::JsonPlayWithEquity {
-                    equity: held.static_equity,
-                    play: (&held.play).into(),
-                },
+                play: shown::<K>(
+                    (board_snapshot, &sim.sim.game_state.current_player().rack),
+                    (&held.play, held.static_equity),
+                ),
                 challenged_off: held.challenged_off,
                 was,
             });
@@ -3817,10 +3948,11 @@ impl SimDiff {
 // a candidate of both sims: named as sim_step names it uncompact, and its
 // chance to win and equity in the first sim less in the second
 #[derive(serde::Serialize)]
-struct SimCompared<'a> {
+#[serde(bound = "")]
+struct SimCompared<'a, K: PageKind> {
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<u32>,
-    play: kibitzer::JsonPlayRefWithEquity<'a>,
+    play: ShownPlay<'a, K>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     challenged_off: bool,
     win: SimDiff,
@@ -3830,28 +3962,28 @@ struct SimCompared<'a> {
 // sim_compare's answer: the z a change must pass, and each candidate of the
 // first sim the second holds too, in the first's order
 #[derive(serde::Serialize)]
-struct SimComparison<'a> {
+#[serde(bound = "")]
+struct SimComparison<'a, K: PageKind> {
     noise_z: f64,
-    candidates: SimComparedJson<'a>,
+    candidates: SimComparedJson<'a, K>,
 }
 
 // sim_compare's candidates, each as SimCompared, written from the two sims
-struct SimComparedJson<'a> {
+struct SimComparedJson<'a, K: PageKind> {
+    position: Position<'a>,
+    kind: PhantomData<K>,
     ours: &'a [move_picker::OpenCandidate<'a>],
     theirs: &'a [move_picker::OpenCandidate<'a>],
     noise_z: f64,
 }
 
-impl serde::Serialize for SimComparedJson<'_> {
+impl<K: PageKind> serde::Serialize for SimComparedJson<'_, K> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let noise_z = self.noise_z;
         serializer.collect_seq(
             sim::shared(self.ours, self.theirs).map(|(c, o)| SimCompared {
                 id: c.id,
-                play: kibitzer::JsonPlayRefWithEquity {
-                    equity: c.static_equity,
-                    play: c.play.into(),
-                },
+                play: shown::<K>(self.position, (c.play, c.static_equity)),
                 challenged_off: c.challenged_off,
                 win: SimDiff::of(c.win, o.win, noise_z),
                 equity: SimDiff::of(c.equity, o.equity, noise_z),
@@ -3876,7 +4008,17 @@ impl<K: PageKind> Page<K> {
         let noise_z = move_picker::z_among(req.prune_z, shared);
         serde_json::to_string(&SimComparison {
             noise_z,
-            candidates: SimComparedJson {
+            candidates: SimComparedJson::<K> {
+                position: (
+                    &movegen::BoardSnapshot::new(
+                        &sim.sim.game_state.board_tiles,
+                        &sim.game_config,
+                        &movegen::Vocab::bare(&sim.kwg.kwg),
+                        &sim.klv.klv,
+                    ),
+                    &sim.sim.game_state.current_player().rack,
+                ),
+                kind: PhantomData,
                 ours,
                 theirs,
                 noise_z,
@@ -4690,7 +4832,7 @@ impl<K: PageKind> Endgame<K> {
         // from the share's sum
         let mut listed = (progress.answer_moves(places.clone()).into_iter())
             .map(|valued| EndgameCandidate {
-                play: (&valued.play).into(),
+                play: kibitzer::JsonPlay::of::<ScorerOf<K>>(&valued.play),
                 win: Some(valued.win_pct),
                 value: (valued.expected_margin).map(|margin| points(margin) - lead),
                 draws: None,
@@ -4715,7 +4857,7 @@ impl<K: PageKind> Endgame<K> {
             .skip(unvalued.start)
             .take(unvalued.len());
         listed.extend(unvalued.map(|play| EndgameCandidate {
-            play: play.into(),
+            play: kibitzer::JsonPlay::of::<ScorerOf<K>>(play),
             win: None,
             value: None,
             draws: None,
@@ -4803,7 +4945,7 @@ impl<K: PageKind> Endgame<K> {
                 DrawsNamed::Id(id, shortlist.play(id)?.clone())
             }
             DrawsOf::Play(play) => {
-                let decoded = decode_json_play(&play).map_err(|e| format!("draws_of: {e}"))?;
+                let decoded = decode_json_play::<K>(&play).map_err(|e| format!("draws_of: {e}"))?;
                 DrawsNamed::Play(serde_json::to_string(&play).map_err(err_to_str)?, decoded)
             }
         })
@@ -4938,7 +5080,7 @@ impl<K: PageKind> Endgame<K> {
         let old = self.answer.candidates.take()?;
         let paused = (self.steered.iter())
             .filter(|&&(_, standing)| standing == STANDING_PAUSED)
-            .map(|(play, _)| kibitzer::JsonPlay::from(play))
+            .map(|(play, _)| kibitzer::JsonPlay::of::<ScorerOf<K>>(play))
             .collect::<Vec<_>>();
         Some(
             old.into_iter()
@@ -4958,7 +5100,7 @@ impl<K: PageKind> Endgame<K> {
         };
         let standing = |row: &EndgameCandidate| {
             (self.steered.iter())
-                .find(|(play, _)| kibitzer::JsonPlay::from(play) == row.play)
+                .find(|(play, _)| kibitzer::JsonPlay::of::<ScorerOf<K>>(play) == row.play)
                 .map(|&(_, standing)| standing)
         };
         listed.retain(|row| standing(row) != Some(STANDING_ABSENT));
@@ -5094,14 +5236,16 @@ impl<K: PageKind> Endgame<K> {
                 steps,
                 nodes: self.nodes,
                 exact: solved.exact,
-                play: line.first().map(|(_, play)| play.into()),
+                play: line
+                    .first()
+                    .map(|(_, play)| kibitzer::JsonPlay::of::<ScorerOf<K>>(play)),
                 value,
                 spread: lead + value.unwrap_or(0.0),
                 depth: Some(solved.depth),
                 line: Some(
                     (line.iter())
                         .map(|(value, play)| EndgamePly {
-                            play: play.into(),
+                            play: kibitzer::JsonPlay::of::<ScorerOf<K>>(play),
                             value: points(*value),
                         })
                         .collect(),
@@ -5195,7 +5339,7 @@ impl<K: PageKind> Endgame<K> {
                 let value = points(first.value?);
                 let spread = lead + value;
                 Some(EndgameCandidate {
-                    play: (&first.play).into(),
+                    play: kibitzer::JsonPlay::of::<ScorerOf<K>>(&first.play),
                     win: Some(if spread > 0.0 {
                         1.0
                     } else if spread < 0.0 {
@@ -5294,21 +5438,10 @@ impl<K: PageKind> Page<K> {
     // a new endgame's handle
     pub fn endgame_new(&self, req_str: &str) -> Result<u32, String> {
         let (memory, page) = (self.host.held, self.host.size);
-        let req = serde_json::from_str::<EndgameNewRequest>(req_str).map_err(err_to_str)?;
-        let kwg = (self
-            .kwgs
-            .read()
-            .map_err(err_to_str)?
-            .get(&req.lexicon)
-            .cloned())
-        .ok_or("missing kwg")?;
-        let game_config = (self
-            .rules
-            .read()
-            .map_err(err_to_str)?
-            .get(&req.rules)
-            .cloned())
-        .ok_or("missing game_config")?;
+        let mut req = serde_json::from_str::<EndgameNewRequest>(req_str).map_err(err_to_str)?;
+        req.rules = rules_asked::<K>(req_str, req.rules)?;
+        let kwg = self.kwg(&req.lexicon)?;
+        let game_config = self.rules(&req.rules)?;
         if !kwg.fits_alphabet(game_config.alphabet().len()) {
             return Err(format!(
                 "lexicon: has tiles the {} rules do not have",
@@ -5362,7 +5495,7 @@ impl<K: PageKind> Page<K> {
 
         let mut kibitzer = kibitzer::Kibitzer::new();
         kibitzer
-            .prepare(&game_config, &req.rack, &req.board_tiles)
+            .prepare_of::<ScorerOf<K>>(&game_config, &req.rack, &req.board_tiles)
             .map_err(wolges_err)?;
         let shortlist = self.attach_shortlist(
             req.shortlist,
@@ -5442,7 +5575,7 @@ impl<K: PageKind> Page<K> {
             "root_moves"
         };
         let root_plays = match (req.root_moves, req.root_ids) {
-            (Some(requested), None) => Some(decode_root_plays(&requested, "root_moves")?),
+            (Some(requested), None) => Some(decode_root_plays::<K>(&requested, "root_moves")?),
             (None, Some(ids)) => Some(copy_plays(attached(&shortlist)?, &ids)?),
             (None, None) => None,
             (Some(_), Some(_)) => unreachable!("root lists already checked"),
@@ -5542,7 +5675,7 @@ impl<K: PageKind> Page<K> {
         let pruned = |game_config: &CachedRules<K>| -> Result<_, String> {
             // a graph pruned already is taken with its run letters, where they
             // fit
-            if req.pruned {
+            if req.pruned || !K::TAKES_GRAPH {
                 let bits = kwg.kwg.run_bits_if(|bytes| {
                     limit.as_ref().is_none_or(|memory| memory.has_room(bytes))
                 });
@@ -5724,11 +5857,11 @@ impl<K: PageKind> Page<K> {
     ) -> Result<String, String> {
         let requested =
             serde_json::from_str::<Vec<kibitzer::JsonPlay>>(plays_str).map_err(err_to_str)?;
-        let plays = decode_root_plays(&requested, "plays")?;
+        let plays = decode_root_plays::<K>(&requested, "plays")?;
         let before = self.endgame_change_plays(handle, &plays, change)?;
         let answer = (plays.iter().zip(before))
             .map(|(play, was)| EndgameChanged {
-                play: play.into(),
+                play: kibitzer::JsonPlay::of::<ScorerOf<K>>(play),
                 was: ["absent", "running", "paused"][was as usize],
             })
             .collect::<Vec<_>>();
@@ -5789,7 +5922,7 @@ impl<K: PageKind> Page<K> {
             .map(|draws_of| endgame.draws_named(draws_of))
             .transpose()?;
         let inline = (req.priority.as_ref())
-            .map(|plays| decode_root_plays(plays, "priority"))
+            .map(|plays| decode_root_plays::<K>(plays, "priority"))
             .transpose()?;
         if inline.as_ref().is_some_and(|plays| !plays.is_empty()) && endgame.bag == 0 {
             endgame.keep_first_moves = true;
@@ -5901,13 +6034,13 @@ struct EndgameLinePly {
 }
 
 // endgame_line's line, each ply as EndgameLinePly, written from the line found
-struct EndgameLineJson<'a>(&'a [(u8, movegen::Play)]);
+struct EndgameLineJson<'a, K>(&'a [(u8, movegen::Play)], PhantomData<K>);
 
-impl serde::Serialize for EndgameLineJson<'_> {
+impl<K: PageKind> serde::Serialize for EndgameLineJson<'_, K> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_seq(self.0.iter().map(|(player, play)| EndgameLinePly {
             player: *player,
-            play: play.into(),
+            play: kibitzer::JsonPlay::of::<ScorerOf<K>>(play),
         }))
     }
 }
@@ -5916,8 +6049,9 @@ impl serde::Serialize for EndgameLineJson<'_> {
 // points, and the mover's outcome ("win", "draw", or "loss"), each none where
 // a limit stopped it; and what did, as EndgameAnswer's
 #[derive(serde::Serialize)]
-struct EndgameLineAnswer<'a> {
-    line: Option<EndgameLineJson<'a>>,
+#[serde(bound = "")]
+struct EndgameLineAnswer<'a, K: PageKind> {
+    line: Option<EndgameLineJson<'a, K>>,
     scores: Option<[f64; 2]>,
     outcome: Option<&'static str>,
     stopped: Option<&'static str>,
@@ -5934,7 +6068,7 @@ impl<K: PageKind> Page<K> {
             Some(ms) => return Err(format!("ms: {ms} is not a time to run")),
             None => None,
         };
-        let play = decode_json_play(&req.play).map_err(|e| format!("play: {e}"))?;
+        let play = decode_json_play::<K>(&req.play).map_err(|e| format!("play: {e}"))?;
         let mut endgames = self.endgames.lock().map_err(err_to_str)?;
         let endgame = endgames
             .live
@@ -5945,7 +6079,9 @@ impl<K: PageKind> Page<K> {
             [0, 1].map(|player| f64::from(endgame.scores[player]) + points(line.gained[player]))
         };
         let answer = EndgameLineAnswer {
-            line: line.as_ref().map(|line| EndgameLineJson(&line.plays)),
+            line: line
+                .as_ref()
+                .map(|line| EndgameLineJson::<K>(&line.plays, PhantomData)),
             scores: line.as_ref().map(scores),
             outcome: line.as_ref().map(|line| match line.outcome {
                 std::cmp::Ordering::Greater => "win",
@@ -7283,7 +7419,7 @@ mod tests {
         kibitzer.prepare(&game_config, &rack, &board).unwrap();
         let play = serde_json::from_str::<SimPlay>(LATE_CATS)
             .unwrap()
-            .to_play()
+            .to_play::<Kind>()
             .unwrap();
         let mut wolges = infer::kept_leaves_lean(
             &mut infer::InferTables::new(&game_config, &klv.klv).unwrap(),
