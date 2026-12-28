@@ -46,7 +46,7 @@ mod rustyline_toy {
     use rustyline::history::History as _;
 
     // a line editor's helper made of rustyline's own parts, as the shell's
-    #[derive(rustyline_derive::Helper, rustyline_derive::Validator)]
+    #[derive(rustyline_derive::Helper)]
     struct Toy {
         completer: rustyline::completion::FilenameCompleter,
         highlighter: rustyline::highlight::MatchingBracketHighlighter,
@@ -64,6 +64,19 @@ mod rustyline_toy {
         ) -> Result<(usize, Vec<rustyline::completion::Pair>), rustyline::error::ReadlineError>
         {
             self.completer.complete(line, pos, ctx)
+        }
+    }
+
+    // (rustyline alone makes a context to validate)
+    impl rustyline::validate::Validator for Toy {
+        fn validate(
+            &self,
+            typed: &mut rustyline::validate::ValidationContext<'_>,
+        ) -> rustyline::Result<rustyline::validate::ValidationResult> {
+            Ok(match typed.input().ends_with('+') {
+                true => rustyline::validate::ValidationResult::Incomplete,
+                false => rustyline::validate::ValidationResult::Valid(None),
+            })
         }
     }
 

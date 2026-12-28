@@ -5,7 +5,7 @@
 // editor that reads the lines
 
 use crate::game_kind::{Arms, GameKind, Words};
-use crate::{endgame, error, rlhelper, shell_session, text};
+use crate::{endgame, error, rlhelper, shell_lines, shell_session, text};
 use rustyline::ExternalPrinter as _;
 use shell_session::commands::{Command, Killed};
 use std::io::{IsTerminal as _, Write};
@@ -20,13 +20,13 @@ pub enum Waiting {
     Until(std::time::Instant),
 }
 
-// a file source runs, a job of its own: its number, its name, its lines left
-// (the last first, each with the file it is of and its number there), how many
-// it has, how many have run, and what its line runs waits for
+// a file source runs, a job of its own: its number, its name, its commands
+// left (the last first, each with the file it is of), how many it has, how
+// many have run, and what its line runs waits for
 pub struct File {
     pub number: usize,
     pub name: String,
-    pub lines: Vec<(String, String, usize)>,
+    pub lines: Vec<(shell_lines::Line, String)>,
     pub total: usize,
     pub done: usize,
     pub waiting: Option<Waiting>,
@@ -52,7 +52,7 @@ impl Shell {
     pub fn next_file_line<K: GameKind, const LEAN: bool>(
         &mut self,
         session: &shell_session::Session<K, LEAN>,
-    ) -> Option<(String, String, usize)>
+    ) -> Option<(shell_lines::Line, String)>
     where
         endgame::Arm<LEAN>: Arms<K::Moves>,
     {
@@ -251,8 +251,8 @@ where
                 let name = error::ShellWord(path).to_string();
                 // the error names the file it could not read
                 let text = std::fs::read_to_string(path).map_err(|err| format!("{name}: {err}"))?;
-                let mut lines = (text::lines(&text).enumerate())
-                    .map(|(at, line)| (line.to_string(), name.clone(), at + 1))
+                let mut lines = (shell_lines::commands(&text).into_iter())
+                    .map(|line| (line, name.clone()))
                     .collect::<Vec<_>>();
                 lines.reverse();
                 let total = lines.len();
@@ -415,6 +415,35 @@ where
             Ok(true)
         }
     }
+}
+
+// a command of the file that runs, after it is shown with its place; one whose
+// quote is still open where the file ends is not run
+fn run_file_line<K: GameKind, const LEAN: bool>(
+    shell: &mut Shell,
+    session: &mut shell_session::Session<K, LEAN>,
+    line: &shell_lines::Line,
+    name: &str,
+) -> error::Returns<bool>
+where
+    endgame::Arm<LEAN>: Arms<K::Moves>,
+{
+    let number = line.number;
+    if let Some(at) = line.open {
+        let first = text::lines(&line.text).next().unwrap_or_default();
+        writeln!(session.out(), "{name}:{number}> {first}")?;
+        writeln!(session.out(), "{}", shell_lines::unclosed(at))?;
+        return Ok(true);
+    }
+    writeln!(session.out(), "{name}:{number}> {}", line.text)?;
+    shell
+        .sourcing
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let went_on = run_line(shell, session, &line.text, false);
+    shell
+        .sourcing
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    went_on
 }
 
 // the rows of help, each section's heading and a colon, then its rows, each
@@ -612,13 +641,14 @@ where
         parts,
     } = options;
     let commands = shell_session::commands::shared_commands::<K>();
+    let terminal = std::io::stdin().is_terminal();
     let mut rl = rlhelper::new_rl_editor(
         std::sync::Arc::clone(&commands),
         shell_session::commands::SHORT_FORMS,
+        terminal,
     )?;
     // Ctrl+C at the prompt does nothing: the line typed stays
     rl.bind_sequence(rustyline::KeyEvent::ctrl('C'), rustyline::Cmd::Noop);
-    let terminal = std::io::stdin().is_terminal();
     let prompt = if terminal { ">> " } else { "" };
     // at a terminal, a sim or an endgame runs as a job, saying what it finds
     // above the prompt, through the line editor, on a thread of its own, in
@@ -668,8 +698,8 @@ where
     std::thread::Builder::new().spawn(move || {
         while read_ready.recv().is_ok() {
             let read = rl.readline(prompt).and_then(|text| {
-                for line in text::lines(&text) {
-                    rl.add_history_entry(line)?;
+                for line in shell_lines::commands(&text) {
+                    rl.add_history_entry(line.text)?;
                 }
                 Ok(text)
             });
@@ -692,6 +722,7 @@ where
         terminal,
         asked: false,
     };
+    let mut joiner = shell_lines::Joiner::new();
     loop {
         session.stop_late_jobs()?;
         // a wait typed waits for the files too
@@ -719,16 +750,8 @@ where
             }
             continue;
         }
-        if let Some((line, name, line_num)) = shell.next_file_line(&session) {
-            writeln!(session.out(), "{name}:{line_num}> {line}")?;
-            shell
-                .sourcing
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-            let went_on = run_line(&mut shell, &mut session, &line, false);
-            shell
-                .sourcing
-                .store(false, std::sync::atomic::Ordering::SeqCst);
-            if !went_on? {
+        if let Some((line, name)) = shell.next_file_line(&session) {
+            if !run_file_line(&mut shell, &mut session, &line, &name)? {
                 break;
             }
             continue;
@@ -745,13 +768,23 @@ where
                 shell.reading = false;
                 session.prompt_shown(false);
                 match read {
-                    // a paste of several lines comes back as one: each line is
-                    // a command of its own, run in the order pasted
-                    Ok(text) => shell.typed.extend(text::lines(&text).map(String::from)),
+                    // a paste of several lines comes back as one: each command
+                    // of them is run in the order pasted
+                    Ok(text) => shell.typed.extend(
+                        shell_lines::typed(&text)
+                            .filter_map(|line| joiner.push(line))
+                            .map(|line| line.text),
+                    ),
                     Err(rustyline::error::ReadlineError::Interrupted) => {}
                     // the end of the input is an exit typed: at a terminal
                     // with moves not saved, it asks first as exit does
                     Err(rustyline::error::ReadlineError::Eof) => {
+                        match joiner.finish() {
+                            Some(shell_lines::Line { open: Some(at), .. }) => {
+                                writeln!(session.out(), "{}", shell_lines::unclosed(at))?;
+                            }
+                            line => shell.typed.extend(line.map(|line| line.text)),
+                        }
                         writeln!(std::io::stdout(), "exit")?;
                         shell.typed.push_back("exit".into());
                     }
@@ -775,7 +808,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        File, Shell, Waiting, bang, ctrl_c, in_background, run_line, typed_rest, write_help,
+        File, Shell, Waiting, bang, ctrl_c, in_background, run_file_line, run_line, typed_rest,
+        write_help,
     };
     use crate::shell_session::tests::{printing, session};
     use crate::shell_session::{Event, Session};
@@ -837,12 +871,12 @@ mod tests {
         with_file("job", "sim 1\nsim show 1\n", |path| {
             typed(&mut shell, &mut session, &[&format!(". {path}")]);
         });
-        let (line, _, _) = shell.next_file_line(&session).unwrap();
-        assert!(run_line(&mut shell, &mut session, &line, false).unwrap());
+        let (line, _) = shell.next_file_line(&session).unwrap();
+        assert!(run_line(&mut shell, &mut session, &line.text, false).unwrap());
         assert!(shell.next_file_line(&session).is_none(), "the file waits");
         a_job_ends(&mut session);
-        let (line, _, number) = shell.next_file_line(&session).unwrap();
-        assert_eq!((&line[..], number), ("sim show 1", 2));
+        let (line, _) = shell.next_file_line(&session).unwrap();
+        assert_eq!((&line.text[..], line.number), ("sim show 1", 2));
     }
 
     #[test]
@@ -907,9 +941,9 @@ mod tests {
             with_file("outer", &lines, |outer| {
                 typed(&mut shell, &mut session, &[&format!(". {outer}")]);
                 let mut ran = Vec::new();
-                while let Some((line, name, number)) = shell.next_file_line(&session) {
-                    assert!(run_line(&mut shell, &mut session, &line, false).unwrap());
-                    ran.push((name.contains("inner"), number, line));
+                while let Some((line, name)) = shell.next_file_line(&session) {
+                    assert!(run_line(&mut shell, &mut session, &line.text, false).unwrap());
+                    ran.push((name.contains("inner"), line.number, line.text));
                 }
                 ran
             })
@@ -922,6 +956,31 @@ mod tests {
         );
         assert_eq!(ran[4].2, "play 8G AET");
         assert!(session.unsaved());
+    }
+
+    // a quote open where the inner file ends reaches no line of the outer
+    #[test]
+    fn a_files_open_quote_ends_with_the_file() {
+        let ((mut session, said), mut shell) = (printing(), shell(false));
+        session.prompt_shown(true);
+        let inner = "note 'one\ntwo'\nnote 'three\nboard\n";
+        with_file("open", inner, |inner| {
+            let lines = format!("new 7\n. {inner}\nnote four\n");
+            with_file("around", &lines, |outer| {
+                typed(&mut shell, &mut session, &[&format!(". {outer}")]);
+                while let Some((line, name)) = shell.next_file_line(&session) {
+                    assert!(run_file_line(&mut shell, &mut session, &line, &name).unwrap());
+                }
+            });
+        });
+        typed(&mut shell, &mut session, &["log"]);
+        let said = said.lock().unwrap().concat();
+        let open = ":3> note 'three\nBad quoting: missing closing quote, opened on line 3\n";
+        assert!(said.contains(open), "{said}");
+        assert!(
+            said.ends_with("new 7\nnote 'one\ntwo'\nnote four\n"),
+            "{said}"
+        );
     }
 
     // exit typed at a terminal while moves are unsaved asks first, and leaves
