@@ -259,6 +259,89 @@ impl MultisetLattice {
         out[l - 1] = rem;
     }
 
+    // to each set's sum (by rank, from the sets of least tiles to the full
+    // racks) those of all the sets that hold it
+    #[inline]
+    pub(crate) fn sum_over_holders(&self, least: usize, sums: &mut [f64]) {
+        let start = self.size_start(least);
+        for letter in 0..self.num_letters {
+            for size in (least..self.rack_size()).rev() {
+                let at = (
+                    self.size_start(size) - start,
+                    self.size_start(size + 1) - start,
+                );
+                self.add_with_one_more(letter, (0, size), at, sums);
+            }
+        }
+    }
+
+    // from the letter from on, with left tiles still to place: each set's sum,
+    // from at on, takes that of the set with one more of letter, from more on
+    fn add_with_one_more(
+        &self,
+        letter: usize,
+        (from, left): (usize, usize),
+        (at, more): (usize, usize),
+        sums: &mut [f64],
+    ) {
+        let steps = self.steps();
+        if from < letter {
+            for of_it in 0..=left {
+                let at = (
+                    at + steps.of(from, left, of_it),
+                    more + steps.of(from, left + 1, of_it),
+                );
+                self.add_with_one_more(letter, (from + 1, left - of_it), at, sums);
+            }
+            return;
+        }
+        let after = self.num_letters - 1 - letter;
+        if after == 0 {
+            sums[at] += sums[more];
+            return;
+        }
+        for of_it in 0..=left {
+            let at = at + steps.of(letter, left, of_it);
+            let more = more + steps.of(letter, left + 1, of_it + 1);
+            let sets = self.c(left - of_it + after - 1, after - 1) as usize;
+            let (sums, holders) = sums.split_at_mut(more);
+            for (sum, holder) in sums[at..][..sets].iter_mut().zip(&holders[..sets]) {
+                *sum += *holder;
+            }
+        }
+    }
+
+    // the rank of every set of left tiles of the items (letter, count), after
+    // each the tiles from it on, to f: for each letter in turn, from the
+    // fewest of it on
+    #[inline]
+    pub(crate) fn each_set_of(
+        &self,
+        (items, after): (&[(u8, u8)], &[usize]),
+        left: usize,
+        f: &mut impl FnMut(u32),
+    ) {
+        let start = self.size_offset[left] as usize;
+        self.each_set_from((items, after), left, start, f);
+    }
+
+    fn each_set_from(
+        &self,
+        (items, after): (&[(u8, u8)], &[usize]),
+        left: usize,
+        rank: usize,
+        f: &mut impl FnMut(u32),
+    ) {
+        let Some((&(letter, count), rest)) = items.split_first() else {
+            f(rank as u32);
+            return;
+        };
+        for of_it in left.saturating_sub(after[1])..=left.min(count.into()) {
+            let rank = rank + self.steps.of(letter.into(), left, of_it);
+            self.each_set_from((rest, &after[1..]), left - of_it, rank, f);
+        }
+    }
+
     #[inline]
     pub fn tally(&self, idx: usize) -> error::Returns<Vec<u8>> {
         let mut out = vec![0u8; self.num_letters];
