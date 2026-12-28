@@ -5505,9 +5505,9 @@ where
 
     // as pick_a_move, given the opponent's last move: a sim then draws their
     // rack from what that move says they kept, as the shell's sims do (with
-    // two players; the other pickers do not read it); carried is left holding
-    // what that inference carries to the watcher's next (nothing, if it made
-    // none)
+    // two players; the other pickers do not read it, nor does any in a game
+    // that infers rack by rack); carried is left holding what that inference
+    // carries to the watcher's next (nothing, if it made none)
     #[inline(always)]
     pub fn pick_a_move_after(
         &mut self,
@@ -5604,7 +5604,7 @@ where
                         // simmer, not copied
                         let players = game_state.players.len();
                         let before = (usize::from(game_state.turn) + players - 1) % players;
-                        let inferred = match last {
+                        let inferred = match last.filter(|_| !M::infers_by_rack()) {
                             Some(last) => {
                                 simmer.infer_kept(rack, last, Some(carried))?;
                                 Some(simmer::KeptLeaves {
