@@ -21404,6 +21404,31 @@ impl FoundWords {
         Ok(true)
     }
 
+    // list_kept of every word: as many as are gone through between two looks
+    // at pause put at once
+    #[inline(always)]
+    fn list_all(
+        &self,
+        order: &mut Vec<(u64, u32)>,
+        memory: Option<&endgame::MemoryLimit>,
+        (at, pause): (&mut usize, Option<infer::Pause<'_>>),
+    ) -> error::Returns<bool> {
+        if *at == 0 {
+            order.clear();
+            endgame::room_in(memory, order, self.len())?;
+        }
+        while *at < self.len() {
+            let end = self.len().min(*at + infer::PAUSE_AFTER);
+            // insert numbers no word past a u32
+            order.extend((*at..end).map(|index| (self.head(index), index as u32)));
+            *at = end;
+            if infer::paused_after(end, pause) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     // the words kept marks, by index (none: every word), and the words of lone
     // (each its length then its tiles, ascending, as lone_words puts them), to
     // found_word, in ascending order, a word in both once; order is kept from
@@ -21422,7 +21447,7 @@ impl FoundWords {
         if part.stage == WordsStage::Keep {
             let from = (&mut part.at, pause);
             let listed = match kept {
-                None => self.list_kept(|_| true, order, memory, from),
+                None => self.list_all(order, memory, from),
                 Some(kept) => self.list_kept(
                     |index| kept[index / 64] & (1 << (index % 64)) != 0,
                     order,
