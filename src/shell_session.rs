@@ -7817,17 +7817,39 @@ where
         };
         let mut found = false;
         let listed = (|| -> error::Returns<()> {
-            for (i, valued) in self.move_generator.plays().iter().enumerate() {
+            // each play, its leave, and the leave's value, for the widths
+            let mut rows = Vec::new();
+            for valued in self.move_generator.plays() {
                 self.write_shown_play(&valued.play, board_snapshot, &mut shown)?;
                 let ahead = played.is_some_and(|played| same_move(&valued.play, played));
                 found |= ahead;
+                let kept =
+                    kept_text::<ScorerOf<K>>(alphabet, &self.klv, rack, &valued.play).to_string();
+                let (leave, value) = kept.rsplit_once(' ').ok_or("no leave value")?;
+                let equity = valued.equity.as_f64();
+                let texts = (shown.clone(), leave.to_string(), value.to_string());
+                rows.push((mark(ahead), equity, texts));
+            }
+            let width = |of: fn(&(String, String, String)) -> &String, least: usize| {
+                (rows.iter())
+                    .map(|(_, _, texts)| of(texts).chars().count())
+                    .fold(least, usize::max)
+            };
+            let play = width(|texts| &texts.0, "play".len());
+            let leave = width(|texts| &texts.1, 0);
+            let value = width(|texts| &texts.2, 0);
+            if !rows.is_empty() {
+                let mark = if played.is_some() { " " } else { "" };
+                writeln!(out, "{mark}       equity  {:<play$}  leave", "play")?;
+            }
+            for (i, (mark, equity, texts)) in rows.iter().enumerate() {
                 writeln!(
                     out,
-                    "{}{:>3}. {:>8.3} {shown} {}",
-                    mark(ahead),
+                    "{mark}{:>3}. {equity:>8.3}  {:<play$}  keep {:<leave$}  {:>value$}",
                     i + 1,
-                    valued.equity.as_f64(),
-                    kept_text::<ScorerOf<K>>(alphabet, &self.klv, rack, &valued.play),
+                    texts.0,
+                    texts.1,
+                    texts.2,
                 )?;
             }
             Ok(())
