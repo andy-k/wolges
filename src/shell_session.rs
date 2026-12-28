@@ -4938,10 +4938,10 @@ where
                         let klv = match &read_as.1 {
                             None => klv,
                             Some(RackSource::File(racks)) => {
-                                let table = racks::RackTable::from_krt(
-                                    &klv,
-                                    &crate::whole_file::read_whole(racks)?,
-                                );
+                                let krt = crate::whole_file::read_whole(racks)?;
+                                let len = self.game_config.alphabet().len();
+                                racks::RackTable::check_krt(&krt, len)?;
+                                let table = racks::RackTable::from_krt(&klv, &krt);
                                 klv.with_racks(table)
                             }
                             Some(RackSource::Build) => {
