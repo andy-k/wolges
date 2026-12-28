@@ -1945,9 +1945,9 @@ where
     }
 
     #[inline]
-    pub fn leader_summary(&self) -> (usize, f64, f64) {
-        let leader = &self.candidates[leading(&self.candidates)];
-        (leader.play_index, leader.stats.mean(), leader.stats.count())
+    pub fn leader_summary(&self) -> Option<(usize, f64, f64)> {
+        let leader = self.candidates.get(leading(&self.candidates))?;
+        Some((leader.play_index, leader.stats.mean(), leader.stats.count()))
     }
 
     #[inline]
@@ -2116,7 +2116,7 @@ where
     }
 
     #[inline(always)]
-    pub fn best_so_far(&self) -> usize {
+    pub fn best_so_far(&self) -> Option<usize> {
         top_candidate_play_index_by_mean(&self.candidates)
     }
 
@@ -2236,21 +2236,21 @@ fn best_first(
 }
 
 #[inline(always)]
-fn top_candidate_play_index_by_mean(candidates: &[Candidate]) -> usize {
-    candidates[leading(candidates)].play_index
+fn top_candidate_play_index_by_mean(candidates: &[Candidate]) -> Option<usize> {
+    (candidates.get(leading(candidates))).map(|candidate| candidate.play_index)
 }
 
 // the play of the best mean spread, then the first, of those rolled out and
 // not retired by the chance to win; else the first's
 #[inline(always)]
-fn top_candidate_play_index_to_win(candidates: &[Candidate]) -> usize {
+fn top_candidate_play_index_to_win(candidates: &[Candidate]) -> Option<usize> {
     let ahead = |a: &Candidate, b: &Candidate| {
         (a.equity_stats.mean().total_cmp(&b.equity_stats.mean())).is_gt()
     };
     (candidates.iter().filter(|c| rolled_out(c)))
         .reduce(|top, c| if ahead(c, top) { c } else { top })
-        .unwrap_or(&candidates[0])
-        .play_index
+        .or(candidates.first())
+        .map(|candidate| candidate.play_index)
 }
 
 #[inline(always)]
@@ -5621,9 +5621,9 @@ where
                 }
                 if !simmer.quiet
                     && let Some(t0) = t0
+                    && let Some(top) = simmer.candidates.get(leading(&simmer.candidates))
                 {
                     const Z: f64 = 1.96; // 95% confidence interval
-                    let top = &simmer.candidates[leading(&simmer.candidates)];
                     writeln!(
                         std::io::stdout(),
                         "top candidate mean = {} (sd={} count={} range {}..{}) took {:?}",
@@ -5643,12 +5643,13 @@ where
                     }
                 }
                 let winner_play_index = if simmer.turn_time.is_some() && simmer.iters_done == 0 {
-                    0
+                    Some(0)
                 } else if simmer.to_win {
                     top_candidate_play_index_to_win(&simmer.candidates)
                 } else {
                     top_candidate_play_index_by_mean(&simmer.candidates)
-                };
+                }
+                .ok_or("no move to pick from")?;
                 move_generator.plays_mut().swap(0, winner_play_index);
                 move_generator.plays_mut().truncate(1);
             }
@@ -6707,7 +6708,7 @@ mod tests {
             })
             .chain([candidate_from(4, &[])])
             .collect::<Vec<_>>();
-        assert_eq!(top_candidate_play_index_to_win(&candidates), 1);
+        assert_eq!(top_candidate_play_index_to_win(&candidates), Some(1));
     }
 
     #[inline]
@@ -7824,7 +7825,9 @@ mod tests {
         kept.begin_decision(&move_generator.plays, &game_state, 2, &[])
             .unwrap();
         let first_board = game_state.board_tiles.clone();
-        let play = move_generator.plays[kept.best_so_far()].play.clone();
+        let play = move_generator.plays[kept.best_so_far().unwrap()]
+            .play
+            .clone();
         game_state.play(&game_config, &mut deal_rng, &play).unwrap();
         game_state.next_turn().unwrap();
         assert_ne!(game_state.board_tiles, first_board);
@@ -8220,9 +8223,10 @@ mod tests {
         by_hand
             .begin_decision(&move_generator.plays, &game_state, 2, &shell_leaves)
             .unwrap();
-        let want = move_generator.plays[top_candidate_play_index_by_mean(&by_hand.candidates)]
-            .play
-            .clone();
+        let want = move_generator.plays
+            [top_candidate_play_index_by_mean(&by_hand.candidates).unwrap()]
+        .play
+        .clone();
         simmer.reseed(3);
         let mut picker = MovePicker::Simmer(Box::new(simmer));
         let mut picked = movegen::KurniaMoveGenerator::new(&game_config);

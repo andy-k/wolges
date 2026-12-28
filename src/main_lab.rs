@@ -958,7 +958,8 @@ fn sim_decide<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync +
     }
     driver.reseed(seed);
     driver.begin_decision(&move_generator.plays, game_state, iters, &[])?;
-    Ok(move_generator.plays[driver.best_so_far()].play.clone())
+    let best = driver.best_so_far().ok_or("no move to decide on")?;
+    Ok(move_generator.plays[best].play.clone())
 }
 
 #[inline]
