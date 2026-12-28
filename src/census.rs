@@ -869,6 +869,15 @@ pub struct AddTable {
 }
 
 impl AddTable {
+    // a table of no lattice, holding no memory
+    pub(crate) fn none() -> Self {
+        Self {
+            num_letters: 0,
+            add: Vec::new(),
+            by_letter: Vec::new(),
+        }
+    }
+
     #[inline(always)]
     pub fn new(lat: &MultisetLattice, letter_passes: bool) -> Self {
         Self::new_with_threads(lat, crate::parallelism::available(), letter_passes)
@@ -1295,6 +1304,18 @@ pub struct ApportionOut<'a, T> {
     pub ways: &'a mut [u64],
 }
 
+// where a board's completions go: num and den as in ApportionOut; and whether
+// each full rack is drawn at all (drawn: a bit each, drawn_len long)
+pub struct CompletionsOut<'a, T> {
+    pub num: &'a mut [T],
+    pub den: &'a mut [u64],
+    pub drawn: &'a mut [u64],
+}
+
+pub fn drawn_len(lat: &MultisetLattice) -> usize {
+    (lat.len() - lat.full_rack_start()).div_ceil(64)
+}
+
 pub struct ApportionMode {
     pub zeta: bool,
     pub null_leave: bool,
@@ -1323,11 +1344,21 @@ pub fn apportion_fused_completions<T: ApportionSum>(
     lat: &MultisetLattice,
     add: &AddTable,
     board: &ApportionBoard,
-    out: ApportionOut<T>,
+    out: CompletionsOut<T>,
     maxsheet: &mut [i32],
     mode: ApportionMode,
 ) -> error::Returns<bool> {
-    apportion_fused_with::<T, true>(lat, add, board, out, maxsheet, mode)
+    let CompletionsOut { num, den, drawn } = out;
+    assert!(drawn.len() == drawn_len(lat));
+    let ways = drawn;
+    apportion_fused_with::<T, true>(
+        lat,
+        add,
+        board,
+        ApportionOut { num, den, ways },
+        maxsheet,
+        mode,
+    )
 }
 
 #[inline]
@@ -1489,7 +1520,12 @@ fn apportion_fused_with<T: ApportionSum, const COMPLETIONS: bool>(
                 };
                 // the full rack's deals beside its best, as the sums below it
                 // read it (fold_full)
-                self.ways[idx - self.lo] = w;
+                if COMPLETIONS {
+                    let at = idx - self.lo;
+                    self.ways[at / 64] |= 1 << (at % 64);
+                } else {
+                    self.ways[idx - self.lo] = w;
+                }
                 self.most = self.most.max(u64::from(best.unsigned_abs()));
                 return Ok(());
             }
@@ -2727,7 +2763,7 @@ mod tests {
             for zeta in [false, true] {
                 let mut num = vec![0i64; full_start];
                 let mut den = vec![0u64; full_start];
-                let mut ways = vec![0u64; lat.len() - full_start];
+                let mut drawn = vec![0u64; drawn_len(&lat)];
                 let mut best = vec![UNPLAYABLE.raw(); lat.len()];
                 assert!(
                     apportion_fused_completions(
@@ -2739,10 +2775,10 @@ mod tests {
                             leave_max: &leave,
                             unseen: &pool,
                         },
-                        ApportionOut {
+                        CompletionsOut {
                             num: &mut num,
                             den: &mut den,
-                            ways: &mut ways,
+                            drawn: &mut drawn,
                         },
                         &mut best,
                         ApportionMode {

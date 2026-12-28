@@ -3485,7 +3485,7 @@ struct CensusWorker<K: GameKind> {
     blank_deltas: Vec<(u8, i32)>,
     num_board: Vec<i64>,
     den_board: Vec<u64>,
-    ways_board: Vec<u64>,
+    ways_board: Vec<u64>, // a full rack's ways, or with completion_weights a bit
     wide_board: Vec<i128>, // sums past i64, made when first needed
     maxsheet: Vec<i32>,
     unseen_tally: Vec<u8>,
@@ -3679,10 +3679,10 @@ fn census_board<K: GameKind, N: kwg::Node + Sync + Send>(
             lat,
             cg.add_table,
             &board,
-            census::ApportionOut {
+            census::CompletionsOut {
                 num: &mut w.num_board,
                 den: &mut w.den_board,
-                ways: &mut w.ways_board,
+                drawn: &mut w.ways_board,
             },
             &mut w.maxsheet,
             mode(),
@@ -3694,10 +3694,10 @@ fn census_board<K: GameKind, N: kwg::Node + Sync + Send>(
                 lat,
                 cg.add_table,
                 &board,
-                census::ApportionOut {
+                census::CompletionsOut {
                     num: &mut w.wide_board,
                     den: &mut w.den_board,
-                    ways: &mut w.ways_board,
+                    drawn: &mut w.ways_board,
                 },
                 &mut w.maxsheet,
                 mode(),
@@ -3717,9 +3717,11 @@ fn census_board<K: GameKind, N: kwg::Node + Sync + Send>(
                 census::ApportionSum::mean(w.wide_board[idx], den)?
             };
         }
-        for (slot, &ways) in full.iter_mut().zip(&w.ways_board) {
-            if ways == 0 {
-                *slot = census::UNPLAYABLE.raw();
+        for (slots, &drawn) in full.chunks_mut(64).zip(&w.ways_board) {
+            for (bit, slot) in slots.iter_mut().enumerate() {
+                if drawn >> bit & 1 == 0 {
+                    *slot = census::UNPLAYABLE.raw();
+                }
             }
         }
         if log_first {
@@ -4343,9 +4345,22 @@ fn generate_census_leaves<K: GameKind, N: kwg::Node + Sync + Send>(
         text::plural(&num_tiles, "tile", "tiles"),
     )?;
 
-    let add_table = {
+    let base_freqs: Vec<u8> = (0..alphabet.len()).map(|t| alphabet.freq(t)).collect();
+
+    // every multiset the tiles hold, and a generation's table's klv2 but its
+    // values: each of them from a tile to a full rack
+    let held = census_held(&lat, &base_freqs, threads)?;
+    let full_layout = census_klv2_layout(&lat, &|idx| held[idx], rack_size)?;
+    // up to this many multisets, filling every rack's best from the words each
+    // spells beats searching each rack's splits. The cutoff sits between the
+    // lattices of the 27 to 29 letter alphabets, where it was timed faster,
+    // and the 33 letter ones, where it was slower. Both give the same values.
+    let scatter = lat.len() <= 12000000;
+
+    let mut add_table = {
         let t = std::time::Instant::now();
-        let at = census::AddTable::new_with_threads(&lat, threads, true);
+        let letter_passes = scatter || !completion_weights;
+        let at = census::AddTable::new_with_threads(&lat, threads, letter_passes);
         writeln!(
             boxed_stdout_or_stderr(),
             "census: add-table {} {} x {num_letters} {} built in {:?}",
@@ -4363,14 +4378,6 @@ fn generate_census_leaves<K: GameKind, N: kwg::Node + Sync + Send>(
     // racks the pool can deal. Both give the same values; the crossover was
     // timed on the english tiles.
     let zeta_pool_min = 36;
-
-    // up to this many multisets, filling every rack's best from the words each
-    // spells beats searching each rack's splits. The cutoff sits between the
-    // lattices of the 27 to 29 letter alphabets, where it was timed faster,
-    // and the 33 letter ones, where it was slower. Both give the same values.
-    let scatter = lat.len() <= 12000000;
-
-    let base_freqs: Vec<u8> = (0..alphabet.len()).map(|t| alphabet.freq(t)).collect();
 
     let seed = seed_or_random(seed.as_ref())?;
     writeln!(boxed_stdout_or_stderr(), "seed: {seed}")?;
@@ -4411,10 +4418,6 @@ fn generate_census_leaves<K: GameKind, N: kwg::Node + Sync + Send>(
         error::Joined(board_counts.clone(), ", ")
     )?;
 
-    // every multiset the tiles hold, and a generation's table's klv2 but its
-    // values: each of them from a tile to a full rack
-    let held = census_held(&lat, &base_freqs, threads)?;
-    let full_layout = census_klv2_layout(&lat, &|idx| held[idx], rack_size)?;
     let max_keep = if full {
         rack_size
     } else {
@@ -4440,7 +4443,14 @@ fn generate_census_leaves<K: GameKind, N: kwg::Node + Sync + Send>(
             blank_deltas: Vec::new(),
             num_board: vec![0i64; lo],
             den_board: vec![0u64; lo],
-            ways_board: vec![0u64; lat_len - lo],
+            ways_board: vec![
+                0u64;
+                if completion_weights {
+                    census::drawn_len(&lat)
+                } else {
+                    lat_len - lo
+                }
+            ],
             wide_board: Vec::new(),
             maxsheet: lat.dense(0i32)?,
             unseen_tally: vec![0u8; num_letters],
@@ -4529,6 +4539,12 @@ fn generate_census_leaves<K: GameKind, N: kwg::Node + Sync + Send>(
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+        drop((leave, leave_max));
+        let last = g + 1 == gens;
+        if last {
+            workers = Vec::new();
+        }
+
         // the generation's table, every leave the tiles hold up to a full rack
         let (mut value, smoothed) = if completion_weights {
             (census_board_means(&lat, &sums, &counts)?, 0)
@@ -4542,6 +4558,9 @@ fn generate_census_leaves<K: GameKind, N: kwg::Node + Sync + Send>(
                 threads,
             )?
         };
+        if last {
+            add_table = census::AddTable::none();
+        }
         let filled = census_fill_in(&lat, &held, &mut value, rack_size)?;
         let values = census_values_f32(&value, threads)?;
         let (bin, num_leaves) = census_table_klv2(&full_layout, &values)?;
@@ -4556,6 +4575,7 @@ fn generate_census_leaves<K: GameKind, N: kwg::Node + Sync + Send>(
             },
             &summary,
         )?;
+        drop((sums, counts, summary));
         writeln!(
             boxed_stdout_or_stderr(),
             "census: gen {}/{gens} done ({}s), seed {gen_seed}, {boards} {}: {num_leaves} {} to {} (smoothed {smoothed}, filled in {filled}), {num_rows} {} summarized to {}",
