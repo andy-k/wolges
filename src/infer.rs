@@ -2827,6 +2827,11 @@ impl ExchangeRacks {
         None
     }
 
+    // how many racks have weight
+    pub fn num_racks(&self) -> usize {
+        self.weights.iter().filter(|&&weight| weight > 0.0).count()
+    }
+
     #[inline(always)]
     pub fn total(&self) -> f64 {
         self.sums.last().copied().unwrap_or(0.0)

@@ -88,6 +88,35 @@ impl Interned {
         self.slots[self.slot(key)].checked_sub(1)
     }
 
+    // slots for so many strings; none on a refused growth
+    fn regrow(&mut self, strings: usize) -> Option<()> {
+        let mut slots = Vec::new();
+        let len = strings.checked_mul(2)?.checked_next_power_of_two()?;
+        slots.try_reserve_exact(len).ok()?;
+        slots.resize(len, 0);
+        for (n, id) in (1..).zip(0..self.len()) {
+            let mut at = hashed(self.get(id)) & (len - 1);
+            while slots[at] != 0 {
+                at = (at + 1) & (len - 1);
+            }
+            slots[at] = n;
+        }
+        self.slots = slots;
+        Some(())
+    }
+
+    // room for so many strings more, of so many bytes in all, so that adding
+    // them regrows nothing; none on a refused growth
+    pub fn reserve(&mut self, strings: usize, bytes: usize) -> Option<()> {
+        self.bytes.try_reserve_exact(bytes).ok()?;
+        self.ends.try_reserve_exact(strings).ok()?;
+        let strings = self.len().checked_add(strings)?;
+        match strings.saturating_mul(2) > self.slots.len() {
+            true => self.regrow(strings),
+            false => Some(()),
+        }
+    }
+
     // key's number, and whether it is new; none on a refused growth. The table
     // is regrown before it is more than half full
     #[inline]
@@ -96,18 +125,7 @@ impl Interned {
             return Some((id, false));
         }
         if 2 * (self.len() + 1) > self.slots.len() {
-            let mut slots = Vec::new();
-            let len = (2 * (self.len() + 1)).next_power_of_two();
-            slots.try_reserve_exact(len).ok()?;
-            slots.resize(len, 0);
-            for (n, id) in (1..).zip(0..self.len()) {
-                let mut at = hashed(self.get(id)) & (len - 1);
-                while slots[at] != 0 {
-                    at = (at + 1) & (len - 1);
-                }
-                slots[at] = n;
-            }
-            self.slots = slots;
+            self.regrow(self.len() + 1)?;
         }
         self.bytes.try_reserve(key.len()).ok()?;
         self.ends.try_reserve(1).ok()?;
