@@ -5,7 +5,7 @@
 
 use super::{
     alphabet, bites, display, equity, error, fash, game_config, game_state, infer, klv, kwg,
-    matrix, movegen, play_scorer, zone,
+    matrix, movegen, parallelism, play_scorer, zone,
 };
 use play_scorer::Scores as _;
 use std::{
@@ -7932,21 +7932,14 @@ where
             drop(lent);
             Ok((found, more, full, Some(own.into_helper())))
         };
-        let helped = std::thread::scope(|s| {
-            let handles = (helpers.into_iter())
-                .map(|helper| s.spawn(move || lane(helper)))
-                .collect::<Vec<_>>();
-            (handles.into_iter())
-                .map(|handle| handle.join().unwrap())
-                .collect::<Vec<_>>()
-        });
+        let helped =
+            parallelism::run_all((helpers.into_iter()).map(|helper| move || lane(helper)))?;
         let work_buffer = &mut self.work_buffer;
         work_buffer
             .verdicts
             .resize(work_buffer.orders[ply].len(), None);
         let mut was_full = false;
-        for result in helped {
-            let (found, more, full, helper) = result?;
+        for (found, more, full, helper) in helped {
             work_buffer.table.held += more;
             was_full |= full;
             for (i, value, complete) in found {
@@ -10106,9 +10099,6 @@ where
         } else {
             BigInt::zero()
         });
-        fn held(deals: &Mutex<BigInt>) -> std::sync::MutexGuard<'_, BigInt> {
-            deals.lock().unwrap_or_else(PoisonError::into_inner)
-        }
         let stop = AtomicBool::new(false);
         // any thread's memory limit stopped it
         let refused = AtomicBool::new(false);
@@ -10134,6 +10124,10 @@ where
         let work = |search: &mut BagSearch<'_, '_, N, L, LEAN, M>,
                     limits: &BagLimits|
          -> error::Returns<Share> {
+            let _failing = Failing {
+                stop: &stop,
+                idle: &idle,
+            };
             let mut mine = Vec::new();
             // the margins of a move helped with, kept from one to the next
             let mut margins = Vec::new();
@@ -10143,8 +10137,8 @@ where
                 };
                 let (m, s) = (task / num_splits, task % num_splits);
                 if cuts {
-                    let most = most_of_all.minus(&held(&lost[m]));
-                    if cut[m].load(Relaxed) || most < *held(&beat) {
+                    let most = most_of_all.minus(&locked(&lost[m]));
+                    if cut[m].load(Relaxed) || most < *locked(&beat) {
                         cut[m].store(true, Relaxed);
                         continue;
                     }
@@ -10174,13 +10168,14 @@ where
                         let took = limits.t0.elapsed().saturating_sub(began);
                         mine.push((task, value, win, search.exact, took));
                         let ways = &splits[s].2;
-                        held(&lost[m]).add(&BigInt::product(ways, 2).minus(&halves_up(win, ways)));
-                        held(&won[m]).add(&halves_down(win, ways));
+                        locked(&lost[m])
+                            .add(&BigInt::product(ways, 2).minus(&halves_up(win, ways)));
+                        locked(&won[m]).add(&halves_down(win, ways));
                         if unvalued[m].fetch_sub(1, AcqRel) == 1 {
                             moves_valued.fetch_add(1, Relaxed);
                             if cuts && !cut[m].load(Relaxed) {
-                                let halves = held(&won[m]).clone();
-                                let mut beat = held(&beat);
+                                let halves = locked(&won[m]).clone();
+                                let mut beat = locked(&beat);
                                 if *beat < halves {
                                     *beat = halves;
                                 }
@@ -10289,15 +10284,17 @@ where
         let mut helpers = std::mem::take(&mut sub.helpers);
         helpers.resize_with(threads - 1, || None);
         let (shares, kept, pools, helpers) = std::thread::scope(|s| {
-            let handles = (kept
+            let mut rooms = kept
                 .into_iter()
                 .zip(pools)
                 .zip(helpers)
-                .zip(theirs.iter_mut()))
-            .map(|(((table, lanes), helper), arena)| {
+                .zip(theirs.iter_mut());
+            let start_one = || {
+                let (((table, lanes), helper), arena) =
+                    (rooms.next()).ok_or(std::io::ErrorKind::NotFound)?;
                 let work = &work;
                 let (memory, on_one_clock, model) = (&memory, &on_one_clock, &model);
-                s.spawn(move || {
+                std::thread::Builder::new().spawn_scoped(s, move || {
                     let fresh = (Some(klv), memory.clone());
                     let own = Self::of_helper(gc, graphs, run_letters, helper, fresh);
                     let mut own = match own {
@@ -10349,8 +10346,9 @@ where
                     let table = own.take_table();
                     (share, Some(table), lanes, Some(own.into_helper()))
                 })
-            })
-            .collect::<Vec<_>>();
+            };
+            // where the system gives none, this thread searches alone
+            let handles = parallelism::start(threads - 1, start_one).unwrap_or_default();
             let mut search = BagSearch {
                 gc,
                 graphs,
@@ -10374,7 +10372,10 @@ where
             let (mut shares, mut kept, mut pools, mut helpers) =
                 (vec![mine], Vec::new(), Vec::new(), Vec::new());
             for handle in handles {
-                let (share, table, lanes, helper) = handle.join().unwrap();
+                let Ok((share, table, lanes, helper)) = handle.join() else {
+                    shares.push(Err("a thread panicked".into()));
+                    continue;
+                };
                 shares.push(share);
                 kept.push(table);
                 pools.push(lanes);
@@ -15167,7 +15168,7 @@ impl<K: PartialEq, T> BagWork<K, T> {
         if !may_stop && !self.has_pauses.load(Relaxed) {
             return Ok((None, None));
         }
-        let mut slots = self.slots.lock().unwrap();
+        let mut slots = locked(&self.slots);
         if let Some(i) = slots
             .iter()
             .position(|slot| matches!(slot, BagWorkSlot::Paused(at, _) if is(at)))
@@ -15210,7 +15211,7 @@ impl<K: PartialEq, T> BagWork<K, T> {
     fn finish_paused(&self, slot: Option<usize>, paused: Option<(K, T)>) {
         use std::sync::atomic::Ordering::Relaxed;
         if let Some(i) = slot {
-            let mut slots = self.slots.lock().unwrap();
+            let mut slots = locked(&self.slots);
             slots[i] = if let Some((key, work)) = paused {
                 self.has_pauses.store(true, Relaxed);
                 BagWorkSlot::Paused(key, work)
@@ -15221,7 +15222,7 @@ impl<K: PartialEq, T> BagWork<K, T> {
     }
 
     fn clear(&mut self) {
-        self.slots.get_mut().unwrap().clear();
+        unlocked(&mut self.slots).clear();
         *self.has_pauses.get_mut() = false;
     }
 }
@@ -15454,7 +15455,7 @@ impl BagValued {
     fn deepen_keeping(&mut self, kept: Option<Self>, memory: Option<MemoryLimit>) -> Option<Self> {
         let bytes = (self.shards.iter_mut())
             .map(|shard| {
-                let shard = shard.get_mut().unwrap();
+                let shard = unlocked(shard);
                 shard.nodes.bytes()
                     + shard.endgames.bytes()
                     + shard.bounds.bytes()
@@ -15471,8 +15472,8 @@ impl BagValued {
         std::mem::swap(&mut self.shards, &mut answered.shards);
         let endgame = |endgame: &Option<(f64, bool)>| endgame.filter(|&(_, exact)| exact);
         for (shard, from) in (self.shards.iter_mut()).zip(answered.shards.iter_mut()) {
-            let shard = std::sync::Arc::make_mut(shard.get_mut().unwrap());
-            let from = &**from.get_mut().unwrap();
+            let shard = std::sync::Arc::make_mut(unlocked(shard));
+            let from = &**unlocked(from);
             (shard.nodes).refill_through(&from.nodes, BagEntry::deepened_from);
             (shard.endgames).refill_through(&from.endgames, endgame);
             (shard.bounds).refill_through(&from.bounds, |bound| *bound);
@@ -15498,7 +15499,7 @@ impl BagValued {
                 .map(|_| Default::default())
                 .collect(),
             under: (under.shards.iter())
-                .map(|shard| shard.lock().unwrap().clone())
+                .map(|shard| locked(shard).clone())
                 .collect(),
             ..Default::default()
         }
@@ -15515,7 +15516,7 @@ impl BagValued {
     // copy shares it
     fn empty(&mut self) {
         for shard in self.shards.iter_mut() {
-            let shard = shard.get_mut().unwrap();
+            let shard = unlocked(shard);
             match std::sync::Arc::get_mut(shard) {
                 Some(own) => {
                     let BagShard {
@@ -15542,7 +15543,7 @@ impl BagValued {
     #[inline(always)]
     fn read<R>(&self, key: u64, read: impl Fn(&BagShard) -> Option<R>) -> Option<R> {
         let at = key as usize % self.shards.len();
-        let found = read(&self.shards[at].lock().unwrap());
+        let found = read(&locked(&self.shards[at]));
         found.or_else(|| self.under.get(at).and_then(|shard| read(shard)))
     }
 
@@ -15552,7 +15553,7 @@ impl BagValued {
     fn write<R>(&self, key: u64, write: impl FnOnce(&mut BagShard) -> R) -> R {
         let mut shard = self.shards[key as usize % self.shards.len()]
             .lock()
-            .unwrap();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         write(std::sync::Arc::make_mut(&mut shard))
     }
 
@@ -15561,7 +15562,7 @@ impl BagValued {
     // afresh in one walk, the copy keeping its own
     fn deepen(&mut self) {
         for shard in self.shards.iter_mut() {
-            let shard = shard.get_mut().unwrap();
+            let shard = unlocked(shard);
             let endgame = |endgame: &Option<(f64, bool)>| endgame.filter(|&(_, exact)| exact);
             match std::sync::Arc::get_mut(shard) {
                 Some(shard) => {
@@ -15602,6 +15603,33 @@ struct HandOver<'i> {
 type HandOverWork = (InfoSet, Vec<movegen::Play>, Vec<(Vec<u8>, Vec<u8>, BigInt)>);
 
 const NO_FLOOR: u64 = u64::MAX;
+
+// what a mutex holds, whether or not a thread panicked with it
+#[inline(always)]
+fn locked<T>(held: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    held.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[inline(always)]
+fn unlocked<T>(held: &mut std::sync::Mutex<T>) -> &mut T {
+    (held.get_mut()).unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+// a thread's work under way: a panic in it stops the others, none left waiting
+struct Failing<'s> {
+    stop: &'s std::sync::atomic::AtomicBool,
+    idle: &'s Idle,
+}
+
+impl Drop for Failing<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            (self.stop).store(true, std::sync::atomic::Ordering::Relaxed);
+            self.idle.wake();
+        }
+    }
+}
 
 // what a thread with no task waits on: a hand-over opened, the last task that
 // hands the turn over finished, or the stop set
@@ -15644,7 +15672,7 @@ impl<'i> HandOver<'i> {
     // work opened to helpers, the first time only
     fn put(&self, work: HandOverWork) {
         use std::sync::atomic::Ordering::{Relaxed, Release};
-        let mut kept = self.work.lock().unwrap();
+        let mut kept = locked(&self.work);
         if kept.is_none() {
             self.back.store(work.1.len(), Relaxed);
             *kept = Some(std::sync::Arc::new(work));
@@ -15668,7 +15696,7 @@ impl<'i> HandOver<'i> {
         if !self.is_open() {
             return None;
         }
-        self.work.lock().unwrap().clone()
+        locked(&self.work).clone()
     }
 
     // the next move from the end for a helper, while it is past the task's
