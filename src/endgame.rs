@@ -6056,6 +6056,7 @@ where
         // the lanes walked that only the move two plies up changed are kept
         // for the later replies to the same list
         let (keep_rows, keep_cols) = (only_rows & !copy_rows, only_cols & !copy_cols);
+        let keeps_lanes = keep_rows | keep_cols != 0;
         #[cfg(debug_assertions)]
         let pool_check = &mut work_buffer.pool_check;
         #[cfg(debug_assertions)]
@@ -6157,7 +6158,8 @@ where
                     }
                     None => (0, word.iter().filter(|&&t| t != 0).count()),
                 };
-                let kept = ((if *down { keep_cols } else { keep_rows }) >> lane & 1 != 0)
+                let kept = (keeps_lanes
+                    && (if *down { keep_cols } else { keep_rows }) >> lane & 1 != 0)
                     .then(|| play.clone());
                 if push(play, uses, placed, false)?
                     && let Some(kept) = kept
