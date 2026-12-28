@@ -3,14 +3,14 @@
 use super::glance::{BoardOpenness, Glance, OpennessScratch, exact_openness, glance_at};
 use super::infer::{
     BoardPhase, Carried, Held, InferLeaves, InferSheet, LnBinom, MoveTiles, SpellPool, SpellTables,
-    WeighScratch, bag_size, build_sheet_spell_once, equity_fuzz, infer_sheet_for,
-    move_tiles_and_value, weigh_by_fuzz, weigh_racks,
+    WeighScratch, bag_size, equity_fuzz, infer_sheet_for, move_tiles_and_value, weigh_by_fuzz,
+    weigh_racks,
 };
-use super::simmer::CopyState;
+use super::simmer::{self, CopyState};
 use super::{
     alphabet, bites, board_layout, build, census, display, endgame, equity, error, fash,
-    game_config, game_state, klv, kwg, move_filter, move_picker, movegen, parallelism, play_scorer,
-    prob, racks, stats, text, win_pct,
+    game_config, game_state, klv, kwg, move_filter, move_picker, movegen, parallelism, prob, racks,
+    stats, text, win_pct,
 };
 use rand::prelude::*;
 use std::fmt::Write;
@@ -18,13 +18,15 @@ use std::io::Write as _;
 use std::str::FromStr;
 
 use super::game_args;
+use super::game_kind::{Arms, GameKind, ScorerOf, Words};
 use super::leave_shared::{
     GameRng, RunSeed, boxed_stdout_or_stderr, claim_output_path, compare_hasty_params,
     lexicon_holds, make_reader, make_writer, read_klv, read_kwg, run_stamp, seed_or_random,
     use_writer, write_whole, write_whole_by,
 };
 use super::move_picker::{BotArgs, BotChallenge, BotTables, EndPicker, PlayerPicker, picker_name};
-use super::movegen::BestMove;
+use super::movegen::{BestMove, Moves};
+use super::play_scorer::Scores;
 use super::streams::{Streams, census_mix64};
 
 static BASE62: &[u8; 62] = b"\
@@ -33,8 +35,8 @@ ABCDEFGHIJKLMNOPQRSTUVWXYZ\
 abcdefghijklmnopqrstuvwxyz\
 ";
 
-// the words' walk for one best move
-type Bulk = <movegen::KurniaMoveGenerator as movegen::Moves>::Best;
+// a game's walk for one best move
+type BestOf<K> = <<K as GameKind>::Moves as movegen::Moves>::Best;
 
 type KlvPair = (
     std::sync::Arc<klv::Klv<kwg::Node24>>,
@@ -1076,12 +1078,15 @@ struct Cli {
 }
 
 #[inline]
-fn run(
+fn run<K: GameKind, const LEAN_ONLY: bool>(
     task: Task,
     game_config: game_config::GameConfig,
     threads: usize,
     kbwg: bool,
-) -> error::Returns<()> {
+) -> error::Returns<()>
+where
+    endgame::Arm<LEAN_ONLY>: Arms<K::Moves>,
+{
     match task {
         Task::Autoplay(a) => {
             let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
@@ -1103,7 +1108,7 @@ fn run(
                 ),
                 threads,
             )?;
-            generate_autoplay_logs::<true, false, _, _>(
+            generate_autoplay_logs::<K, true, false, _, _>(
                 game_config,
                 kwg,
                 klv0,
@@ -1141,7 +1146,7 @@ fn run(
                 ),
                 threads,
             )?;
-            generate_autoplay_logs::<true, true, _, _>(
+            generate_autoplay_logs::<K, true, true, _, _>(
                 game_config,
                 kwg,
                 klv0,
@@ -1179,7 +1184,7 @@ fn run(
                 ),
                 threads,
             )?;
-            generate_autoplay_logs::<false, true, _, _>(
+            generate_autoplay_logs::<K, false, true, _, _>(
                 game_config,
                 kwg,
                 klv0,
@@ -1217,7 +1222,7 @@ fn run(
                 ),
                 threads,
             )?;
-            generate_gilles_summary(
+            generate_gilles_summary::<K, _, _>(
                 game_config,
                 kwg,
                 klv0,
@@ -1240,7 +1245,7 @@ fn run(
             let board_counts = parse_board_counts(&a.boards)?;
             let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
             let klvs = read_klv_pair(&game_config, &a.leave0, &a.leave1)?;
-            generate_census_leaves(
+            generate_census_leaves::<K, _>(
                 game_config,
                 kwg,
                 klvs,
@@ -1320,18 +1325,34 @@ fn run(
                 quiet: a.quiet,
             };
             match (a.lean, hasty_only) {
-                (false, false) => {
-                    compare_players::<_, _, false, false>(game_config, kwg, klv0, klv1, params)
-                }
-                (false, true) => {
-                    compare_players::<_, _, false, true>(game_config, kwg, klv0, klv1, params)
-                }
-                (true, false) => {
-                    compare_players::<_, _, true, false>(game_config, kwg, klv0, klv1, params)
-                }
-                (true, true) => {
-                    compare_players::<_, _, true, true>(game_config, kwg, klv0, klv1, params)
-                }
+                (false, false) => compare_players::<K, _, _, false, false, LEAN_ONLY>(
+                    game_config,
+                    kwg,
+                    klv0,
+                    klv1,
+                    params,
+                ),
+                (false, true) => compare_players::<K, _, _, false, true, LEAN_ONLY>(
+                    game_config,
+                    kwg,
+                    klv0,
+                    klv1,
+                    params,
+                ),
+                (true, false) => compare_players::<K, _, _, true, false, LEAN_ONLY>(
+                    game_config,
+                    kwg,
+                    klv0,
+                    klv1,
+                    params,
+                ),
+                (true, true) => compare_players::<K, _, _, true, true, LEAN_ONLY>(
+                    game_config,
+                    kwg,
+                    klv0,
+                    klv1,
+                    params,
+                ),
             }
         }
         Task::Racks(a) => {
@@ -1353,7 +1374,7 @@ fn run(
                 rack_source(None, false, a.racks.as_deref(), a.racks_build),
                 threads,
             )?;
-            harvest_boards(
+            harvest_boards::<K, _, _>(
                 game_config,
                 kwg,
                 klv,
@@ -1371,27 +1392,27 @@ fn run(
         Task::CensusBoard(a) => {
             let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
             let klv = read_klv(&game_config, &a.klv)?;
-            census_one_board(game_config, kwg, klv, &a.board, &a.racks)
+            census_one_board::<K, _, _>(game_config, kwg, klv, &a.board, &a.racks)
         }
         Task::Infer(a) => {
             let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
             let klv = read_klv(&game_config, &a.klv)?;
-            infer_one_move(game_config, kwg, klv, &a, threads)
+            infer_one_move::<K, _, _>(game_config, kwg, klv, &a, threads)
         }
         Task::Dynaleaves(a) => {
             let klv = read_klv(&game_config, &a.klv)?;
-            inspect_dynamic_leaves(game_config, klv, &a.rack, &a.board, threads)
+            inspect_dynamic_leaves::<K, _>(game_config, klv, &a.rack, &a.board, threads)
         }
-        Task::BoardStats(a) => board_stats(game_config, &mut make_reader(&a.boards)?, a.quiet),
+        Task::BoardStats(a) => board_stats::<K>(game_config, &mut make_reader(&a.boards)?, a.quiet),
         Task::Openness(a) => {
             let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
             let klv = read_klv(&game_config, &a.klv)?;
-            board_openness(game_config, kwg, klv, &a.boards, threads, a.quiet)
+            board_openness::<K, _, _>(game_config, kwg, klv, &a.boards, threads, a.quiet)
         }
         Task::Position(a) => {
             let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
             let klv = read_klv(&game_config, &a.klv)?;
-            inspect_position(
+            inspect_position::<K, _>(
                 game_config,
                 kwg,
                 klv,
@@ -1408,7 +1429,7 @@ fn run(
         Task::Winpct(a) => {
             let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
             let klv = std::sync::Arc::new(read_klv(&game_config, &a.leave)?);
-            generate_winpct_table(
+            generate_winpct_table::<K, _, _>(
                 game_config,
                 kwg,
                 klv,
@@ -1426,7 +1447,7 @@ fn run(
             let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
             let klv = std::sync::Arc::new(read_klv(&game_config, &a.leave)?);
             let table = win_pct::WinPctTable::from_csv(make_reader(&a.table)?)?;
-            generate_winpct_eval(
+            generate_winpct_eval::<K, _, _>(
                 game_config,
                 kwg,
                 klv,
@@ -1568,7 +1589,7 @@ pub fn main() -> error::MainReturns {
     let threads = cli
         .threads
         .map_or_else(parallelism::available, parallelism::requested);
-    run(cli.task, game_config, threads, cli.kbwg)?;
+    run::<Words, false>(cli.task, game_config, threads, cli.kbwg)?;
     writeln!(boxed_stdout_or_stderr(), "time taken: {:?}", t0.elapsed())?;
     Ok(())
 }
@@ -1627,6 +1648,7 @@ fn first_failure(
 
 #[inline]
 fn generate_autoplay_logs<
+    K: GameKind,
     const WRITE_LOGS: bool,
     const SUMMARIZE: bool,
     N: kwg::Node + Sync + Send,
@@ -1853,7 +1875,7 @@ fn generate_autoplay_logs<
                     undersampling_remediation_submission: &undersampling_remediation_submission,
                 };
                 let mut game_id = String::with_capacity(8);
-                let mut move_generator = Bulk::new(&game_config, lean);
+                let mut move_generator = BestOf::<K>::new(&game_config, lean);
                 let mut game_state = game_state::GameState::new(&game_config);
                 let mut cur_rack_as_vec = if SUMMARIZE {
                     Vec::with_capacity(game_config.rack_size() as usize)
@@ -2164,7 +2186,7 @@ fn generate_autoplay_logs<
                                         &mut aft_rack,
                                         word.iter().filter_map(|&tile| {
                                             if tile != 0 {
-                                                Some(tile & !((tile as i8) >> 7) as u8)
+                                                Some(ScorerOf::<K>::held_tile(tile))
                                             } else {
                                                 None
                                             }
@@ -2242,7 +2264,7 @@ fn generate_autoplay_logs<
                         };
 
                         game_state
-                            .play(&game_config, &mut rng, &play.play)?;
+                            .play_of::<ScorerOf<K>, _>(&game_config, &mut rng, &play.play)?;
 
                         let old_turn = game_state.turn;
                         num_turns[old_turn as usize] += 1;
@@ -2436,7 +2458,7 @@ fn generate_autoplay_logs<
 }
 
 #[inline]
-fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
+fn generate_gilles_summary<K: GameKind, N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     game_config: game_config::GameConfig,
     kwg: kwg::Kwg<N>,
     arc_klv0: std::sync::Arc<klv::Klv<L>>,
@@ -2555,7 +2577,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                 let seed = seed.clone();
                 std::thread::Builder::new().spawn_scoped(s, move || -> error::Returns<()> {
                     let graphs = vocab;
-                    let mut move_generator = Bulk::new(&game_config, lean);
+                    let mut move_generator = BestOf::<K>::new(&game_config, lean);
                     let mut game_state = game_state::GameState::new(&game_config);
                     let alphabet = game_config.alphabet();
                     let num_letters = alphabet.len() as usize;
@@ -2760,7 +2782,11 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                                 dynamic_leaves: None,
                             })?;
 
-                            game_state.play(&game_config, &mut rng, &play.play)?;
+                            game_state.play_of::<ScorerOf<K>, _>(
+                                &game_config,
+                                &mut rng,
+                                &play.play,
+                            )?;
                             let game_ended =
                                 game_state.check_game_ended(&game_config, &mut final_scores)?;
                             game_state.next_turn()?;
@@ -3721,10 +3747,10 @@ struct CensusParams {
 }
 
 // a census thread's game and tables, kept from one generation to the next
-struct CensusWorker {
+struct CensusWorker<K: GameKind> {
     game_state: game_state::GameState,
-    move_generator: movegen::KurniaMoveGenerator,
-    game_generator: Bulk, // the games' top plays
+    move_generator: K::Moves,
+    game_generator: BestOf<K>, // the games' top plays
     sheet: Vec<i32>,
     blank_deltas: Vec<(u8, i32)>,
     num_board: Vec<i64>,
@@ -3777,9 +3803,9 @@ struct CensusGen<'a, N: kwg::Node> {
 // window's tiles in turn by the board's number), then every full rack drawable
 // from its unseen tiles valued at its best equity, into the generation's sums
 #[inline]
-fn census_board<N: kwg::Node + Sync + Send>(
+fn census_board<K: GameKind, N: kwg::Node + Sync + Send>(
     cg: &CensusGen<'_, N>,
-    w: &mut CensusWorker,
+    w: &mut CensusWorker<K>,
     b: u64,
     boards: u64,
     shared: &std::sync::Mutex<CensusSums>,
@@ -3833,7 +3859,8 @@ fn census_board<N: kwg::Node + Sync + Send>(
                 pass_policy: movegen::PassPolicy::OnlyWhenForced,
                 dynamic_leaves: None,
             })?;
-            w.game_state.play(game_config, &mut rng, &play.play)?;
+            w.game_state
+                .play_of::<ScorerOf<K>, _>(game_config, &mut rng, &play.play)?;
             let ended = w
                 .game_state
                 .check_game_ended(game_config, &mut w.final_scores)?;
@@ -3862,7 +3889,7 @@ fn census_board<N: kwg::Node + Sync + Send>(
     w.unseen_tally.clone_from_slice(cg.base_freqs);
     for &t in w.game_state.board_tiles.iter() {
         if t != 0 {
-            let base = t & !((t as i8) >> 7) as u8;
+            let base = ScorerOf::<K>::held_tile(t);
             w.unseen_tally[base as usize] = w.unseen_tally[base as usize].saturating_sub(1);
         }
     }
@@ -3872,8 +3899,7 @@ fn census_board<N: kwg::Node + Sync + Send>(
     w.sheet.iter_mut().for_each(|v| *v = 0);
     let num_blanks_eff = (w.unseen_tally[0] as usize).min(rack_size);
     let ts = std::time::Instant::now();
-    let n_cand = build_sheet_spell_once(
-        &mut w.move_generator,
+    let n_cand = w.move_generator.fill_sheet(
         &w.game_state.board_tiles,
         SpellTables {
             game_config,
@@ -3887,8 +3913,7 @@ fn census_board<N: kwg::Node + Sync + Send>(
             rack_size,
             phase: BoardPhase::Midgame,
         },
-        &mut w.movegen_rack,
-        &mut w.blank_deltas,
+        (&mut w.movegen_rack, &mut w.blank_deltas),
         &mut w.sheet,
     )?;
     if log_first {
@@ -4062,9 +4087,9 @@ fn census_board<N: kwg::Node + Sync + Send>(
 // a generation's boards from `from` up to `to`, on the workers' threads, each
 // taking the next board until none is left or a thread fails, into its sums
 #[inline]
-fn census_boards<N: kwg::Node + Sync + Send>(
+fn census_boards<K: GameKind, N: kwg::Node + Sync + Send>(
     cg: &CensusGen<'_, N>,
-    workers: &mut [CensusWorker],
+    workers: &mut [CensusWorker<K>],
     from: u64,
     to: u64,
     shared: &std::sync::Mutex<CensusSums>,
@@ -4078,7 +4103,7 @@ fn census_boards<N: kwg::Node + Sync + Send>(
                 end: to - from,
             };
             while let Some(i) = claims.next() {
-                census_board(cg, w, order.board(i), to, shared)?;
+                census_board::<K, _>(cg, w, order.board(i), to, shared)?;
             }
             Ok(())
         }
@@ -4542,7 +4567,7 @@ fn census_possible_multisets(freqs: &[u8], rack_size: usize) -> usize {
 }
 
 #[inline]
-fn generate_census_leaves<N: kwg::Node + Sync + Send>(
+fn generate_census_leaves<K: GameKind, N: kwg::Node + Sync + Send>(
     game_config: game_config::GameConfig,
     kwg: kwg::Kwg<N>,
     (arc_klv0, arc_klv1): KlvPair,
@@ -4677,10 +4702,10 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
     )?;
     let mut workers = Vec::new();
     for _ in 0..num_threads {
-        workers.push(CensusWorker {
+        workers.push(CensusWorker::<K> {
             game_state: game_state::GameState::new(&game_config),
-            move_generator: movegen::KurniaMoveGenerator::new(&game_config),
-            game_generator: Bulk::new(&game_config, lean),
+            move_generator: K::Moves::new_in(&game_config),
+            game_generator: BestOf::<K>::new(&game_config, lean),
             sheet: lat.dense(census::UNPLAYABLE.raw())?,
             blank_deltas: Vec::new(),
             num_board: vec![0i64; lo],
@@ -4739,7 +4764,7 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
             valued: 0,
         });
         let mut boards = gen_boards;
-        census_boards(&cg, &mut workers, 0, boards, &shared)?;
+        census_boards::<K, _>(&cg, &mut workers, 0, boards, &shared)?;
         if g + 1 == gens && min_boards > 0 {
             loop {
                 let more = {
@@ -4766,7 +4791,7 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
                 if more == 0 {
                     break;
                 }
-                census_boards(&cg, &mut workers, boards, boards + more, &shared)?;
+                census_boards::<K, _>(&cg, &mut workers, boards, boards + more, &shared)?;
                 boards += more;
             }
         }
@@ -6419,9 +6444,9 @@ struct WinpctTables<'a, N: kwg::Node, L: kwg::Node> {
 }
 
 #[inline]
-fn winpct_play_game<N: kwg::Node, L: kwg::Node>(
+fn winpct_play_game<K: GameKind, N: kwg::Node, L: kwg::Node>(
     tables: WinpctTables<'_, N, L>,
-    move_generator: &mut Bulk,
+    move_generator: &mut BestOf<K>,
     game_state: &mut game_state::GameState,
     rng: &mut GameRng,
     snapshots: &mut Vec<(usize, usize, usize, usize, i32)>,
@@ -6456,7 +6481,7 @@ fn winpct_play_game<N: kwg::Node, L: kwg::Node>(
             pass_policy: movegen::PassPolicy::OnlyWhenForced,
             dynamic_leaves: None,
         })?;
-        game_state.play(game_config, rng, &play.play)?;
+        game_state.play_of::<ScorerOf<K>, _>(game_config, rng, &play.play)?;
         match game_state.check_game_ended(game_config, final_scores)? {
             game_state::CheckGameEnded::NotEnded => {}
             _ => break,
@@ -6467,7 +6492,7 @@ fn winpct_play_game<N: kwg::Node, L: kwg::Node>(
 }
 
 #[inline]
-fn generate_winpct_table<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
+fn generate_winpct_table<K: GameKind, N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     game_config: game_config::GameConfig,
     kwg: kwg::Kwg<N>,
     arc_klv: std::sync::Arc<klv::Klv<L>>,
@@ -6514,7 +6539,7 @@ fn generate_winpct_table<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>
                     next: &next_game,
                     end: num_games,
                 };
-                let mut move_generator = Bulk::new(&game_config, lean);
+                let mut move_generator = BestOf::<K>::new(&game_config, lean);
                 let mut game_state = game_state::GameState::new(&game_config);
                 let mut final_scores = vec![0i32; game_config.num_players() as usize];
                 let mut acc = win_pct::WinPctAccumulator::new();
@@ -6526,7 +6551,7 @@ fn generate_winpct_table<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>
                     // who goes first, drawn from the game's own stream, as
                     // autoplay draws it
                     game_state.turn = rng.random_range(0..game_config.num_players());
-                    winpct_play_game(
+                    winpct_play_game::<K, _, _>(
                         WinpctTables {
                             game_config: &game_config,
                             vocab,
@@ -6606,7 +6631,7 @@ impl WinpctBand {
 }
 
 #[inline]
-fn generate_winpct_eval<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
+fn generate_winpct_eval<K: GameKind, N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     game_config: game_config::GameConfig,
     kwg: kwg::Kwg<N>,
     arc_klv: std::sync::Arc<klv::Klv<L>>,
@@ -6656,7 +6681,7 @@ fn generate_winpct_eval<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                     next: &next_game,
                     end: num_games,
                 };
-                let mut move_generator = Bulk::new(&game_config, lean);
+                let mut move_generator = BestOf::<K>::new(&game_config, lean);
                 let mut game_state = game_state::GameState::new(&game_config);
                 let mut final_scores = vec![0i32; game_config.num_players() as usize];
                 let mut snapshots = Vec::<(usize, usize, usize, usize, i32)>::new();
@@ -6667,7 +6692,7 @@ fn generate_winpct_eval<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                     // who goes first, drawn from the game's own stream, as
                     // autoplay draws it
                     game_state.turn = rng.random_range(0..game_config.num_players());
-                    winpct_play_game(
+                    winpct_play_game::<K, _, _>(
                         WinpctTables {
                             game_config: &game_config,
                             vocab,
@@ -6787,8 +6812,8 @@ fn generate_winpct_eval<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
 // solve, its table renewed for each, within the player's time if it has one;
 // none when the solve finds none (stopped before any)
 #[inline]
-fn solved_move<'a, N: kwg::Node, L: kwg::Node, const LEAN: bool>(
-    solver: &mut Option<endgame::EndgameSolver<'a, N, L, LEAN>>,
+fn solved_move<'a, N: kwg::Node, L: kwg::Node, M: movegen::Moves, const LEAN: bool>(
+    solver: &mut Option<endgame::EndgameSolver<'a, N, L, LEAN, M>>,
     (game_config, vocab): (&'a game_config::GameConfig, &movegen::Vocab<N>),
     state: &game_state::GameState,
     time: Option<std::time::Duration>,
@@ -6801,7 +6826,7 @@ where
             solver.renew_for_another_solve(None);
             solver
         }
-        None => solver.insert(endgame::EndgameSolver::new(game_config, vocab)?),
+        None => solver.insert(endgame::EndgameSolver::new_of(game_config, vocab)?),
     };
     solver.init_players_after_scoreless_turns(
         &state.board_tiles,
@@ -6822,19 +6847,33 @@ where
 // the picker a player moves with: the one it hands over to, once the bag is
 // empty and it has one, else its own
 #[inline(always)]
-fn player_driver<'d, 'a, N: kwg::Node, L: kwg::Node>(
-    own: &'d mut move_picker::MovePicker<'a, N, L>,
-    end: &'d mut Option<move_picker::MovePicker<'a, N, L>>,
+fn player_driver<'d, 'a, N: kwg::Node, L: kwg::Node, M: movegen::Moves, const LEAN_ONLY: bool>(
+    own: &'d mut move_picker::MovePicker<'a, N, L, M, LEAN_ONLY>,
+    end: &'d mut Option<move_picker::MovePicker<'a, N, L, M, LEAN_ONLY>>,
     bag_empty: bool,
-) -> &'d mut move_picker::MovePicker<'a, N, L> {
+) -> &'d mut move_picker::MovePicker<'a, N, L, M, LEAN_ONLY>
+where
+    endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<M>,
+{
     match end {
         Some(end) if bag_empty => end,
         _ => own,
     }
 }
 
+// the tiles not on a board, a count a tile
 #[inline]
-fn census_one_board<N: kwg::Node, L: kwg::Node>(
+fn off_board<K: GameKind>(
+    game_config: &game_config::GameConfig,
+    board_tiles: &[u8],
+) -> error::Returns<Vec<u8>> {
+    let mut tiles = Vec::new();
+    game_config.tiles_off_board_of::<ScorerOf<K>>(board_tiles, &mut tiles)?;
+    Ok(tiles)
+}
+
+#[inline]
+fn census_one_board<K: GameKind, N: kwg::Node, L: kwg::Node>(
     game_config: game_config::GameConfig,
     kwg: kwg::Kwg<N>,
     klv: klv::Klv<L>,
@@ -6851,20 +6890,19 @@ fn census_one_board<N: kwg::Node, L: kwg::Node>(
     let board_tiles = fen_parser.parse(board_fen)?.to_vec();
     let tiles_on_board = board_tiles.iter().filter(|&&t| t != 0).count();
     let phase = BoardPhase::of_board(&board_tiles, &game_config);
-    let unseen_tally = game_config.tiles_off_board(&board_tiles)?;
+    let unseen_tally = off_board::<K>(&game_config, &board_tiles)?;
     let unseen: usize = unseen_tally.iter().map(|&c| c as usize).sum();
     census::check_letters(num_letters)?;
     let lat = census::MultisetLattice::new(num_letters, rack_size)?;
     let can_exchange = game_config.bag_allows_exchange(bag_size(&board_tiles, &game_config));
     let sheet_floor = if can_exchange { 0 } else { i32::MIN / 4 };
     let mut sheet = lat.dense(sheet_floor)?;
-    let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
+    let mut move_generator = K::Moves::new_in(&game_config);
     let mut movegen_rack = Vec::new();
     let mut blank_deltas = Vec::new();
     let num_blanks_eff = (unseen_tally[0] as usize).min(rack_size);
     let t0 = std::time::Instant::now();
-    let num_candidates = build_sheet_spell_once(
-        &mut move_generator,
+    let num_candidates = move_generator.fill_sheet(
         &board_tiles,
         SpellTables {
             game_config: &game_config,
@@ -6878,8 +6916,7 @@ fn census_one_board<N: kwg::Node, L: kwg::Node>(
             rack_size,
             phase: phase.clone(),
         },
-        &mut movegen_rack,
-        &mut blank_deltas,
+        (&mut movegen_rack, &mut blank_deltas),
         &mut sheet,
     )?;
     let sheet_elapsed = t0.elapsed();
@@ -6960,16 +6997,24 @@ fn census_one_board<N: kwg::Node, L: kwg::Node>(
             &mut kept,
             &mut best,
         )?;
-        move_generator.gen_moves_unfiltered(&movegen::GenMovesParams {
-            board_snapshot: &movegen::BoardSnapshot::new(&board_tiles, &game_config, graphs, &klv),
-            rack: &rack,
-            max_gen: 1,
-            num_exchanges_by_this_player: 0,
-            pass_policy: movegen::PassPolicy::OnlyWhenForced,
-            dynamic_leaves: None,
-        })?;
+        move_generator.gen_best::<false, _, _>(
+            &movegen::GenMovesParams {
+                board_snapshot: &movegen::BoardSnapshot::new(
+                    &board_tiles,
+                    &game_config,
+                    graphs,
+                    &klv,
+                ),
+                rack: &rack,
+                max_gen: 1,
+                num_exchanges_by_this_player: 0,
+                pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                dynamic_leaves: None,
+            },
+            None,
+        )?;
         shown.clear();
-        let movegen_best = match move_generator.plays.first() {
+        let movegen_best = match move_generator.plays().first() {
             None => {
                 shown.push_str("nothing");
                 f64::NAN
@@ -7078,8 +7123,8 @@ fn best_split(
 // "exch 3", or "pass"; in the word, . (or the letter already there) for a tile
 // on the board, lowercase for a blank
 #[inline]
-fn parse_infer_play<N: kwg::Node, L: kwg::Node>(
-    scorer: &mut play_scorer::PlayScorer,
+fn parse_infer_play<S: Scores, N: kwg::Node, L: kwg::Node>(
+    scorer: &mut S,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     s: &str,
 ) -> error::Returns<movegen::Play> {
@@ -7230,7 +7275,7 @@ fn parse_infer_play<N: kwg::Node, L: kwg::Node>(
 // dealt the mover, weighed by its chance to be dealt and by how far the move
 // falls short of the rack's best (exp(-gap / fuzz)), on this many threads
 #[inline]
-fn infer_one_move<N: kwg::Node, L: kwg::Node>(
+fn infer_one_move<K: GameKind, N: kwg::Node, L: kwg::Node>(
     game_config: game_config::GameConfig,
     kwg: kwg::Kwg<N>,
     klv: klv::Klv<L>,
@@ -7245,7 +7290,7 @@ fn infer_one_move<N: kwg::Node, L: kwg::Node>(
     let rack_size = game_config.rack_size() as usize;
     let mut fen_parser = display::BoardFenParser::new(alphabet, board_layout);
     let board_tiles = fen_parser.parse(&params.board)?.to_vec();
-    let mut pool = game_config.tiles_off_board(&board_tiles)?;
+    let mut pool = off_board::<K>(&game_config, &board_tiles)?;
     let bag = if let Some(rack_str) = &params.rack {
         let mut rack = Vec::new();
         alphabet::AlphabetReader::new_for_racks(alphabet).set_word(rack_str, &mut rack)?;
@@ -7266,7 +7311,7 @@ fn infer_one_move<N: kwg::Node, L: kwg::Node>(
     }
     let fuzz = equity_fuzz(params.fuzz)?;
     let board_snapshot = movegen::BoardSnapshot::new(&board_tiles, &game_config, vocab, &klv);
-    let mut scorer = play_scorer::PlayScorer::new();
+    let mut scorer = ScorerOf::<K>::new();
     let play = parse_infer_play(&mut scorer, &board_snapshot, &params.play)?;
     let mut placed = vec![0u8; num_letters];
     let (exchanged, move_value) =
@@ -7295,7 +7340,7 @@ fn infer_one_move<N: kwg::Node, L: kwg::Node>(
         crate::return_error!(format!("{bag} in the bag is too few to exchange"));
     }
     let mut sheet = Vec::new();
-    let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
+    let mut move_generator = K::Moves::new_in(&game_config);
     let (mut movegen_rack, mut blank_deltas) = (Vec::new(), Vec::new());
     let t0 = std::time::Instant::now();
     infer_sheet_for(
@@ -7445,7 +7490,7 @@ fn board_lines(text: &str) -> impl Iterator<Item = &str> {
 }
 
 #[inline]
-fn board_openness<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
+fn board_openness<K: GameKind, N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     game_config: game_config::GameConfig,
     kwg: kwg::Kwg<N>,
     klv: klv::Klv<L>,
@@ -7493,7 +7538,7 @@ fn board_openness<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                             next: claimed,
                             end: num_boards as u64,
                         };
-                        let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
+                        let mut move_generator = K::Moves::new_in(game_config);
                         let mut scratch = OpennessScratch::default();
                         let mut pool = Vec::new();
                         let mut out = Vec::new();
@@ -7513,7 +7558,8 @@ fn board_openness<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                                 .ok();
                             }
                             let board_tiles = &boards[i * area..(i + 1) * area];
-                            game_config.tiles_off_board_into(board_tiles, &mut pool)?;
+                            game_config
+                                .tiles_off_board_of::<ScorerOf<K>>(board_tiles, &mut pool)?;
                             if pool.iter().map(|&c| c as usize).sum::<usize>() <= rack_size {
                                 continue;
                             }
@@ -7661,7 +7707,7 @@ fn board_openness<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
 }
 
 #[inline]
-fn inspect_dynamic_leaves<L: kwg::Node>(
+fn inspect_dynamic_leaves<K: GameKind, L: kwg::Node>(
     game_config: game_config::GameConfig,
     klv: klv::Klv<L>,
     rack_str: &str,
@@ -7676,7 +7722,7 @@ fn inspect_dynamic_leaves<L: kwg::Node>(
     alphabet::AlphabetReader::new_for_racks(alphabet).set_word(rack_str, &mut rack)?;
     rack.sort_unstable();
     let mut fen_parser = display::BoardFenParser::new(alphabet, board_layout);
-    let mut pool = game_config.tiles_off_board(fen_parser.parse(board_fen)?)?;
+    let mut pool = off_board::<K>(&game_config, fen_parser.parse(board_fen)?)?;
     game_config.take_rack(&mut pool, &rack)?;
     let pool_size: usize = pool.iter().map(|&c| c as usize).sum();
     let (lat, add, full_v) = lattice_leaves(&klv, num_letters, rack_size, threads)?;
@@ -7789,22 +7835,25 @@ fn print_rack_keeps<L: kwg::Node>(
 }
 
 #[inline]
-fn print_moves<N: kwg::Node, L: kwg::Node>(
-    move_generator: &mut movegen::KurniaMoveGenerator,
+fn print_moves<K: GameKind, N: kwg::Node, L: kwg::Node>(
+    move_generator: &mut K::Moves,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     rack: &[u8],
     num_moves: Option<usize>,
     dynamic_leaves: Option<klv::DynamicLeavesRef<'_>>,
 ) -> error::Returns<()> {
-    move_generator.gen_moves_unfiltered(&movegen::GenMovesParams {
-        board_snapshot,
-        rack,
-        max_gen: num_moves.unwrap_or(usize::MAX),
-        num_exchanges_by_this_player: 0,
-        pass_policy: movegen::PassPolicy::OnlyWhenForced,
-        dynamic_leaves,
-    })?;
-    for play in &move_generator.plays {
+    move_generator.gen_best::<false, _, _>(
+        &movegen::GenMovesParams {
+            board_snapshot,
+            rack,
+            max_gen: num_moves.unwrap_or(usize::MAX),
+            num_exchanges_by_this_player: 0,
+            pass_policy: movegen::PassPolicy::OnlyWhenForced,
+            dynamic_leaves,
+        },
+        None,
+    )?;
+    for play in move_generator.plays() {
         writeln!(
             boxed_stdout_or_stderr(),
             "  {:>9.3}  {}",
@@ -7825,9 +7874,9 @@ struct PositionParams<'a> {
 }
 
 #[inline]
-fn inspect_position<N: kwg::Node, L: kwg::Node>(
+fn inspect_position<K: GameKind, L: kwg::Node>(
     game_config: game_config::GameConfig,
-    kwg: kwg::Kwg<N>,
+    kwg: kwg::Kwg<kwg::Node24>,
     klv: klv::Klv<L>,
     PositionParams {
         fen,
@@ -7865,7 +7914,7 @@ fn inspect_position<N: kwg::Node, L: kwg::Node>(
         &board_tiles,
     )?;
 
-    let off_board = game_config.tiles_off_board(&board_tiles)?;
+    let off_board = off_board::<K>(&game_config, &board_tiles)?;
     let mut unseen = off_board.clone();
     let mut rack_tiles = Vec::new();
     if let Some(rack) = rack {
@@ -7887,16 +7936,10 @@ fn inspect_position<N: kwg::Node, L: kwg::Node>(
             text::plural(&unseen_size, "tile", "tiles")
         )?;
     }
-    let (mut vowels, mut consonants) = (0usize, 0usize);
+    let mut unseen_tiles = Vec::with_capacity(unseen_size);
     let mut cells = Vec::with_capacity(num_letters);
     for (tile, &count) in (0u8..).zip(unseen.iter()) {
-        if tile != 0 {
-            if alphabet.is_vowel(tile) {
-                vowels += count as usize;
-            } else {
-                consonants += count as usize;
-            }
-        }
+        unseen_tiles.extend(std::iter::repeat_n(tile, usize::from(count)));
         cells.push(format!(
             "{:>2} {:>2}/{:<2}",
             alphabet.of_rack(tile).unwrap(),
@@ -7907,11 +7950,9 @@ fn inspect_position<N: kwg::Node, L: kwg::Node>(
     for line in cells.chunks(8) {
         writeln!(boxed_stdout_or_stderr(), "  {}", line.join("  ").trim_end())?;
     }
-    writeln!(
-        boxed_stdout_or_stderr(),
-        "  vowels {vowels}, consonants {consonants}, blanks {}",
-        unseen[0]
-    )?;
+    let mut kinds = String::new();
+    K::write_kinds(&mut kinds, alphabet, &unseen_tiles)?;
+    writeln!(boxed_stdout_or_stderr(), "  {kinds}")?;
     if rack.is_some() {
         let others = (game_config.num_players() as usize).saturating_sub(1) * rack_size;
         if unseen_size > others {
@@ -7921,14 +7962,10 @@ fn inspect_position<N: kwg::Node, L: kwg::Node>(
                 unseen_size - others
             )?;
         } else if game_config.num_players() == 2 {
-            let mut other = Vec::new();
-            for (tile, &count) in (0u8..).zip(unseen.iter()) {
-                other.extend(std::iter::repeat_n(tile, count as usize));
-            }
             writeln!(
                 boxed_stdout_or_stderr(),
                 "  the bag is empty: the other rack is {}",
-                alphabet.fmt_rack(&other)
+                alphabet.fmt_rack(&unseen_tiles)
             )?;
         } else {
             writeln!(boxed_stdout_or_stderr(), "  the bag is empty")?;
@@ -7955,9 +7992,15 @@ fn inspect_position<N: kwg::Node, L: kwg::Node>(
                     num_words += 1;
                     word.clear();
                     for j in start..i {
-                        word.push(board_tiles[strider.at(j)?] & 0x7f);
+                        word.push(board_tiles[strider.at(j)?]);
                     }
-                    if !lexicon_holds(&kwg, jumbled, &mut word) {
+                    let holds = if K::TAKES_GRAPH {
+                        word.iter_mut().for_each(|tile| *tile &= 0x7f);
+                        lexicon_holds(&kwg, jumbled, &mut word)
+                    } else {
+                        !K::readings(&kwg, &game_config, &word).is_empty()
+                    };
+                    if !holds {
                         let mut label = String::new();
                         for j in start..i {
                             label.push_str(alphabet.of_board(board_tiles[strider.at(j)?]).unwrap());
@@ -7972,22 +8015,31 @@ fn inspect_position<N: kwg::Node, L: kwg::Node>(
     if not_words.is_empty() {
         writeln!(
             boxed_stdout_or_stderr(),
-            "words: {num_words}, every one in the lexicon"
+            "{}s: {num_words}, every one {}",
+            K::LINE,
+            if K::TAKES_GRAPH {
+                "in the lexicon"
+            } else {
+                "valid"
+            }
         )?;
     } else {
         writeln!(
             boxed_stdout_or_stderr(),
-            "words: {num_words}, {} not in the lexicon: {}",
+            "{}s: {num_words}, {} {}: {}",
+            K::LINE,
             not_words.len(),
+            K::INVALID,
             not_words.join(" ")
         )?;
     }
     let shape = board_shape(board_layout, &board_tiles);
     writeln!(
         boxed_stdout_or_stderr(),
-        "shape: {} {}, mean word length {:.3}, perimeter per tile {:.3}, radius of gyration {:.3}, {} {}",
+        "shape: {} {}, mean {} length {:.3}, perimeter per tile {:.3}, radius of gyration {:.3}, {} {}",
         shape.area,
         text::plural(&shape.area, "tile", "tiles"),
+        K::LINE,
         if shape.num_words > 0 {
             shape.total_word_length as f64 / shape.num_words as f64
         } else {
@@ -8021,12 +8073,12 @@ fn inspect_position<N: kwg::Node, L: kwg::Node>(
             None => "every move".to_string(),
         };
         let board_snapshot = movegen::BoardSnapshot::new(&board_tiles, &game_config, vocab, &klv);
-        let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
+        let mut move_generator = K::Moves::new_in(&game_config);
         writeln!(
             boxed_stdout_or_stderr(),
             "rack {rack}: {shown} by the leaves"
         )?;
-        print_moves(
+        print_moves::<K, _, _>(
             &mut move_generator,
             &board_snapshot,
             &rack_tiles,
@@ -8038,7 +8090,7 @@ fn inspect_position<N: kwg::Node, L: kwg::Node>(
                 boxed_stdout_or_stderr(),
                 "rack {rack}: {shown} by dynamic leaves"
             )?;
-            print_moves(
+            print_moves::<K, _, _>(
                 &mut move_generator,
                 &board_snapshot,
                 &rack_tiles,
@@ -8108,7 +8160,7 @@ fn fnv1a64(mut hash: u64, bytes: &[u8]) -> u64 {
 }
 
 #[inline]
-fn harvest_boards<N: kwg::Node, L: kwg::Node>(
+fn harvest_boards<K: GameKind, N: kwg::Node, L: kwg::Node>(
     game_config: game_config::GameConfig,
     kwg: kwg::Kwg<N>,
     klv: klv::Klv<L>,
@@ -8116,14 +8168,14 @@ fn harvest_boards<N: kwg::Node, L: kwg::Node>(
     params: HarvestParams,
 ) -> error::Returns<()> {
     if params.lean {
-        harvest_boards_impl::<N, L, true>(game_config, kwg, klv, out_path, params)
+        harvest_boards_impl::<K, N, L, true>(game_config, kwg, klv, out_path, params)
     } else {
-        harvest_boards_impl::<N, L, false>(game_config, kwg, klv, out_path, params)
+        harvest_boards_impl::<K, N, L, false>(game_config, kwg, klv, out_path, params)
     }
 }
 
 #[inline]
-fn harvest_boards_impl<N: kwg::Node, L: kwg::Node, const LEAN: bool>(
+fn harvest_boards_impl<K: GameKind, N: kwg::Node, L: kwg::Node, const LEAN: bool>(
     game_config: game_config::GameConfig,
     kwg: kwg::Kwg<N>,
     klv: klv::Klv<L>,
@@ -8151,7 +8203,7 @@ fn harvest_boards_impl<N: kwg::Node, L: kwg::Node, const LEAN: bool>(
     let mut ticked = 0u64;
     let alphabet = game_config.alphabet();
     let board_layout = game_config.board_layout();
-    let mut generator = Bulk::new(&game_config, LEAN);
+    let mut generator = BestOf::<K>::new(&game_config, LEAN);
     let mut game_state = game_state::GameState::new(&game_config);
     let mut final_scores = vec![0i32; game_config.num_players() as usize];
     let mut out = std::io::BufWriter::new(make_writer(out_path)?);
@@ -8195,7 +8247,7 @@ fn harvest_boards_impl<N: kwg::Node, L: kwg::Node, const LEAN: bool>(
                 &board_snapshot,
                 game_state.current_player(),
             ))?;
-            game_state.play(&game_config, &mut rng, &play.play)?;
+            game_state.play_of::<ScorerOf<K>, _>(&game_config, &mut rng, &play.play)?;
             ply += 1;
             if stride.is_some_and(|stride| ply.is_multiple_of(stride.get())) {
                 fen(&mut out, &game_state.board_tiles)?;
@@ -8340,7 +8392,7 @@ fn board_shape(board_layout: &board_layout::BoardLayout, board_tiles: &[u8]) -> 
 }
 
 #[inline]
-fn board_stats(
+fn board_stats<K: GameKind>(
     game_config: game_config::GameConfig,
     reader: &mut Box<dyn std::io::Read>,
     quiet: bool,
@@ -8390,8 +8442,8 @@ fn board_stats(
     writeln!(std::io::stdout(), "boards: {boards}")?;
     for (label, stat) in [
         ("tiles on board", &area),
-        ("words", &words),
-        ("mean word length", &word_length),
+        (&format!("{}s", K::LINE), &words),
+        (&format!("mean {} length", K::LINE), &word_length),
         ("perimeter per tile", &perimeter_per_area),
         ("radius of gyration", &radius),
         ("holes", &holes),
@@ -8444,7 +8496,7 @@ impl<N: kwg::Node, L: kwg::Node> HastyCompare<'_, N, L> {
     }
 
     #[inline]
-    fn step(
+    fn step<K: GameKind>(
         &self,
         state: &mut game_state::GameState,
         rng: &mut GameRng,
@@ -8452,7 +8504,7 @@ impl<N: kwg::Node, L: kwg::Node> HastyCompare<'_, N, L> {
         turns: &mut u32,
         swapped: usize,
     ) -> error::Returns<Option<CompareResult>> {
-        state.play(self.game_config, rng, play)?;
+        state.play_of::<ScorerOf<K>, _>(self.game_config, rng, play)?;
         *turns += 1;
         let mut scores = [0; 2];
         let end = state.check_game_ended(self.game_config, &mut scores)?;
@@ -8464,31 +8516,31 @@ impl<N: kwg::Node, L: kwg::Node> HastyCompare<'_, N, L> {
         }
     }
 
-    fn tail(
+    fn tail<K: GameKind>(
         &self,
-        generator: &mut Bulk,
+        generator: &mut BestOf<K>,
         state: &mut game_state::GameState,
         rng: &mut GameRng,
         first: &movegen::Play,
         mut turns: u32,
         swapped: usize,
     ) -> error::Returns<CompareResult> {
-        if let Some(result) = self.step(state, rng, first, &mut turns, swapped)? {
+        if let Some(result) = self.step::<K>(state, rng, first, &mut turns, swapped)? {
             return Ok(result);
         }
         loop {
             let board = self.board(state, state.turn as usize ^ swapped);
             let params = compare_hasty_params(&board, state.current_player());
             let play = &generator.best(&params)?.play;
-            if let Some(result) = self.step(state, rng, play, &mut turns, swapped)? {
+            if let Some(result) = self.step::<K>(state, rng, play, &mut turns, swapped)? {
                 return Ok(result);
             }
         }
     }
 
-    fn pair(
+    fn pair<K: GameKind>(
         &self,
-        generator: &mut Bulk,
+        generator: &mut BestOf<K>,
         state: &mut game_state::GameState,
         mirrored: &mut game_state::GameState,
         rng: &mut GameRng,
@@ -8503,19 +8555,19 @@ impl<N: kwg::Node, L: kwg::Node> HastyCompare<'_, N, L> {
             // stay in step. The leave tables also agree once the bag empties.
             let result = if self.same_leaves || state.bag.is_empty() {
                 let play = &generator.best(&params)?.play;
-                self.step(state, rng, play, &mut turns, 0)?
+                self.step::<K>(state, rng, play, &mut turns, 0)?
             } else {
                 let [first, second] =
                     generator.best_for_two(&params, self.leaves.clone().ordered(player), paired)?;
                 if first != second {
                     mirrored.clone_from(state);
                     let mut mirrored_rng = rng.copy_state();
-                    let result = self.tail(generator, state, rng, &first, turns, 0)?;
+                    let result = self.tail::<K>(generator, state, rng, &first, turns, 0)?;
                     let other =
-                        self.tail(generator, mirrored, &mut mirrored_rng, &second, turns, 1)?;
+                        self.tail::<K>(generator, mirrored, &mut mirrored_rng, &second, turns, 1)?;
                     return Ok(([result, other], true));
                 }
-                self.step(state, rng, &first, &mut turns, 0)?
+                self.step::<K>(state, rng, &first, &mut turns, 0)?
             };
             if let Some((first, second, turns, end)) = result {
                 return Ok((
@@ -8532,10 +8584,12 @@ impl<N: kwg::Node, L: kwg::Node> HastyCompare<'_, N, L> {
 
 #[inline]
 fn compare_players<
+    K: GameKind,
     N: kwg::Node + Sync + Send + 'static,
     L: kwg::Node + Sync + Send + 'static,
     const LEAN: bool,
     const HASTY_ONLY: bool,
+    const LEAN_ONLY: bool,
 >(
     game_config: game_config::GameConfig,
     kwg: kwg::Kwg<N>,
@@ -8553,6 +8607,7 @@ fn compare_players<
 ) -> error::Returns<()>
 where
     endgame::Arm<LEAN>: endgame::ArmPool,
+    endgame::Arm<LEAN_ONLY>: Arms<K::Moves>,
 {
     let [p0, p1] = &bots;
     let turn_times = [p0.turn_time()?, p1.turn_time()?];
@@ -8797,11 +8852,11 @@ where
                     next: &claimed_pairs,
                     end: num_game_pairs,
                 };
-                let mut generator = Bulk::new(&game_config, LEAN);
+                let mut generator = BestOf::<K>::new(&game_config, LEAN);
                 let mut paired = movegen::PairedHasty::default();
                 let mut filtered_movegen =
                     bots.each_ref().map(|bot| bot.gen_moves(&game_config, kwg));
-                let mut driver_p0 = bots[0].move_picker(
+                let mut driver_p0 = bots[0].move_picker::<_, _, K::Moves, LEAN_ONLY>(
                     &game_config,
                     vocab,
                     &arc_klv0,
@@ -8815,7 +8870,7 @@ where
                         infer_leaves: infer_leaves[0],
                     },
                 )?;
-                let mut driver_p1 = bots[1].move_picker(
+                let mut driver_p1 = bots[1].move_picker::<_, _, K::Moves, LEAN_ONLY>(
                     &game_config,
                     vocab,
                     &arc_klv1,
@@ -8830,9 +8885,10 @@ where
                     },
                 )?;
                 // each player's solver, made at its first solve
-                let mut solvers: [Option<endgame::EndgameSolver<N, L, LEAN>>; 2] = [None, None];
-                let mut end_p0 = bots[0].end_picker()?;
-                let mut end_p1 = bots[1].end_picker()?;
+                let mut solvers: [Option<endgame::EndgameSolver<N, L, LEAN, K::Moves>>; 2] =
+                    [None, None];
+                let mut end_p0 = bots[0].end_picker::<_, _, K::Moves, LEAN_ONLY>()?;
+                let mut end_p1 = bots[1].end_picker::<_, _, K::Moves, LEAN_ONLY>()?;
                 let mut game_state = game_state::GameState::new(&game_config);
                 let mut saved_game_state = game_state.clone();
                 let mut final_scores = vec![0i32; game_config.num_players() as usize];
@@ -8853,7 +8909,7 @@ where
                     let mut rng = GameRng::from_stream(&seed, pair_idx);
                     game_state.reset_and_draw_tiles_double_ended(&game_config, &mut rng);
                     let (pair_results, pair_diverged) = if let Some(hasty) = hasty {
-                        hasty.pair(
+                        hasty.pair::<K>(
                             &mut generator,
                             &mut game_state,
                             &mut saved_game_state,
@@ -8918,7 +8974,7 @@ where
                                         && let Some((lat, add, full_v)) = dyn_ctx_ref
                                     {
                                         let mut pool =
-                                            game_config.tiles_off_board(&game_state.board_tiles)?;
+                                            off_board::<K>(&game_config, &game_state.board_tiles)?;
                                         game_config.take_rack(
                                             &mut pool,
                                             &game_state.current_player().rack,
@@ -9000,7 +9056,7 @@ where
                                         (last, &mut next_carried),
                                     )?;
                                     std::mem::swap(&mut carried[player], &mut next_carried);
-                                    &generator.moves().plays[0].play
+                                    &generator.moves().plays()[0].play
                                 };
                                 put_back[player].clear();
                                 if let movegen::Play::Exchange { tiles } = play {
@@ -9021,7 +9077,11 @@ where
                                 } else {
                                     first_game_moves.push(play.clone());
                                 }
-                                game_state.play(&game_config, &mut rng, play)?;
+                                game_state.play_of::<ScorerOf<K>, _>(
+                                    &game_config,
+                                    &mut rng,
+                                    play,
+                                )?;
                                 num_turns += 1;
                                 let end =
                                     game_state.check_game_ended(&game_config, &mut final_scores)?;
@@ -9774,8 +9834,8 @@ WCMP_P2_SCORE 402.000000
         let vocab_view = crate::movegen::Vocab::bare(&kwg);
         let board_snapshot =
             movegen::BoardSnapshot::new(&board_tiles, &game_config, &vocab_view, &klv);
-        let scorer = std::cell::RefCell::new(play_scorer::PlayScorer::new());
-        let read = |s: &str| parse_infer_play(&mut scorer.borrow_mut(), &board_snapshot, s);
+        let scorer = std::cell::RefCell::new(crate::play_scorer::PlayScorer::new());
+        let read = |s: &str| parse_infer_play(&mut *scorer.borrow_mut(), &board_snapshot, s);
         let refused = |s: &str| read(s).err().map(|e| e.to_string()).unwrap_or_default();
         assert!(matches!(
             read("8H QIS"),
@@ -10245,7 +10305,7 @@ WCMP_P2_SCORE 402.000000
         let boards_path = format!("{dir}/boards");
         for lean in [false, true] {
             let boards = |racks: Option<RackSource>| {
-                harvest_boards(
+                harvest_boards::<Words, _, _>(
                     game_config.clone(),
                     kwg::kbwg_from_bytes_alloc(kwg_bytes.to_vec(), false).unwrap(),
                     read_klv_with_racks(&game_config, &leaves_path, racks, 1).unwrap(),
@@ -10269,7 +10329,7 @@ WCMP_P2_SCORE 402.000000
                 walked,
                 "lean {lean}"
             );
-            harvest_boards(
+            harvest_boards::<Words, _, _>(
                 game_config.clone(),
                 kwg::kbwg_from_bytes_alloc(kwg_bytes.to_vec(), false).unwrap(),
                 read_klv_with_racks(&game_config, &leaves_path, None, 1).unwrap(),
@@ -10355,7 +10415,7 @@ WCMP_P2_SCORE 402.000000
         let seed = RunSeed::Long(bytes);
         let table = |threads: usize| {
             let out = format!("{dir}/winpct-{threads}.csv");
-            generate_winpct_table(
+            generate_winpct_table::<Words, _, _>(
                 game_config.clone(),
                 kwg::kbwg_from_bytes_alloc(kwg_bytes.to_vec(), false).unwrap(),
                 std::sync::Arc::clone(&klv),
@@ -10421,7 +10481,7 @@ WCMP_P2_SCORE 402.000000
         std::fs::create_dir_all(&dir).unwrap();
         let boards_path = format!("{dir}/boards");
         let boards = |game_config: &game_config::GameConfig, kwg_bytes: &[u8], lean, digest| {
-            harvest_boards(
+            harvest_boards::<Words, _, _>(
                 game_config.clone(),
                 kwg::kbwg_from_bytes_alloc(kwg_bytes.to_vec(), false).unwrap(),
                 read_klv(game_config, "-").unwrap(),
