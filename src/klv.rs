@@ -357,19 +357,32 @@ pub fn value_text_into<F: ryu::Float>(value: F, out: &mut String) {
 // formatting into the wasm, which never prints one otherwise.
 #[inline(always)]
 fn millipoints(i: usize, value: f32) -> error::Returns<i32> {
-    let scaled = (f64::from(value) * f64::from(equity::SCALE)).round();
-    if (f64::from(i32::MIN)..-f64::from(i32::MIN)).contains(&scaled) {
-        Ok(scaled as i32)
-    } else {
-        let kind = if value.is_nan() {
-            "not a number"
-        } else if value.is_infinite() {
-            "an infinity"
-        } else {
-            "past an i32 of millipoints"
-        };
-        Err(format!("klv's leave {i} has a value that is {kind}, which a leave cannot hold").into())
+    match rounded(value) {
+        Some(scaled) => Ok(scaled),
+        None => Err(not_a_leave(i, value)),
     }
+}
+
+// the nearest millipoints, half away from zero as f64's round, which this
+// equals for every f32, as an f64 holds each times the scale, and half more,
+// exactly; none where an i32 cannot hold them
+#[inline(always)]
+fn rounded(value: f32) -> Option<i32> {
+    let scaled = f64::from(value) * f64::from(equity::SCALE);
+    let past = scaled + 0.5f64.copysign(scaled);
+    (past > f64::from(i32::MIN) - 1.0 && past < -f64::from(i32::MIN)).then_some(past as i32)
+}
+
+#[cold]
+fn not_a_leave(i: usize, value: f32) -> error::BoxAnyError {
+    let kind = if value.is_nan() {
+        "not a number"
+    } else if value.is_infinite() {
+        "an infinity"
+    } else {
+        "past an i32 of millipoints"
+    };
+    format!("klv's leave {i} has a value that is {kind}, which a leave cannot hold").into()
 }
 
 // the leaves' graph and its word counts, which also refuse a graph that loops;
@@ -489,21 +502,36 @@ fn check_leaves<L: kwg::Node>(
     Ok(())
 }
 
-// the values in a piece of a klv2's bytes or a klv's, each made millipoints
+// the values in a piece of a klv2's bytes or a klv's, each made millipoints,
+// after those in leaves; range made to hold them
 #[inline(always)]
-fn push_values(leaves: &mut Vec<i32>, piece: &[u8], is_klv2: bool) -> error::Returns<()> {
+fn push_values(
+    leaves: &mut Vec<i32>,
+    piece: &[u8],
+    is_klv2: bool,
+    range: &mut (i32, i32),
+) -> error::Returns<()> {
+    let from = leaves.len();
+    let (mut lo, mut hi) = *range;
     if is_klv2 {
-        for value in piece.as_chunks::<4>().0 {
-            leaves.push(millipoints(leaves.len(), f32::from_le_bytes(*value))?);
+        let values = piece.as_chunks::<4>().0;
+        leaves.resize(from + values.len(), 0);
+        for (i, (leave, value)) in (from..).zip(leaves[from..].iter_mut().zip(values)) {
+            *leave = millipoints(i, f32::from_le_bytes(*value))?;
+            (lo, hi) = (lo.min(*leave), hi.max(*leave));
         }
     } else {
         // a klv's i16 counts 1/256 of a point, kept as the nearest
         // millipoints, half away from zero as a klv2's f32 rounds
-        for value in piece.as_chunks::<2>().0 {
+        let values = piece.as_chunks::<2>().0;
+        leaves.resize(from + values.len(), 0);
+        for (leave, value) in leaves[from..].iter_mut().zip(values) {
             let scaled = i32::from(i16::from_le_bytes(*value)) * equity::SCALE;
-            leaves.push((scaled + 128 * scaled.signum()) / 256);
+            *leave = (scaled + 128 * scaled.signum()) / 256;
+            (lo, hi) = (lo.min(*leave), hi.max(*leave));
         }
     }
+    *range = (lo, hi);
     Ok(())
 }
 
@@ -566,10 +594,7 @@ impl<L: kwg::Node> Klv<L> {
         while reading.at < values_len {
             let piece = &mut buf[..kwg::PIECE.min(values_len - reading.at)];
             read(values_at + reading.at, piece);
-            let from = leaves.len();
-            push_values(leaves, piece, is_klv2)?;
-            let (lo, hi) = range_of(&leaves[from..]);
-            reading.range = (reading.range.0.min(lo), reading.range.1.max(hi));
+            push_values(leaves, piece, is_klv2, &mut reading.range)?;
             reading.at += piece.len();
             if pause.is_some_and(|pause| pause()) {
                 return Ok(None);
@@ -601,16 +626,17 @@ impl<L: kwg::Node> Klv<L> {
         let mut leaves = kwg::with_room(lv_len).ok_or(crate::endgame::Refused)?;
         let mut buf = kwg::zeros(piece_len.min(values_len)).ok_or(crate::endgame::Refused)?;
         let mut at = 0;
+        let mut range = (0, 0);
         while at < values_len {
             let piece = &mut buf[..piece_len.min(values_len - at)];
             read(values_at + at, piece);
-            push_values(&mut leaves, piece, is_klv2)?;
+            push_values(&mut leaves, piece, is_klv2, &mut range)?;
             at += piece.len();
         }
         Ok(Klv {
             kwg,
             counts,
-            range: range_of(&leaves),
+            range,
             leaves: leaves.into_boxed_slice(),
             racks: None,
         })
