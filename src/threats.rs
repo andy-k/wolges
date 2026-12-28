@@ -49,7 +49,6 @@ fn deal<F: FnMut(&[u8], f64) -> bool>(
 // the sum, and its compensation; size: how much is made between looks at the
 // clock
 struct ThreatMaking {
-    opponent: opponent::OpponentLeaves,
     next: usize,
     path: Vec<u8>,
     resuming: bool,
@@ -496,11 +495,23 @@ impl ThreatWeigher {
                 }
             }
         }
+        self.add((top, whole), weight, tables.square_best, sums);
+    }
+
+    // the rack stamped, its best score and whether a play takes all of it
+    #[inline(always)]
+    fn add(
+        &self,
+        (top, whole): (i32, bool),
+        weight: f64,
+        square_best: &[i32],
+        sums: &mut ThreatSums,
+    ) {
         for &at in &self.touched {
             let score = self.rack_square[at].1;
             sums.square_expected[at] += weight * score as f64;
             sums.square_reach[at] += weight;
-            if score == tables.square_best[at] {
+            if score == square_best[at] {
                 sums.square_chance[at] += weight;
             }
         }
@@ -508,6 +519,163 @@ impl ThreatWeigher {
         if whole {
             sums.bingo += weight;
         }
+    }
+}
+
+// the racks drawn before every play is listed, each with its own plays walked:
+// their sums and each square's best score, and the rack under way
+struct ThreatEarly {
+    sums: ThreatSums,
+    best: Vec<i32>,
+    racks: usize,
+    weigher: ThreatWeigher,
+    lists: movegen::PoolLists,
+    left: Vec<u8>,
+    rack: Vec<u8>,
+    walk: Option<ThreatEarlyWalk>,
+    size: u64, // how much is walked between looks at the clock
+}
+
+struct ThreatEarlyWalk {
+    from: u64,
+    part: movegen::PoolPart,
+    top: i32,
+    whole: bool,
+}
+
+impl ThreatEarly {
+    fn new() -> Self {
+        Self {
+            sums: ThreatSums::new(),
+            best: Vec::new(),
+            racks: 0,
+            weigher: ThreatWeigher::new(),
+            lists: Default::default(),
+            left: Vec::new(),
+            rack: Vec::new(),
+            walk: None,
+            size: 1,
+        }
+    }
+
+    // none on a refused growth
+    fn begin(&mut self, squares: usize) -> Option<()> {
+        if self.best.is_empty() {
+            self.sums.refill(0, squares)?;
+            self.weigher.rack_square.try_reserve_exact(squares).ok()?;
+            self.weigher.rack_square.resize(squares, (usize::MAX, 0));
+            self.best.try_reserve_exact(squares).ok()?;
+            self.best.resize(squares, i32::MIN);
+        }
+        Some(())
+    }
+
+    // a rack of so many tiles, in tile order, by what the opponent may hold
+    fn draw(
+        &mut self,
+        opponent: &opponent::OpponentLeaves,
+        (unseen, size): (&[u8], usize),
+        rng: &mut rand::rngs::ChaCha20Rng,
+    ) {
+        self.left.clear();
+        self.left.extend_from_slice(unseen);
+        self.rack.clear();
+        match opponent {
+            opponent::OpponentLeaves::Listed(listed) => {
+                let total = listed.iter().map(|(_, weight)| weight).sum::<f64>();
+                let mut at = rng.random::<f64>() * total;
+                let mut held = &[][..];
+                for (leave, weight) in listed.iter().filter(|(_, weight)| *weight > 0.0) {
+                    held = leave;
+                    at -= weight;
+                    if at < 0.0 {
+                        break;
+                    }
+                }
+                self.rack.extend_from_slice(held);
+            }
+            opponent::OpponentLeaves::Inferred(inferred) => match &inferred.racks {
+                Some(racks) => {
+                    let mut counts = vec![0; racks.num_letters()];
+                    racks.pick_into(rng.random::<f64>() * racks.total(), &mut counts);
+                    for (tile, &count) in (0u8..).zip(&counts) {
+                        (self.rack).extend(std::iter::repeat_n(tile, usize::from(count)));
+                    }
+                }
+                None => {
+                    let leaves = &inferred.leaves;
+                    (self.rack)
+                        .extend_from_slice(leaves.pick(rng.random::<f64>() * leaves.total()));
+                }
+            },
+        }
+        for &tile in &self.rack {
+            self.left[usize::from(tile)] = self.left[usize::from(tile)].saturating_sub(1);
+        }
+        inferred::deal_to(&mut self.rack, size, &mut self.left, rng);
+    }
+}
+
+// the chance that the opponent holds given tiles, from what is known of its
+// rack: each leave by its weight, the rest dealt from the other tiles unseen
+struct ThreatOdds<'a> {
+    opponent: &'a opponent::OpponentLeaves,
+    unseen: &'a [u8],
+    rack: usize,
+}
+
+impl ThreatOdds<'_> {
+    // tiles in tile order
+    fn of(&self, tiles: &[u8]) -> f64 {
+        let (mut sum, mut total) = (0.0, 0.0);
+        let mut ways = Vec::new();
+        let mut add = |leave: &[u8], weight: f64| {
+            total += weight;
+            let held = |of: &[u8], tile: u8| of.iter().filter(|&&other| other == tile).count();
+            let unseen = self.unseen.iter().map(|&n| usize::from(n)).sum::<usize>();
+            let mut others = unseen.saturating_sub(leave.len());
+            let draw = self.rack.saturating_sub(leave.len()).min(others);
+            let all = inferred::choose(others, draw);
+            ways.clear();
+            ways.resize(draw + 1, 0.0);
+            ways[0] = 1.0;
+            for run in tiles.chunk_by(|a, b| a == b) {
+                let kept = held(leave, run[0]);
+                let missing = run.len().saturating_sub(kept);
+                if missing == 0 {
+                    continue;
+                }
+                let count = usize::from(self.unseen[usize::from(run[0])]).saturating_sub(kept);
+                others -= count;
+                for drawn in (0..=draw).rev() {
+                    ways[drawn] = (missing..=count.min(drawn))
+                        .map(|take| ways[drawn - take] * inferred::choose(count, take))
+                        .sum();
+                }
+            }
+            let holding = (ways.iter().enumerate())
+                .filter(|&(drawn, &ways)| ways > 0.0 && draw - drawn <= others)
+                .map(|(drawn, &ways)| ways * inferred::choose(others, draw - drawn))
+                .sum::<f64>();
+            sum += weight * holding / all;
+        };
+        match self.opponent {
+            opponent::OpponentLeaves::Listed(listed) if listed.is_empty() => add(&[], 1.0),
+            opponent::OpponentLeaves::Listed(listed) => {
+                for (leave, weight) in listed {
+                    add(leave, *weight);
+                }
+            }
+            opponent::OpponentLeaves::Inferred(inferred) if inferred.leaves.is_empty() => {
+                add(&[], 1.0);
+            }
+            opponent::OpponentLeaves::Inferred(inferred) => {
+                for i in 0..inferred.leaves.len() {
+                    add(inferred.leaves.leave(i), inferred.leaves.weight(i));
+                }
+            }
+        }
+        sum / total
     }
 }
 
@@ -720,6 +888,8 @@ pub struct Threats<M: movegen::Moves> {
     spare_sums: ThreatSums,          // room for the next weighing's draws
     onward: Vec<f64>,                // from each rack on, the chances summed
     making: Option<ThreatMaking>,    // none once all are made
+    opponent: opponent::OpponentLeaves,
+    early: ThreatEarly,
     pool: Vec<u8>,
     available_tally: Vec<u8>, // the tiles unseen, as the question read them
     deal: ThreatDeal,
@@ -727,14 +897,16 @@ pub struct Threats<M: movegen::Moves> {
 }
 
 // a step of a question: when the racks stop being counted exactly and drawn
-// instead (none: never), when the step's time ends (none: no end), a flag that
-// stops it once set (none: none), how long on the step's clock between the
-// times it says how far it has got (none: it never says), whether it weighs at
-// all, how many of the best plays its answer lists (none: as many as the
-// question was asked), and the square they all place a tile on, as its row and
-// column (none: any)
+// instead (none: never), whether steps go on drawing racks while plays are
+// listed (else only one with no answer yet does), when the step's time ends
+// (none: no end), a flag that stops it once set (none: none), how long on the
+// step's clock between the times it says how far it has got (none: it never
+// says), whether it weighs at all, how many of the best plays its answer lists
+// (none: as many as the question was asked), and the square they all place a
+// tile on, as its row and column (none: any)
 pub struct ThreatsStep<'s> {
     pub half: Option<f64>,
+    pub draws: bool,
     pub deadline: Option<f64>,
     pub stop: Option<&'s std::sync::atomic::AtomicBool>,
     pub every: Option<f64>,
@@ -767,6 +939,7 @@ pub struct ThreatPlays<'a> {
     most: usize,
     keys: &'a interned::Interned,
     holds: ThreatTotal<'a>,
+    odds: Option<ThreatOdds<'a>>, // in place of holds
 }
 
 impl<'a> ThreatPlays<'a> {
@@ -787,7 +960,10 @@ impl<'a> ThreatPlays<'a> {
                 word: &play.word,
                 score: equity::Equity::new(play.score),
                 tiles: self.keys.get(play.id as usize),
-                chance: self.holds.at(play.id as usize),
+                chance: match &self.odds {
+                    Some(odds) => odds.of(self.keys.get(play.id as usize)),
+                    None => self.holds.at(play.id as usize),
+                },
             })
     }
 
@@ -814,6 +990,7 @@ pub struct ThreatSquare {
 pub struct ThreatSquares<'a> {
     board_tiles: &'a [u8],
     square_best: &'a [i32],
+    early_best: Option<&'a [i32]>, // the drawn racks', which chance is of
     chance: ThreatTotal<'a>,
     expected: ThreatTotal<'a>,
     reach: ThreatTotal<'a>,
@@ -822,11 +999,14 @@ pub struct ThreatSquares<'a> {
 impl ThreatSquares<'_> {
     // the square at (row * cols + col): none where a tile is
     pub fn get(&self, at: usize) -> Option<ThreatSquare> {
+        let early = self.early_best.map_or(i32::MIN, |best| best[at]);
+        let best = self.square_best[at].max(early);
         (self.board_tiles[at] == 0).then(|| ThreatSquare {
-            best: equity::Equity::new(self.square_best[at].max(0))
-                .descaled()
-                .raw(),
-            chance: self.chance.at(at),
+            best: equity::Equity::new(best.max(0)).descaled().raw(),
+            chance: match self.early_best {
+                Some(_) if best > early => 0.0,
+                _ => self.chance.at(at),
+            },
             expected: self.expected.at(at) / equity::SCALE as f64,
             reach: self.reach.at(at),
         })
@@ -950,6 +1130,8 @@ impl<M: movegen::Moves> Threats<M> {
         reach.clear();
         best.clear();
         Ok(Self {
+            opponent,
+            early: ThreatEarly::new(),
             exact_sums,
             weigher: room.weigher,
             keys,
@@ -990,7 +1172,6 @@ impl<M: movegen::Moves> Threats<M> {
             spare_sums: room.spare_sums,
             onward: room.onward,
             making: Some(ThreatMaking {
-                opponent,
                 next: 0,
                 path,
                 resuming: false,
@@ -1047,7 +1228,7 @@ impl<M: movegen::Moves> Threats<M> {
         // each leave the opponent may keep, with its weight, read where it is
         // held; none (no kept leaves, or an inference holding none) deals the
         // whole rack
-        let opponent = &making.opponent;
+        let opponent = &self.opponent;
         let kept = match opponent {
             opponent::OpponentLeaves::Listed(listed) => listed.len(),
             opponent::OpponentLeaves::Inferred(inferred) => inferred.leaves.len(),
@@ -1351,7 +1532,6 @@ impl<M: movegen::Moves> Threats<M> {
         let cols = self.cols;
         let twice = self.twice;
         let aggregate = !self.all_listed && matches!(pass, ThreatPass::Lanes(..));
-        let offer = !(twice && aggregate);
         let keys = &mut self.keys;
         let best = &mut self.best;
         let lane_reach = &mut self.lane;
@@ -1397,9 +1577,7 @@ impl<M: movegen::Moves> Threats<M> {
                     }
                 }
             }
-            if offer {
-                held = top.offer((down, lane, idx, word), score, id);
-            }
+            held = top.offer((down, lane, idx, word), score, id);
         };
         let lists = &mut self.lists;
         let pass = match pass {
@@ -1603,6 +1781,20 @@ impl<M: movegen::Moves> Threats<M> {
                     }
                 }
                 walk.lane += 1;
+                if self.twice && walk.lane == self.lanes {
+                    // the plays so far, found again by the second walk
+                    let top = &mut walk.top;
+                    if top.heap.len() == top.most
+                        && let Some(worst) = top.heap.peek()
+                    {
+                        walk.floor.raise(worst.score - 1);
+                    }
+                    if top.spare.try_reserve(top.heap.len()).is_ok() {
+                        top.spare.extend(top.heap.drain());
+                    } else {
+                        top.heap.clear();
+                    }
+                }
                 walk.from = 0;
                 walk.seen = 0;
                 walk.size = 1;
@@ -1651,6 +1843,7 @@ impl<M: movegen::Moves> Threats<M> {
     ) -> error::Returns<ThreatsAnswer<'_>> {
         let ThreatsStep {
             half,
+            draws,
             deadline,
             stop,
             every,
@@ -1688,12 +1881,35 @@ impl<M: movegen::Moves> Threats<M> {
             self.new_walk(most, 0);
         }
         let mut said = if every.is_some() { now() } else { 0.0 };
-        let weigh = weigh && self.make_racks(deadline, now)?;
+        let unanswered = !self.all_listed && self.early.racks == 0;
+        let shared = half.or(deadline);
+        let weighs = weigh;
+        let weigh = weigh
+            && match self.make_racks(if unanswered { shared } else { deadline }, now) {
+                Ok(made) => made,
+                Err(_) if deadline.is_some() => {
+                    self.out_of_memory = true;
+                    false
+                }
+                Err(e) => return Err(e),
+            };
         let walked_to = if weigh {
-            self.walk_lanes(tables, (deadline, stop), now, (every, &mut said, progress))?
+            let till = if unanswered || (draws && !self.all_listed) {
+                shared
+            } else {
+                deadline
+            };
+            self.walk_lanes(tables, (till, stop), now, (every, &mut said, progress))?
         } else {
             None
         };
+        if ((weighs && unanswered) || (weigh && draws))
+            && !self.all_listed
+            && self.pool.len() > self.opponent_rack
+            && let Some(deadline) = deadline
+        {
+            self.draw_early(tables, (deadline, stop), now);
+        }
         let weigh = weigh
             && !stopped()
             && walked_to.is_none_or(|to| deadline.is_none_or(|deadline| to < deadline));
@@ -1775,7 +1991,12 @@ impl<M: movegen::Moves> Threats<M> {
         }
         let exact = self.all_listed && self.counted == self.racks.len();
         let walked = self.walked_of(self.walk.as_ref());
-        let samples = if exact { 0 } else { self.drawn.2 };
+        let early = !self.all_listed && self.early.racks > 0;
+        let samples = match early {
+            true => self.early.racks,
+            false if exact => 0,
+            false => self.drawn.2,
+        };
         let mut out_of_memory = self.out_of_memory || refused;
         if let Some(at) = through
             && !whole
@@ -1801,7 +2022,20 @@ impl<M: movegen::Moves> Threats<M> {
         }
         let held = top.map_or(&[][..], |top| top.heap.as_slice());
         let kept = if top.is_none() { &self.kept[..] } else { &[] };
-        let (drawn_sums, each, _) = &self.drawn;
+        let early_each = 1.0 / self.early.racks as f64;
+        let (drawn_sums, each) = match early {
+            true => (&self.early.sums, &early_each),
+            false => (&self.drawn.0, &self.drawn.1),
+        };
+        let odds = match &self.opponent {
+            _ if exact => None,
+            opponent::OpponentLeaves::Inferred(inferred) if inferred.racks.is_some() => None,
+            opponent => Some(ThreatOdds {
+                opponent,
+                unseen: &self.available_tally,
+                rack: self.opponent_rack,
+            }),
+        };
         let total = |pick: fn(&ThreatSums) -> &[f64]| ThreatTotal {
             exact: pick(&self.exact_sums),
             drawn: pick(drawn_sums),
@@ -1829,15 +2063,123 @@ impl<M: movegen::Moves> Threats<M> {
                 most,
                 keys: &self.keys,
                 holds: total(|sums| &sums.holds),
+                odds,
             },
             squares: ThreatSquares {
                 board_tiles: &self.board_tiles,
                 square_best: &self.square_best,
+                early_best: early.then_some(&self.early.best[..]),
                 chance: total(|sums| &sums.square_chance),
                 expected: total(|sums| &sums.square_expected),
                 reach: total(|sums| &sums.square_reach),
             },
         })
+    }
+
+    // racks drawn, each one's plays walked, till the deadline or the stop is
+    // set; the rack under way goes on in the next step
+    fn draw_early<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        tables: &ThreatsTables<'_, N, L>,
+        (deadline, stop): (f64, Option<&std::sync::atomic::AtomicBool>),
+        now: &impl Fn() -> f64,
+    ) {
+        let early = &mut self.early;
+        if early.begin(self.board_tiles.len()).is_none() {
+            self.out_of_memory = true;
+            return;
+        }
+        let board_snapshot = movegen::BoardSnapshot::new(
+            &self.board_tiles,
+            tables.game_config,
+            tables.vocab,
+            tables.no_leaves,
+        );
+        let cols = self.cols;
+        let rack_size = self.rack_size;
+        let mut at = now();
+        while at < deadline
+            && !stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            let mut walk = match early.walk.take() {
+                Some(walk) => walk,
+                None => {
+                    let from = (&self.available_tally[..], self.opponent_rack);
+                    early.draw(&self.opponent, from, &mut self.rng);
+                    early.lists.clear();
+                    early.weigher.stamp += 1;
+                    early.weigher.touched.clear();
+                    ThreatEarlyWalk {
+                        from: 0,
+                        part: Default::default(),
+                        top: 0,
+                        whole: false,
+                    }
+                }
+            };
+            let ThreatEarlyWalk {
+                from,
+                part,
+                top,
+                whole,
+            } = &mut walk;
+            let ThreatWeigher {
+                rack_square,
+                touched,
+                stamp,
+                ..
+            } = &mut early.weigher;
+            let to = from.saturating_add(early.size);
+            let seen = self.move_generator.walk_pool(
+                &board_snapshot,
+                &early.rack,
+                movegen::PoolPass::Best(
+                    movegen::PoolWindow {
+                        lanes: (u128::MAX, u128::MAX),
+                        window: *from..to,
+                    },
+                    early.size,
+                    &mut early.lists,
+                    part,
+                ),
+                |down, lane, idx, word, score| {
+                    *top = (*top).max(score);
+                    *whole |= word.iter().filter(|&&tile| tile != 0).count() == rack_size;
+                    for square in placed_squares((down, lane, idx, word), cols) {
+                        let (seen, best) = &mut rack_square[square];
+                        if *seen != *stamp {
+                            (*seen, *best) = (*stamp, score);
+                            touched.push(square);
+                        } else {
+                            *best = (*best).max(score);
+                        }
+                    }
+                },
+            );
+            if self.move_generator.out_of_memory() {
+                self.out_of_memory = true;
+                return;
+            }
+            let before = at;
+            at = now();
+            early.size = paced(early.size, (before, at, deadline));
+            let stopped = walk.part.stopped_at();
+            if seen > to || stopped.is_some() {
+                walk.from = stopped.unwrap_or(to);
+                early.walk = Some(walk);
+                continue;
+            }
+            for &square in &early.weigher.touched {
+                let score = early.weigher.rack_square[square].1;
+                if score > early.best[square] {
+                    early.best[square] = score;
+                    early.sums.square_chance[square] = 0.0;
+                }
+            }
+            let found = (walk.top, walk.whole);
+            (early.weigher).add(found, 1.0, &early.best, &mut early.sums);
+            early.racks += 1;
+        }
     }
 
     // the question answered in one go: every play listed first, whatever the
@@ -1865,6 +2207,7 @@ impl<M: movegen::Moves> Threats<M> {
             tables,
             ThreatsStep {
                 half,
+                draws: false,
                 deadline,
                 stop: None,
                 every: None,
@@ -2417,6 +2760,7 @@ mod tests {
                 let weigh = ms != Some(0.0);
                 let step = ThreatsStep {
                     half,
+                    draws: false,
                     deadline,
                     stop: None,
                     every: None,
@@ -2528,6 +2872,7 @@ mod tests {
         asked.with_tables(|tables| {
             let step = |stop| ThreatsStep {
                 half: None,
+                draws: false,
                 deadline: None,
                 stop,
                 every: None,
@@ -2560,6 +2905,7 @@ mod tests {
         let answer = asked.with_tables(|tables| {
             let step = ThreatsStep {
                 half: None,
+                draws: false,
                 deadline: None,
                 stop: None,
                 every: Some(1.0),
