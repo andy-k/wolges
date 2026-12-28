@@ -8642,6 +8642,11 @@ where
 
     // as kept_leaves, packed into leaves
     fn kept_leaves_into(&mut self, leaves: &mut infer::PackedLeaves) -> error::Returns<()> {
+        // by rack, an inference may take minutes: only infer makes one
+        if K::Moves::infers_by_rack() {
+            leaves.clear();
+            return Ok(());
+        }
         let Some((_, carried)) = self.infer_last_into(leaves)? else {
             leaves.clear();
             return Ok(());
@@ -8663,6 +8668,10 @@ where
     // racks its mover may hold now are drawn in place from what the inference
     // carried, never listed
     fn packed_kept(&mut self) -> error::Returns<Vec<simmer::KeptLeaves>> {
+        // as kept_leaves_into
+        if K::Moves::infers_by_rack() {
+            return Ok(Vec::new());
+        }
         let mut leaves = infer::PackedLeaves::new();
         let Some((mover, carried)) = self.infer_last_into(&mut leaves)? else {
             return Ok(Vec::new());
