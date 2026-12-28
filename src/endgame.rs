@@ -13439,6 +13439,10 @@ fn outcome_worth(outcome: u8) -> u8 {
     }
 }
 
+// how many moves of the opponent's a reply model tells apart, or counts,
+// between two looks at the limits
+const REPLY_PART: usize = 1 << 14;
+
 // more items than a list can hold
 const MOST_ITEMS: usize = isize::MAX as usize / std::mem::size_of::<ReplyItem>();
 
@@ -15079,9 +15083,9 @@ fn moves_of<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     });
     limits.listed(limits.placements::<LEAN, _, _, _>(mg, snapshot, (rack, made), None)?)?;
     moves.extend(
-        (mg.plays().iter())
+        (mg.plays_mut().drain(..))
             .filter(|vm| matches!(vm.play, movegen::Play::Place { .. }))
-            .map(|vm| vm.play.clone()),
+            .map(|vm| vm.play),
     );
     each_exchange(gc, rack, made, bag_len, scratch, |tiles| {
         moves.push(movegen::Play::Exchange {
@@ -15732,7 +15736,10 @@ impl InfoReached {
 // each order's reply so far, and the traced order's line
 #[derive(Default)]
 struct ReplyPaused {
-    moves: Vec<movegen::Play>,
+    moves: Vec<movegen::Play>, // or the opponent's rack's, its listing under way
+    names: fash::MyHashMap<u64, usize>, // the replies by hash, then too
+    heads: Vec<usize>,
+    holders: Vec<(usize, usize)>,
     racks: Vec<u8>,
     spans: Vec<(usize, usize, usize)>,
     replies: Vec<movegen::Play>,
@@ -15745,12 +15752,32 @@ struct ReplyPaused {
     line: Vec<(u8, movegen::Play)>,
 }
 
+// a list's items from at on, taken off it
+fn take_from<T>(list: &mut Vec<T>, at: usize) -> Vec<T> {
+    if at == 0 {
+        std::mem::take(list)
+    } else {
+        list.split_off(at)
+    }
+}
+
+// what take_from took, put back at the list's end
+fn put_back<T>(list: &mut Vec<T>, taken: Vec<T>) {
+    if list.is_empty() {
+        *list = taken;
+    } else {
+        list.extend(taken);
+    }
+}
+
 // how far a node of a reply model's walk got: whether it has begun, the pass
 // it is in and the moves done there, whether all of it was exact, the most
 // wins and the widest margin under each model, and what each player gains on
 // the traced order's line
 #[derive(Clone)]
 struct ReplyReached {
+    listing: bool, // a rack's moves listed, not all told apart yet
+    indexed: ReplyIndexed,
     begun: bool,
     second: bool,
     done: usize,
@@ -15760,9 +15787,20 @@ struct ReplyReached {
     gains: [i32; 2],
 }
 
+// how far the racks holding each reply are listed (heads and holders): so many
+// of the racks' moves counted, or the racks up to this one placed, or all
+#[derive(Clone, Copy)]
+enum ReplyIndexed {
+    Counted(usize),
+    Placed(usize),
+    Whole,
+}
+
 impl Default for ReplyReached {
     fn default() -> Self {
         Self {
+            listing: false,
+            indexed: ReplyIndexed::Counted(0),
             begun: false,
             second: false,
             done: 0,
@@ -18647,9 +18685,12 @@ where
             reached = paused.reached;
             self.exact &= reached.exact;
             lists.moves = paused.moves;
+            r.reply_places = paused.names;
             r.racks.extend(paused.racks);
-            r.replies.extend(paused.replies);
-            r.rack_moves.extend(paused.rack_moves);
+            put_back(&mut r.replies, paused.replies);
+            put_back(&mut r.rack_moves, paused.rack_moves);
+            put_back(&mut r.heads, paused.heads);
+            put_back(&mut r.holders, paused.holders);
             r.spans.extend(
                 (paused.spans.iter())
                     .map(|&(rack, from, to)| (marks2.0 + rack, marks2.3 + from, marks2.3 + to)),
@@ -18677,7 +18718,9 @@ where
                 let moves = (&lists.moves[..], from, &mut reached);
                 self.reply_ours(r, (d, gained), at, (walk, asks), moves)
             } else {
-                let from = [marks2.1, marks2.2, marks2.3, marks3.0, marks3.1];
+                let from = [
+                    marks2.1, marks2.2, marks2.3, marks3.0, marks3.1, marks4.0, marks4.1,
+                ];
                 let lists = (&mut lists, from, &mut reached);
                 self.reply_theirs(r, (d, gained), at, (walk, asks), lists)
             }
@@ -18702,19 +18745,25 @@ where
                 *from -= marks2.3;
                 *to -= marks2.3;
             }
-            // a rack whose listing a limit cut short is listed again
-            let whole = spans.last().map_or(0, |&(_, _, to)| to);
-            let mut rack_moves = r.rack_moves.split_off(marks2.3);
-            rack_moves.truncate(whole);
-            let mut racks = r.racks.split_off(marks2.0);
-            racks.truncate(spans.len() * r.items[r.at[a]].pos.racks[mover as usize].len());
             let mut places = r.places.split_off(marks3.0);
             places.iter_mut().for_each(|s| *s -= marks2.1);
             ReplyPaused {
-                racks,
+                moves: if reached.listing {
+                    std::mem::take(&mut lists.moves)
+                } else {
+                    Vec::new()
+                },
+                names: if reached.begun {
+                    Default::default()
+                } else {
+                    std::mem::take(&mut r.reply_places)
+                },
+                racks: r.racks.split_off(marks2.0),
                 spans,
-                replies: r.replies.split_off(marks2.2),
-                rack_moves,
+                replies: take_from(&mut r.replies, marks2.2),
+                rack_moves: take_from(&mut r.rack_moves, marks2.3),
+                heads: take_from(&mut r.heads, marks4.0),
+                holders: take_from(&mut r.holders, marks4.1),
                 places,
                 chosen: r.chosen.split_off(marks3.1),
                 reached,
@@ -18875,7 +18924,7 @@ where
         &self,
         r: &mut ReplyRoom,
         (a, n): (usize, usize),
-        (places_at, heads_at, holders_at): (usize, usize, usize),
+        (places_at, heads_at, holders_at, spans_at): (usize, usize, usize, usize),
         u: usize,
     ) -> error::Returns<usize> {
         let at_from = r.at.len();
@@ -18893,7 +18942,7 @@ where
         let held = &holders[holders_at + start..holders_at + end];
         for j in 0..n {
             self.stop_at_a_limit()?;
-            let s = places[places_at + j];
+            let s = places[places_at + j] - spans_at;
             if let Ok(h) = held.binary_search_by_key(&s, |&(s, _)| s) {
                 sub.push((j, held[h].1));
                 let i = at[a + j];
@@ -18944,26 +18993,32 @@ where
         (d, gained): (usize, [i32; 2]),
         (a, b, out): (usize, usize, usize),
         (walk, asks): (&ReplyWalk<'_>, ReplyAsks),
-        (lists, own, reached): (&mut PlyLists, [usize; 5], &mut ReplyReached),
+        (lists, own, reached): (&mut PlyLists, [usize; 7], &mut ReplyReached),
     ) -> error::Returns<[i32; 2]> {
         let n = b - a;
         let mover = r.items[r.at[a]].pos.mover;
         use std::hash::BuildHasher;
         // where its own begin in the room, some of them there already
-        let [spans_at, replies_at, moves_at, places_at, chosen_at] = own;
+        let [
+            spans_at,
+            replies_at,
+            moves_at,
+            places_at,
+            chosen_at,
+            heads_at,
+            holders_at,
+        ] = own;
         let hasher = fash::MyHasherDefault::default();
         // the opponent's moves for each rack it may hold, each distinct move
         // once among the replies, a rack's moves as places there
         self.limits.room(&mut r.places, n)?;
-        r.reply_places.clear();
         r.rack_places.clear();
         let done = r.places.len() - places_at;
+        if done == 0 && !reached.listing {
+            r.reply_places.clear();
+        }
         if done < n {
             let len = r.items[r.at[a]].pos.racks[mover as usize].len();
-            r.reply_places.try_reserve(r.replies.len() - replies_at)?;
-            for (u, play) in r.replies[replies_at..].iter().enumerate() {
-                r.reply_places.entry(hasher.hash_one(play)).or_insert(u);
-            }
             r.rack_places.try_reserve(r.spans.len() - spans_at)?;
             for (s, &(from, _, _)) in r.spans.iter().enumerate().skip(spans_at) {
                 let hash = hasher.hash_one(&r.racks[from..from + len]);
@@ -18999,21 +19054,28 @@ where
             let s = match held {
                 Some(s) => s,
                 None => {
-                    in_bag_moves::<LEAN, _, _, M>(
-                        self.gc,
-                        self.graphs,
-                        self.klv,
-                        self.mg,
-                        &items[i].pos,
-                        (&mut *lists, self.limits),
-                    )?;
-                    let from = racks.len();
-                    self.limits.room(racks, rack.len())?;
-                    racks.extend_from_slice(rack);
-                    let moves_from = rack_moves.len();
-                    self.limits.room(rack_moves, lists.moves.len())?;
-                    reply_places.try_reserve(lists.moves.len())?;
-                    for play in &lists.moves {
+                    if !reached.listing {
+                        in_bag_moves::<LEAN, _, _, M>(
+                            self.gc,
+                            self.graphs,
+                            self.klv,
+                            self.mg,
+                            &items[i].pos,
+                            (&mut *lists, self.limits),
+                        )?;
+                        reached.listing = true;
+                    }
+                    let moves_from = match spans[spans_at..].last() {
+                        Some(&(_, _, to)) => to,
+                        None => moves_at,
+                    };
+                    let told = rack_moves.len() - moves_from;
+                    self.limits.room(rack_moves, lists.moves.len() - told)?;
+                    reply_places.try_reserve(lists.moves.len() - told)?;
+                    for (k, play) in lists.moves.iter().enumerate().skip(told) {
+                        if k != told && k.is_multiple_of(REPLY_PART) {
+                            self.stop_at_a_limit()?;
+                        }
                         let hash = hasher.hash_one(play);
                         let known = match reply_places.get(&hash) {
                             Some(&u) if replies[replies_at + u] == *play => Some(u),
@@ -19034,7 +19096,11 @@ where
                         rack_moves.push(u);
                     }
                     self.limits.room(spans, 1)?;
+                    let from = racks.len();
+                    self.limits.room(racks, rack.len())?;
+                    racks.extend_from_slice(rack);
                     spans.push((from, moves_from, rack_moves.len()));
+                    reached.listing = false;
                     rack_places.try_reserve(1)?;
                     rack_places.entry(rack_hash).or_insert(spans.len() - 1);
                     spans.len() - 1
@@ -19050,37 +19116,54 @@ where
         // each reply's racks, as holders from heads: counted, each count made
         // its start, each rack placed at its reply's start (moving it on to
         // the next reply's), then each start moved back to its own
-        let (heads_at, holders_at) = (r.heads.len(), r.holders.len());
         let held = r.rack_moves.len() - moves_at;
-        self.limits.room(&mut r.heads, replies + 1)?;
-        self.limits.room(&mut r.holders, held)?;
-        let ReplyRoom {
-            spans,
-            rack_moves,
-            heads,
-            holders,
-            ..
-        } = &mut *r;
-        heads.resize(heads_at + replies + 1, 0);
-        for &u in &rack_moves[moves_at..] {
-            heads[heads_at + u + 1] += 1;
-        }
-        for u in 0..replies {
-            heads[heads_at + u + 1] += heads[heads_at + u];
-        }
-        holders.resize(holders_at + held, (0, 0));
-        for (s, &(_, from, to)) in spans.iter().enumerate().skip(spans_at) {
-            for (k, &u) in rack_moves[from..to].iter().enumerate() {
-                let start = &mut heads[heads_at + u];
-                holders[holders_at + *start] = (s, k);
-                *start += 1;
+        if let ReplyIndexed::Counted(mut counted) = reached.indexed {
+            self.limits.room(&mut r.heads, replies + 1)?;
+            self.limits.room(&mut r.holders, held)?;
+            r.heads.resize(heads_at + replies + 1, 0);
+            while counted < held {
+                let to = held.min(counted + REPLY_PART);
+                for &u in &r.rack_moves[moves_at + counted..moves_at + to] {
+                    r.heads[heads_at + u + 1] += 1;
+                }
+                r.holders.resize(holders_at + to, (0, 0));
+                counted = to;
+                reached.indexed = ReplyIndexed::Counted(counted);
+                if counted < held {
+                    self.stop_at_a_limit()?;
+                }
             }
+            for u in 0..replies {
+                r.heads[heads_at + u + 1] += r.heads[heads_at + u];
+            }
+            reached.indexed = ReplyIndexed::Placed(0);
         }
-        for u in (0..replies).rev() {
-            heads[heads_at + u + 1] = heads[heads_at + u];
+        if let ReplyIndexed::Placed(placed) = reached.indexed {
+            let ReplyRoom {
+                spans,
+                rack_moves,
+                heads,
+                holders,
+                ..
+            } = &mut *r;
+            for (s, &(_, from, to)) in spans.iter().enumerate().skip(spans_at + placed) {
+                for (k, &u) in rack_moves[from..to].iter().enumerate() {
+                    let start = &mut heads[heads_at + u];
+                    holders[holders_at + *start] = (s - spans_at, k);
+                    *start += 1;
+                }
+                reached.indexed = ReplyIndexed::Placed(s + 1 - spans_at);
+                if s + 1 < spans.len() {
+                    self.stop_at_a_limit()?;
+                }
+            }
+            for u in (0..replies).rev() {
+                heads[heads_at + u + 1] = heads[heads_at + u];
+            }
+            heads[heads_at] = 0;
+            reached.indexed = ReplyIndexed::Whole;
         }
-        heads[heads_at] = 0;
-        let at = (places_at, heads_at, holders_at);
+        let at = (places_at, heads_at, holders_at, spans_at);
         let mut gains = reached.gains;
         // the first pass: each order's outcome under each model asked, a reply
         // walked under a model while an order having it is not settled there
