@@ -4085,27 +4085,19 @@ pub fn reply_over<N: kwg::Node, L: kwg::Node, M: movegen::Moves, R: rand::Rng + 
     }
     let (mut total, mut mean, mut squares, mut bingos) = (0.0, 0.0, 0.0, 0.0);
     let mut add = |rack: &[u8], weight: f64| -> error::Returns<()> {
-        move_generator.gen_best::<true, _, _>(
-            &movegen::GenMovesParams {
-                board_snapshot: &board_snapshot,
-                rack,
-                max_gen: 1,
-                num_exchanges_by_this_player: 0,
-                pass_policy: movegen::PassPolicy::OnlyWhenForced,
-                dynamic_leaves: None,
-            },
-            None,
-        )?;
-        let best = move_generator.plays().first().ok_or("no move generated")?;
-        let worth = best.equity.as_f64();
+        let mut worth = 0.0;
+        move_generator.best_by_score(&board_snapshot, rack, |_, _, _, word, score| {
+            worth = equity::Equity::new(score).as_f64();
+            if word.iter().filter(|&&tile| tile != 0).count() == rack_size {
+                bingos += weight;
+            }
+        });
+        if move_generator.out_of_memory() {
+            return Err(endgame::Refused.into());
+        }
         total += weight;
         mean += weight * worth;
         squares += weight * worth * worth;
-        if let movegen::Play::Place { word, .. } = &best.play
-            && word.iter().filter(|&&tile| tile != 0).count() == rack_size
-        {
-            bingos += weight;
-        }
         Ok(())
     };
     let exact = u64::try_from(every).is_ok_and(|every| every <= racks);

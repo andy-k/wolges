@@ -2233,31 +2233,14 @@ impl<M: movegen::Moves> Threats<M> {
                     },
                 );
             } else {
-                let params = movegen::GenMovesParams {
-                    board_snapshot: &board_snapshot,
-                    rack: &early.rack,
-                    max_gen: 1,
-                    num_exchanges_by_this_player: i16::MAX,
-                    pass_policy: movegen::PassPolicy::OnlyWhenForced,
-                    dynamic_leaves: None,
-                };
-                self.move_generator.gen_best::<true, _, _>(&params, None)?;
-                if let Some(movegen::ValuedMove {
-                    play:
-                        movegen::Play::Place {
-                            down,
-                            lane,
-                            idx,
-                            word,
-                            score,
-                        },
-                    ..
-                }) = self.move_generator.plays().first()
-                {
-                    most = score.raw();
-                    whole = placed(word) == rack_size;
-                    offer(*down, *lane, *idx, word, score.raw());
-                }
+                self.move_generator.best_by_score(
+                    &board_snapshot,
+                    &early.rack,
+                    |down, lane, idx, word, score| {
+                        (most, whole) = (score, placed(word) == rack_size);
+                        offer(down, lane, idx, word, score);
+                    },
+                );
             }
             if self.move_generator.out_of_memory() {
                 self.out_of_memory = true;
