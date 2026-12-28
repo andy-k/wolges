@@ -1830,6 +1830,9 @@ impl<M: movegen::Moves> Threats<M> {
                     } else {
                         top.heap.clear();
                     }
+                    if self.count == 0 {
+                        walk.lane = 2 * self.lanes;
+                    }
                 }
                 walk.from = 0;
                 walk.seen = 0;
