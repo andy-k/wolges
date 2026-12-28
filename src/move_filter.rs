@@ -30,7 +30,7 @@ impl LimitedVocabChecker {
         let dim = board_layout.dim();
         let strider = dim.lane(down, lane);
         self.word_check_buf.clear();
-        for (i, &tile) in (idx..).zip(word.iter()) {
+        for (&tile, i) in word.iter().zip(idx..) {
             let placed_tile = if tile != 0 {
                 tile
             } else {
@@ -41,7 +41,7 @@ impl LimitedVocabChecker {
         if !word_is_ok(&self.word_check_buf) {
             return false;
         }
-        for (i, &tile) in (idx..).zip(word.iter()) {
+        for (&tile, i) in word.iter().zip(idx..) {
             if tile != 0 {
                 let perpendicular_strider = dim.lane(!down, i);
                 let mut j = lane;
