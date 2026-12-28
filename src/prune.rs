@@ -1,6 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{bites, build, endgame, error, game_config, kwg, move_picker, movegen};
+use super::{bites, build, endgame, error, game_config, infer, kwg, move_picker, movegen};
 
 // whether a graph of the lexicon pruned for a board pays for this many
 // searches on it (none counting as one), as a sim decides it for itself: by
@@ -54,31 +54,134 @@ pub fn pruned_bytes_without<'b, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     builder: &'b mut build::Builder,
     unknown: &[bites::Bites],
 ) -> error::Returns<Option<&'b [u8]>> {
-    words.clear();
-    let mut refused = false;
-    let pruned = move_generator.gen_remaining_words_within(board_snapshot, memory, |word| {
-        if unknown.iter().any(|unknown| unknown[..] == *word) {
-            return;
+    let mut part = PrunePart::begin();
+    let into = (words, &mut *builder);
+    let made = prune_on(
+        move_generator,
+        board_snapshot,
+        memory,
+        into,
+        unknown,
+        (&mut part, None),
+    )?;
+    Ok(match made {
+        Pruned::Built => Some(builder.built()),
+        Pruned::Paused | Pruned::Refused => None,
+    })
+}
+
+// how far a prune in parts is
+pub struct PrunePart {
+    words: movegen::WordsPart,
+    found: bool, // every word
+    build: build::BuildPart,
+}
+
+impl PrunePart {
+    pub fn begin() -> Self {
+        Self {
+            words: movegen::WordsPart::begin(),
+            found: false,
+            build: build::BuildPart::begin(),
         }
-        // a word too long to be held in its Bites takes its tiles' bytes too
-        refused = refused
-            || endgame::room_in(memory, words, 1).is_err()
-            || (word.len() >= std::mem::size_of::<bites::Bites>()
-                && memory.is_some_and(|memory| !memory.has_room(word.len())));
-        if !refused {
-            words.push(word.into());
+    }
+
+    // whether every word is found
+    #[inline(always)]
+    pub fn found(&self) -> bool {
+        self.found
+    }
+
+    // about how much of it is done, from 0 to 1
+    pub fn walked(&self) -> f64 {
+        (self.words.walked() + self.build.walked()) / 2.0
+    }
+}
+
+pub enum Pruned {
+    Paused,
+    Refused, // the memory has not room
+    Built,   // builder.built() gives the bytes
+}
+
+// pruned_bytes_without in parts, each going on from part till told to pause:
+// with the same generator, board, words, and builder each time, and nothing
+// else generated or built with them between
+pub fn prune_on<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    move_generator: &mut M,
+    board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+    memory: Option<&endgame::MemoryLimit>,
+    (words, builder): (&mut Vec<bites::Bites>, &mut build::Builder),
+    unknown: &[bites::Bites],
+    (part, pause): (&mut PrunePart, Option<infer::Pause<'_>>),
+) -> error::Returns<Pruned> {
+    let from = (&mut *part, pause);
+    match words_on(move_generator, board_snapshot, memory, words, unknown, from)? {
+        Pruned::Built => build_on(
+            board_snapshot.game_config,
+            memory,
+            (words, builder),
+            (part, pause),
+        ),
+        stopped => Ok(stopped),
+    }
+}
+
+// prune_on's words alone, Built once all are found
+pub fn words_on<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    move_generator: &mut M,
+    board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+    memory: Option<&endgame::MemoryLimit>,
+    words: &mut Vec<bites::Bites>,
+    unknown: &[bites::Bites],
+    (part, pause): (&mut PrunePart, Option<infer::Pause<'_>>),
+) -> error::Returns<Pruned> {
+    if !part.found {
+        if part.words.is_new() {
+            words.clear();
         }
-    });
-    match pruned {
-        Err(e) if e.is::<endgame::Refused>() => return Ok(None),
-        pruned => pruned?,
+        let mut refused = false;
+        let from = (&mut part.words, pause);
+        let found = move_generator.gen_remaining_words_on(board_snapshot, memory, from, |word| {
+            if unknown.iter().any(|unknown| unknown[..] == *word) {
+                return;
+            }
+            // a word too long to be held in its Bites takes its tiles' bytes
+            // too
+            refused = refused
+                || endgame::room_in(memory, words, 1).is_err()
+                || (word.len() >= std::mem::size_of::<bites::Bites>()
+                    && memory.is_some_and(|memory| !memory.has_room(word.len())));
+            if !refused {
+                words.push(word.into());
+            }
+        });
+        part.found = match found {
+            Err(e) if e.is::<endgame::Refused>() => return Ok(Pruned::Refused),
+            found => found?,
+        };
+        if refused {
+            return Ok(Pruned::Refused);
+        }
+        if !part.found {
+            return Ok(Pruned::Paused);
+        }
     }
-    if refused {
-        return Ok(None);
-    }
-    match builder.build_for_game_within(board_snapshot.game_config, words, memory) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if e.is::<endgame::Refused>() => Ok(None),
+    Ok(Pruned::Built)
+}
+
+// prune_on's build alone, of the words words_on found
+pub fn build_on(
+    game_config: &game_config::GameConfig,
+    memory: Option<&endgame::MemoryLimit>,
+    (words, builder): (&[bites::Bites], &mut build::Builder),
+    (part, pause): (&mut PrunePart, Option<infer::Pause<'_>>),
+) -> error::Returns<Pruned> {
+    let from = (&mut part.build, pause);
+    match builder.build_for_game_on(game_config, words, memory, from) {
+        Ok(true) => Ok(Pruned::Built),
+        Ok(false) => Ok(Pruned::Paused),
+        Err(e) if e.is::<endgame::Refused>() => Ok(Pruned::Refused),
         Err(e) => Err(e),
     }
 }
@@ -194,5 +297,67 @@ mod tests {
         .unwrap();
         assert_eq!(known, &want[..]);
         assert_eq!(found, rest);
+    }
+
+    // a prune told to pause wherever it asks makes the graph of one that is
+    // not, whatever the rules and the board
+    #[test]
+    fn a_prune_in_parts_makes_the_graph_of_a_whole_one() {
+        let mut words = Vec::<bites::Bites>::new();
+        for len in 2..6 {
+            for number in 0..5usize.pow(len) {
+                let letters = (0..len)
+                    .rev()
+                    .map(|at| (number / 5usize.pow(at) % 5) as u8 + 1);
+                words.push(letters.collect::<Vec<_>>()[..].into());
+            }
+        }
+        // not every string is a word, so that crossings matter
+        words.retain(|word| word.iter().map(|&tile| usize::from(tile)).sum::<usize>() % 3 != 0);
+        words.sort_unstable();
+        let klv = klv::Klv::<kwg::Node24>::empty().unwrap();
+        let mut boards = vec![vec![0u8; 15 * 15]; 3];
+        boards[1][7 * 15 + 5..][..4].copy_from_slice(&[1, 0x82, 4, 5]);
+        boards[2][7 * 15 + 5..][..4].copy_from_slice(&[1, 2, 4, 5]);
+        for (row, tile) in [(5, 3), (6, 1), (8, 4)] {
+            boards[2][row * 15 + 6] = tile;
+        }
+        for game_config in [
+            game_config::make_english_game_config(),
+            game_config::make_jumbled_english_game_config(),
+            game_config::make_woadwage_english_game_config(),
+            game_config::make_jumbled_woadwage_english_game_config(),
+        ] {
+            let bytes = build::build_for_game(&game_config, &words).unwrap();
+            let kwg = std::sync::Arc::new(kwg::Kwg::from_bytes_alloc(&bytes).unwrap());
+            let vocab = movegen::Vocab::<kwg::Node24>::bare(&kwg);
+            let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
+            for board_tiles in &boards {
+                let board = &movegen::BoardSnapshot::new(board_tiles, &game_config, &vocab, &klv);
+                let (mut found, mut builder) = (Vec::new(), build::Builder::default());
+                let whole =
+                    pruned_bytes(&mut move_generator, board, None, &mut found, &mut builder)
+                        .unwrap()
+                        .unwrap()
+                        .to_vec();
+                let (mut in_parts, mut builder) = (Vec::new(), build::Builder::default());
+                let mut part = PrunePart::begin();
+                let mut parts = 0;
+                loop {
+                    let walked = part.walked();
+                    let into = (&mut in_parts, &mut builder);
+                    let on = (&mut part, Some(&(|| true) as infer::Pause<'_>));
+                    match prune_on(&mut move_generator, board, None, into, &[], on).unwrap() {
+                        Pruned::Paused => parts += 1,
+                        Pruned::Refused => panic!("refused"),
+                        Pruned::Built => break,
+                    }
+                    assert!(walked <= part.walked());
+                }
+                assert!(parts > 100, "{parts}");
+                assert_eq!(in_parts, found);
+                assert_eq!(builder.built(), whole);
+            }
+        }
     }
 }

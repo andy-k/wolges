@@ -12687,6 +12687,19 @@ pub trait Moves: Sized + Send + 'static {
         Err(Box::new(endgame::Refused))
     }
 
+    // the same in parts, each going on from part till told to pause: whether
+    // every word was given. Nothing else is generated between
+    #[inline(always)]
+    fn gen_remaining_words_on<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        _: &BoardSnapshot<'_, N, L>,
+        _: Option<&endgame::MemoryLimit>,
+        _: (&mut WordsPart, Option<infer::Pause<'_>>),
+        _found_word: impl FnMut(&[u8]),
+    ) -> error::Returns<bool> {
+        Err(Box::new(endgame::Refused))
+    }
+
     #[inline(always)]
     fn save_board_state(&self, _: &mut BoardState) {}
 
@@ -13173,6 +13186,17 @@ impl<G: LaneBits + 'static, const JUMPS: bool, const ANY_SIDE: bool> Moves
         found_word: impl FnMut(&[u8]),
     ) -> error::Returns<()> {
         self.gen_remaining_words_within(board_snapshot, memory, found_word)
+    }
+
+    #[inline(always)]
+    fn gen_remaining_words_on<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &BoardSnapshot<'_, N, L>,
+        memory: Option<&endgame::MemoryLimit>,
+        part: (&mut WordsPart, Option<infer::Pause<'_>>),
+        found_word: impl FnMut(&[u8]),
+    ) -> error::Returns<bool> {
+        self.gen_remaining_words_on(board_snapshot, memory, part, found_word)
     }
 
     #[inline(always)]
@@ -16220,21 +16244,39 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         memory: Option<&endgame::MemoryLimit>,
         found_word: FoundWord,
     ) -> error::Returns<()> {
+        let part = (&mut WordsPart::begin(), None);
+        self.gen_remaining_words_on(board_snapshot, memory, part, found_word)?;
+        Ok(())
+    }
+
+    // gen_remaining_words_within in parts, as Moves::gen_remaining_words_on
+    // says
+    #[inline(always)]
+    pub fn gen_remaining_words_on<'a, FoundWord: 'a + FnMut(&[u8]), N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &'a BoardSnapshot<'a, N, L>,
+        memory: Option<&endgame::MemoryLimit>,
+        (part, pause): (&mut WordsPart, Option<infer::Pause<'_>>),
+        found_word: FoundWord,
+    ) -> error::Returns<bool> {
         let working_buffer = &mut self.working_buffer;
-        if memory.is_some() {
-            working_buffer.prune = PruneBuffers::default();
+        if part.stage == WordsStage::Begin {
+            if memory.is_some() {
+                working_buffer.prune = PruneBuffers::default();
+            }
+            working_buffer.init::<0, true, ByLayout, _, _>(
+                board_snapshot,
+                &[],
+                klv::AdjustLeave::Identity,
+                None,
+                working_buffer.multi_leaves.dense_most(),
+                None,
+            );
+            working_buffer.prev_board_tiles.fill(0xff);
         }
-        working_buffer.init::<0, true, ByLayout, _, _>(
-            board_snapshot,
-            &[],
-            klv::AdjustLeave::Identity,
-            None,
-            working_buffer.multi_leaves.dense_most(),
-            None,
-        );
-        working_buffer.prev_board_tiles.fill(0xff);
-        let pruned = gen_remaining_words(board_snapshot, working_buffer, memory, found_word);
-        if memory.is_some() {
+        let from = (part, pause);
+        let pruned = gen_remaining_words(board_snapshot, working_buffer, memory, from, found_word);
+        if memory.is_some() && !matches!(pruned, Ok(false)) {
             working_buffer.prune = PruneBuffers::default();
         }
         pruned
@@ -20258,39 +20300,50 @@ fn lone_found<N: kwg::Node>(walk: &mut LoneWalk<'_, N>) {
 }
 
 fn walk_lone_words<N: kwg::Node>(walk: &mut LoneWalk<'_, N>, mut p: i32, depth: usize) {
-    let fits = walk.fits;
-    let chunks = walk.chunks;
-    loop {
-        let node = walk.kwg.node_in_run(p);
-        let tile = node.tile() as usize;
-        let from = if walk.available[tile] > 0 { tile } else { 0 };
-        if walk.available[from] > 0 {
-            let fit = &fits[(depth * walk.alphabet_len + tile) * chunks..][..chunks];
-            let (now, next) = walk.active[depth * chunks..].split_at_mut(chunks);
-            let mut any = 0;
-            for ((next, &now), &fit) in next.iter_mut().zip(now.iter()).zip(fit) {
-                *next = now & fit;
-                any |= *next;
-            }
-            if any != 0 {
-                walk.available[from] -= 1;
-                walk.word.push(tile as u8);
-                if depth > 0 && node.accepts() {
-                    lone_found(walk);
-                }
-                let next_p = node.arc_index();
-                if next_p != 0 && depth + 1 < walk.longest {
-                    walk_lone_words(walk, next_p, depth + 1);
-                }
-                walk.word.pop();
-                walk.available[from] += 1;
-            }
-        }
-        if node.is_end() {
-            break;
-        }
+    while !walk_lone_arc(walk, p, depth, |walk, p| {
+        walk_lone_words(walk, p, depth + 1)
+    }) {
         p += 1;
     }
+}
+
+// the words of one node of the list, those past it by on; whether the list
+// ends there
+#[inline(always)]
+fn walk_lone_arc<N: kwg::Node>(
+    walk: &mut LoneWalk<'_, N>,
+    p: i32,
+    depth: usize,
+    on: impl FnOnce(&mut LoneWalk<'_, N>, i32),
+) -> bool {
+    let fits = walk.fits;
+    let chunks = walk.chunks;
+    let node = walk.kwg.node_in_run(p);
+    let tile = node.tile() as usize;
+    let from = if walk.available[tile] > 0 { tile } else { 0 };
+    if walk.available[from] > 0 {
+        let fit = &fits[(depth * walk.alphabet_len + tile) * chunks..][..chunks];
+        let (now, next) = walk.active[depth * chunks..].split_at_mut(chunks);
+        let mut any = 0;
+        for ((next, &now), &fit) in next.iter_mut().zip(now.iter()).zip(fit) {
+            *next = now & fit;
+            any |= *next;
+        }
+        if any != 0 {
+            walk.available[from] -= 1;
+            walk.word.push(tile as u8);
+            if depth > 0 && node.accepts() {
+                lone_found(walk);
+            }
+            let next_p = node.arc_index();
+            if next_p != 0 && depth + 1 < walk.longest {
+                on(walk, next_p);
+            }
+            walk.word.pop();
+            walk.available[from] += 1;
+        }
+    }
+    node.is_end()
 }
 
 // the words of two letters or more the tiles not on the board spell alone, a
@@ -20298,28 +20351,36 @@ fn walk_lone_words<N: kwg::Node>(walk: &mut LoneWalk<'_, N>, mut p: i32, depth: 
 // run of squares of takes, (first, len), and the longest comes first. Each
 // word is put in the buffers' out as the walk finds it, each its length then
 // its tiles; true when each is above the one before it, as a graph of sorted
-// runs has them. The walk's tables are kept in buffers from one prune to the
-// next; each growth is taken within memory, if given
+// runs has them; none when told to pause, to go on from at (two letters a
+// step). The walk's tables are kept in buffers from one prune to the next;
+// each growth is taken within memory, if given
 fn lone_words<N: kwg::Node>(
     kwg: &kwg::Kwg<N>,
     available: &mut [u8],
     LoneGeometry { takes, shapes }: LoneGeometry<'_>,
     buffers: &mut LoneBuffers,
     memory: Option<&endgame::MemoryLimit>,
-) -> error::Returns<bool> {
-    buffers.out.clear();
+    (at, pause): (&mut usize, Option<infer::Pause<'_>>),
+) -> error::Returns<Option<bool>> {
+    if *at == 0 {
+        buffers.out.clear();
+        buffers.last = None;
+        buffers.unordered = false;
+    }
     let root = kwg.node_in_run(0).arc_index();
     let Some(&(_, longest)) = shapes.first() else {
-        return Ok(true);
+        return Ok(Some(true));
     };
     if root == 0 {
-        return Ok(true);
+        return Ok(Some(true));
     }
     let LoneBuffers {
         fits,
         active,
         word,
         out,
+        last,
+        unordered,
     } = buffers;
     let alphabet_len = available.len();
     let chunks = shapes.len().div_ceil(64);
@@ -20353,26 +20414,61 @@ fn lone_words<N: kwg::Node>(
         active,
         word,
         out,
-        last: None,
-        ascending: true,
+        last: *last,
+        ascending: !*unordered,
         refused: false,
         memory,
     };
-    walk_lone_words(&mut walk, root, 0);
+    let mut step = 0;
+    let mut paused = false;
+    let mut p = root;
+    while !walk_lone_arc(&mut walk, p, 0, |walk, mut p| {
+        loop {
+            // the steps before at were walked, unless told to pause
+            let ends = if step < *at || paused {
+                walk.kwg.node_in_run(p).is_end()
+            } else {
+                *at += 1;
+                let ends = walk_lone_arc(walk, p, 1, |walk, p| walk_lone_words(walk, p, 2));
+                paused = pause.is_some_and(|pause| pause());
+                ends
+            };
+            step += 1;
+            if ends {
+                break;
+            }
+            p += 1;
+        }
+    }) {
+        p += 1;
+    }
     if walk.refused {
         return Err(endgame::Refused.into());
     }
-    Ok(walk.ascending)
+    let ascending = walk.ascending;
+    *last = walk.last;
+    *unordered = !ascending;
+    Ok((!paused).then_some(ascending))
 }
 
-// the words of lone_words' out, each in turn, as put there
-fn each_lone(out: &[u8], mut each: impl FnMut(&[u8])) {
-    let mut at = 0;
-    while at < out.len() {
-        let len = usize::from(out[at]);
-        each(&out[at + 1..at + 1 + len]);
-        at += 1 + len;
+// the words of lone_words' out from at on, each in turn, as put there, till
+// told to pause: whether all were given
+fn each_lone(
+    out: &[u8],
+    (at, pause): (&mut usize, Option<infer::Pause<'_>>),
+    mut each: impl FnMut(&[u8]),
+) -> bool {
+    let mut given = 0;
+    while *at < out.len() {
+        let len = usize::from(out[*at]);
+        each(&out[*at + 1..*at + 1 + len]);
+        *at += 1 + len;
+        given += 1;
+        if infer::paused_after(given, pause) {
+            return false;
+        }
     }
+    true
 }
 
 struct LoneGeometry<'a> {
@@ -20387,7 +20483,55 @@ struct LoneBuffers {
     fits: Vec<u64>,
     active: Vec<u64>,
     word: Vec<u8>,
-    out: Vec<u8>, // the words found, each its length then its tiles
+    out: Vec<u8>,        // the words found, each its length then its tiles
+    last: Option<usize>, // where the word found last starts in out
+    unordered: bool,     // whether a word found was not above the one before it
+}
+
+// how far a prune's walks are that a generator holds the rest of
+pub struct WordsPart {
+    stage: WordsStage,
+    at: usize,
+    walked: bool,   // whether a line was walked since the first was looked at
+    lone_at: usize, // how far the lone words are given
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum WordsStage {
+    Begin,
+    Lines,
+    Lone,
+    JoinLone,
+    Keep,
+    SortKept,
+    Give,
+    Done,
+}
+
+impl WordsPart {
+    pub fn begin() -> Self {
+        Self {
+            stage: WordsStage::Begin,
+            at: 0,
+            walked: false,
+            lone_at: 0,
+        }
+    }
+
+    #[inline(always)]
+    pub fn is_new(&self) -> bool {
+        self.stage == WordsStage::Begin
+    }
+
+    // about how much of the prune is done, from 0 to 1
+    pub fn walked(&self) -> f64 {
+        f64::from(self.stage as u8) / f64::from(WordsStage::Done as u8)
+    }
+
+    fn to(&mut self, stage: WordsStage) {
+        self.stage = stage;
+        self.at = 0;
+    }
 }
 
 // what the word prune fills, kept by a generator's working buffer from one
@@ -20593,7 +20737,8 @@ impl FoundWords {
     // the words keep says, by index, and the words of lone (each its length
     // then its tiles, ascending, as lone_words puts them), to found_word, in
     // ascending order, a word in both once; order is kept from one prune to
-    // the next, grown within memory, if given
+    // the next, grown within memory, if given. The stages from Keep on:
+    // whether every word was given, or it was told to pause
     #[inline(always)]
     fn each_kept(
         &self,
@@ -20602,19 +20747,42 @@ impl FoundWords {
         lone: &[u8],
         mut found_word: impl FnMut(&[u8]),
         memory: Option<&endgame::MemoryLimit>,
-    ) -> error::Returns<()> {
-        order.clear();
-        endgame::room_in(memory, order, self.len())?;
-        for index in (0..self.len()).filter(|&index| keep(index)) {
-            order.push((self.head(index), u32::try_from(index)?));
+        (part, pause): (&mut WordsPart, Option<infer::Pause<'_>>),
+    ) -> error::Returns<bool> {
+        if part.stage == WordsStage::Keep {
+            if part.at == 0 {
+                order.clear();
+                endgame::room_in(memory, order, self.len())?;
+            }
+            for index in part.at..self.len() {
+                if keep(index) {
+                    order.push((self.head(index), u32::try_from(index)?));
+                }
+                if infer::paused_after(index + 1, pause) {
+                    part.at = index + 1;
+                    return Ok(false);
+                }
+            }
+            part.to(WordsStage::SortKept);
         }
-        order.sort_unstable_by(|&(a_head, a), &(b_head, b)| {
-            a_head
-                .cmp(&b_head)
-                .then_with(|| self.word(a as usize).cmp(self.word(b as usize)))
-        });
-        let mut at = 0;
-        for &(_, index) in order.iter() {
+        if part.stage == WordsStage::SortKept {
+            let sorted = infer::sort_in_parts(
+                order,
+                |&(a_head, a), &(b_head, b)| {
+                    a_head
+                        .cmp(&b_head)
+                        .then_with(|| self.word(a as usize).cmp(self.word(b as usize)))
+                },
+                (&mut part.at, pause),
+            );
+            if !sorted {
+                return Ok(false);
+            }
+            part.to(WordsStage::Give);
+        }
+        let mut at = part.lone_at;
+        let mut given = 0;
+        for (kept, &(_, index)) in order.iter().enumerate().skip(part.at) {
             let word = self.word(index as usize);
             while at < lone.len() {
                 let len = usize::from(lone[at]);
@@ -20625,11 +20793,25 @@ impl FoundWords {
                     std::cmp::Ordering::Greater => break,
                 }
                 at += 1 + len;
+                given += 1;
+                if infer::paused_after(given, pause) {
+                    (part.at, part.lone_at) = (kept, at);
+                    return Ok(false);
+                }
             }
             found_word(word);
+            given += 1;
+            if infer::paused_after(given, pause) {
+                (part.at, part.lone_at) = (kept + 1, at);
+                return Ok(false);
+            }
         }
-        each_lone(&lone[at..], found_word);
-        Ok(())
+        (part.at, part.lone_at) = (order.len(), at);
+        if !each_lone(lone, (&mut part.lone_at, pause), found_word) {
+            return Ok(false);
+        }
+        part.to(WordsStage::Done);
+        Ok(true)
     }
 }
 
@@ -20652,7 +20834,8 @@ fn gen_remaining_jumbled_words<
     board_snapshot: &'a BoardSnapshot<'a, N, L>,
     working_buffer: &'a mut WorkingBuffer<G, BAG_TERM, S>,
     memory: Option<&endgame::MemoryLimit>,
-) -> error::Returns<()> {
+    (part, pause): (&mut WordsPart, Option<infer::Pause<'_>>),
+) -> error::Returns<bool> {
     struct Env<'a, N: kwg::Node> {
         kwg: &'a kwg::Kwg<N>,
         available: &'a mut [u8], // the tiles not on the board, a blank at 0
@@ -20664,61 +20847,64 @@ fn gen_remaining_jumbled_words<
 
     // the alphagrams of left more tiles from the node list at p that place
     // every required tile, owed of them still to place
-    fn walk<N: kwg::Node>(env: &mut Env<'_, N>, mut p: i32, left: usize, owed: usize) {
-        // a required tile is placed before any tile above it, or never
-        let lowest_owed = if owed > 0 {
-            env.required.iter().position(|&count| count > 0)
+    fn walk<N: kwg::Node>(env: &mut Env<'_, N>, mut p: i32, (left, owed): (usize, usize)) {
+        let lowest_owed = lowest_owed(env.required, owed);
+        while !walk_arc(env, p, (left, owed), lowest_owed) {
+            p += 1;
+        }
+    }
+
+    // those of its node at p alone; whether the list ends there
+    #[inline(always)]
+    fn walk_arc<N: kwg::Node>(
+        env: &mut Env<'_, N>,
+        p: i32,
+        (left, owed): (usize, usize),
+        lowest_owed: Option<usize>,
+    ) -> bool {
+        let node = env.kwg.node_in_run(p);
+        let tile = node.tile() as usize;
+        if lowest_owed.is_some_and(|lowest| tile > lowest) {
+            return true;
+        }
+        // a board tile first, then a tile not on the board, then a blank
+        let from = if env.required[tile] > 0 {
+            Some((true, tile))
+        } else if env.available[tile] > 0 {
+            Some((false, tile))
+        } else if env.available[0] > 0 {
+            Some((false, 0))
         } else {
             None
         };
-        loop {
-            let node = env.kwg.node_in_run(p);
-            let tile = node.tile() as usize;
-            if lowest_owed.is_some_and(|lowest| tile > lowest) {
-                break;
-            }
-            // a board tile first, then a tile not on the board, then a blank
-            let from = if env.required[tile] > 0 {
-                Some((true, tile))
-            } else if env.available[tile] > 0 {
-                Some((false, tile))
-            } else if env.available[0] > 0 {
-                Some((false, 0))
+        if let Some((required, index)) = from {
+            let tally = if required {
+                &mut *env.required
             } else {
-                None
+                &mut *env.available
             };
-            if let Some((required, index)) = from {
-                let tally = if required {
-                    &mut *env.required
-                } else {
-                    &mut *env.available
-                };
-                tally[index] -= 1;
-                env.word.push(tile as u8);
-                let owed = owed - usize::from(required);
-                if left == 1 {
-                    if owed == 0 && node.accepts() {
-                        env.found.insert(env.word, env.memory);
-                    }
-                } else if owed < left {
-                    let next = node.arc_index();
-                    if next != 0 {
-                        walk(env, next, left - 1, owed);
-                    }
+            tally[index] -= 1;
+            env.word.push(tile as u8);
+            let owed = owed - usize::from(required);
+            if left == 1 {
+                if owed == 0 && node.accepts() {
+                    env.found.insert(env.word, env.memory);
                 }
-                env.word.pop();
-                let tally = if required {
-                    &mut *env.required
-                } else {
-                    &mut *env.available
-                };
-                tally[index] += 1;
+            } else if owed < left {
+                let next = node.arc_index();
+                if next != 0 {
+                    walk(env, next, (left - 1, owed));
+                }
             }
-            if node.is_end() {
-                break;
-            }
-            p += 1;
+            env.word.pop();
+            let tally = if required {
+                &mut *env.required
+            } else {
+                &mut *env.available
+            };
+            tally[index] += 1;
         }
+        node.is_end()
     }
 
     let game_config = &board_snapshot.game_config;
@@ -20731,72 +20917,136 @@ fn gen_remaining_jumbled_words<
         ..
     } = &mut working_buffer.prune;
     let longest = dim.rows.max(dim.cols) as usize;
-    required.clear();
-    endgame::room_in(memory, required, game_config.alphabet().len() as usize)?;
-    required.resize(game_config.alphabet().len() as usize, 0);
+    if part.stage == WordsStage::Begin {
+        required.clear();
+        endgame::room_in(memory, required, game_config.alphabet().len() as usize)?;
+        required.resize(game_config.alphabet().len() as usize, 0);
+        working_buffer.exchange_buffer.clear();
+        endgame::room_in(memory, &mut working_buffer.exchange_buffer, longest)?;
+        part.to(WordsStage::Lines);
+    }
     let root = board_snapshot.vocab.words().node_in_run(0).arc_index();
-    working_buffer.exchange_buffer.clear();
-    endgame::room_in(memory, &mut working_buffer.exchange_buffer, longest)?;
-    for (tiles, len) in [
-        (board_snapshot.board_tiles, dim.cols as usize),
-        (
-            &working_buffer.transposed_board_tiles[..],
-            dim.rows as usize,
-        ),
-    ] {
-        for line in tiles.chunks_exact(len) {
-            for start in 0..len {
-                if start > 0 && line[start - 1] != 0 {
-                    continue;
-                }
-                required.fill(0);
-                let mut held = 0;
-                for end in start..len {
-                    if line[end] != 0 {
-                        required[(line[end] & 0x7f) as usize] += 1;
-                        held += 1;
-                    }
-                    if end + 1 < len && line[end + 1] != 0 {
+    if part.stage == WordsStage::Lines {
+        // the runs before part's were walked, and so many nodes of its own
+        let runs = part.at / NODES;
+        let mut run_at = 0;
+        for (tiles, len) in [
+            (board_snapshot.board_tiles, dim.cols as usize),
+            (
+                &working_buffer.transposed_board_tiles[..],
+                dim.rows as usize,
+            ),
+        ] {
+            for line in tiles.chunks_exact(len) {
+                for start in 0..len {
+                    if start > 0 && line[start - 1] != 0 {
                         continue;
                     }
-                    let run = end + 1 - start;
-                    if run >= 2 && held > 0 && held < run && root != 0 {
-                        walk(
-                            &mut Env {
+                    required.fill(0);
+                    let mut held = 0;
+                    for end in start..len {
+                        if line[end] != 0 {
+                            required[(line[end] & 0x7f) as usize] += 1;
+                            held += 1;
+                        }
+                        if end + 1 < len && line[end + 1] != 0 {
+                            continue;
+                        }
+                        let run = end + 1 - start;
+                        if run >= 2 && held > 0 && held < run && root != 0 {
+                            run_at += 1;
+                            if run_at <= runs {
+                                continue;
+                            }
+                            let env = &mut Env {
                                 kwg: board_snapshot.vocab.words(),
                                 available: &mut working_buffer.used_letters_tally,
                                 required,
                                 word: &mut working_buffer.exchange_buffer,
                                 found,
                                 memory,
-                            },
-                            root,
-                            run,
-                            held,
-                        );
+                            };
+                            let lowest_owed = lowest_owed(env.required, held);
+                            let on = walk_list(root, part.at % NODES, pause, |p| {
+                                walk_arc(env, p, (run, held), lowest_owed)
+                            });
+                            if let Some(nodes) = on {
+                                part.at = (run_at - 1) * NODES + nodes;
+                                return Ok(false);
+                            }
+                            part.at = run_at * NODES;
+                        }
                     }
                 }
             }
         }
+        found.refused()?;
+        lone_takes.clear();
+        endgame::room_in(memory, lone_takes, longest)?;
+        lone_takes.resize(longest, !1);
+        part.to(WordsStage::Lone);
     }
-    found.refused()?;
-    lone_takes.clear();
-    endgame::room_in(memory, lone_takes, longest)?;
-    lone_takes.resize(longest, !1);
-    lone_words(
-        board_snapshot.vocab.words(),
-        &mut working_buffer.used_letters_tally,
-        LoneGeometry {
-            takes: lone_takes,
-            shapes: &[(0, longest)],
-        },
-        lone,
-        memory,
-    )?;
-    each_lone(&lone.out, |word| {
-        found.insert(word, memory);
-    });
-    found.refused()
+    if part.stage == WordsStage::Lone {
+        let walked = lone_words(
+            board_snapshot.vocab.words(),
+            &mut working_buffer.used_letters_tally,
+            LoneGeometry {
+                takes: lone_takes,
+                shapes: &[(0, longest)],
+            },
+            lone,
+            memory,
+            (&mut part.at, pause),
+        )?;
+        if walked.is_none() {
+            return Ok(false);
+        }
+        part.to(WordsStage::JoinLone);
+    }
+    if part.stage == WordsStage::JoinLone {
+        let all = each_lone(&lone.out, (&mut part.at, pause), |word| {
+            found.insert(word, memory);
+        });
+        found.refused()?;
+        if !all {
+            return Ok(false);
+        }
+        part.to(WordsStage::Keep);
+    }
+    Ok(true)
+}
+
+// more nodes than a list of a graph's root has: a part's place is a run or a
+// span, by how many are done, then so many nodes of its root list
+const NODES: usize = 1 << 8;
+
+// the nodes of the list at root from its skip-th on, each walked by arc
+// (whether the list ends there), till told to pause: how many are done, none
+// for all
+#[inline(always)]
+fn walk_list(
+    root: i32,
+    mut skip: usize,
+    pause: Option<infer::Pause<'_>>,
+    mut arc: impl FnMut(i32) -> bool,
+) -> Option<usize> {
+    while !arc(root + skip as i32) {
+        skip += 1;
+        if pause.is_some_and(|pause| pause()) {
+            return Some(skip);
+        }
+    }
+    None
+}
+
+// a required tile is placed before any tile above it, or never
+#[inline(always)]
+fn lowest_owed(required: &[u8], owed: usize) -> Option<usize> {
+    if owed > 0 {
+        required.iter().position(|&count| count > 0)
+    } else {
+        None
+    }
 }
 
 fn gen_remaining_woadwage_words<
@@ -20810,7 +21060,8 @@ fn gen_remaining_woadwage_words<
     board_snapshot: &'a BoardSnapshot<'a, N, L>,
     working_buffer: &'a mut WorkingBuffer<G, BAG_TERM, S>,
     memory: Option<&endgame::MemoryLimit>,
-) -> error::Returns<()> {
+    (part, pause): (&mut WordsPart, Option<infer::Pause<'_>>),
+) -> error::Returns<bool> {
     struct Env<'a, N: kwg::Node> {
         kwg: &'a kwg::Kwg<N>,
         available: &'a mut [u8], // the tiles not on the board, a blank at 0
@@ -20832,94 +21083,103 @@ fn gen_remaining_woadwage_words<
     }
 
     fn walk_along<N: kwg::Node>(env: &mut Env<'_, N>, mut p: i32, squares: &[u8]) {
-        let Some((&square, rest)) = squares.split_first() else {
-            return;
-        };
-        loop {
-            let node = env.kwg.node_in_run(p);
-            let tile = node.tile() as usize;
-            let from = if square != 0 {
-                if tile == (square & 0x7f) as usize {
-                    Some(None)
-                } else {
-                    None
-                }
+        if let Some((&square, rest)) = squares.split_first() {
+            while !walk_along_arc(env, p, (square, rest)) {
+                p += 1;
+            }
+        }
+    }
+
+    // whether the list ends at its node p; walk_jumbled_arc too
+    #[inline(always)]
+    fn walk_along_arc<N: kwg::Node>(
+        env: &mut Env<'_, N>,
+        p: i32,
+        (square, rest): (u8, &[u8]),
+    ) -> bool {
+        let node = env.kwg.node_in_run(p);
+        let tile = node.tile() as usize;
+        let from = if square != 0 {
+            if tile == (square & 0x7f) as usize {
+                Some(None)
             } else {
-                take_from(env.available, tile).map(Some)
-            };
+                None
+            }
+        } else {
+            take_from(env.available, tile).map(Some)
+        };
+        if let Some(from) = from {
             if let Some(from) = from {
-                if let Some(from) = from {
-                    env.available[from] -= 1;
-                }
-                env.word.push(tile as u8);
-                if node.accepts() {
-                    env.found.insert(env.word, env.memory);
-                }
-                let next = node.arc_index();
-                if next != 0 {
-                    walk_along(env, next, rest);
-                }
-                env.word.pop();
-                if let Some(from) = from {
-                    env.available[from] += 1;
-                }
+                env.available[from] -= 1;
             }
-            if node.is_end() {
-                break;
+            env.word.push(tile as u8);
+            if node.accepts() {
+                env.found.insert(env.word, env.memory);
             }
+            let next = node.arc_index();
+            if next != 0 {
+                walk_along(env, next, rest);
+            }
+            env.word.pop();
+            if let Some(from) = from {
+                env.available[from] += 1;
+            }
+        }
+        node.is_end()
+    }
+
+    fn walk_jumbled<N: kwg::Node>(env: &mut Env<'_, N>, mut p: i32, (left, owed): (usize, usize)) {
+        let lowest_owed = lowest_owed(env.required, owed);
+        while !walk_jumbled_arc(env, p, (left, owed), lowest_owed) {
             p += 1;
         }
     }
 
-    fn walk_jumbled<N: kwg::Node>(env: &mut Env<'_, N>, mut p: i32, left: usize, owed: usize) {
-        let lowest_owed = if owed > 0 {
-            env.required.iter().position(|&count| count > 0)
-        } else {
-            None
-        };
-        loop {
-            let node = env.kwg.node_in_run(p);
-            let tile = node.tile() as usize;
-            if lowest_owed.is_some_and(|lowest| tile > lowest) {
-                break;
-            }
-            let from = if env.required[tile] > 0 {
-                Some((true, tile))
-            } else {
-                take_from(env.available, tile).map(|index| (false, index))
-            };
-            if let Some((required, index)) = from {
-                let tally = if required {
-                    &mut *env.required
-                } else {
-                    &mut *env.available
-                };
-                tally[index] -= 1;
-                env.word.push(tile as u8);
-                let owed = owed - required as usize;
-                if left == 1 {
-                    if owed == 0 && node.accepts() {
-                        env.found.insert(env.word, env.memory);
-                    }
-                } else if owed < left {
-                    let next = node.arc_index();
-                    if next != 0 {
-                        walk_jumbled(env, next, left - 1, owed);
-                    }
-                }
-                env.word.pop();
-                let tally = if required {
-                    &mut *env.required
-                } else {
-                    &mut *env.available
-                };
-                tally[index] += 1;
-            }
-            if node.is_end() {
-                break;
-            }
-            p += 1;
+    #[inline(always)]
+    fn walk_jumbled_arc<N: kwg::Node>(
+        env: &mut Env<'_, N>,
+        p: i32,
+        (left, owed): (usize, usize),
+        lowest_owed: Option<usize>,
+    ) -> bool {
+        let node = env.kwg.node_in_run(p);
+        let tile = node.tile() as usize;
+        if lowest_owed.is_some_and(|lowest| tile > lowest) {
+            return true;
         }
+        let from = if env.required[tile] > 0 {
+            Some((true, tile))
+        } else {
+            take_from(env.available, tile).map(|index| (false, index))
+        };
+        if let Some((required, index)) = from {
+            let tally = if required {
+                &mut *env.required
+            } else {
+                &mut *env.available
+            };
+            tally[index] -= 1;
+            env.word.push(tile as u8);
+            let owed = owed - required as usize;
+            if left == 1 {
+                if owed == 0 && node.accepts() {
+                    env.found.insert(env.word, env.memory);
+                }
+            } else if owed < left {
+                let next = node.arc_index();
+                if next != 0 {
+                    walk_jumbled(env, next, (left - 1, owed));
+                }
+            }
+            env.word.pop();
+            let tally = if required {
+                &mut *env.required
+            } else {
+                &mut *env.available
+            };
+            tally[index] += 1;
+        }
+        node.is_end()
     }
 
     let game_config = &board_snapshot.game_config;
@@ -20935,16 +21195,26 @@ fn gen_remaining_woadwage_words<
         ..
     } = &mut working_buffer.prune;
     let longest = dim.rows.max(dim.cols) as usize;
-    required.clear();
-    endgame::room_in(memory, required, game_config.alphabet().len() as usize)?;
-    required.resize(game_config.alphabet().len() as usize, 0);
     let root = board_snapshot.vocab.words().node_in_run(0).arc_index();
-    if root == 0 {
-        return Ok(());
-    }
     let word = &mut working_buffer.exchange_buffer;
-    word.clear();
-    endgame::room_in(memory, word, longest)?;
+    if part.stage == WordsStage::Begin {
+        required.clear();
+        endgame::room_in(memory, required, game_config.alphabet().len() as usize)?;
+        required.resize(game_config.alphabet().len() as usize, 0);
+        word.clear();
+        endgame::room_in(memory, word, longest)?;
+        empty_line.clear();
+        endgame::room_in(memory, empty_line, longest)?;
+        empty_line.resize(longest, 0);
+        part.to(if root == 0 {
+            WordsStage::Keep
+        } else {
+            WordsStage::Lines
+        });
+    }
+    if part.stage != WordsStage::Lines {
+        return Ok(true);
+    }
     let mut env = Env {
         kwg: board_snapshot.vocab.words(),
         available: &mut working_buffer.used_letters_tally,
@@ -20953,9 +21223,6 @@ fn gen_remaining_woadwage_words<
         found,
         memory,
     };
-    empty_line.clear();
-    endgame::room_in(memory, empty_line, longest)?;
-    empty_line.resize(longest, 0);
     let lines = std::iter::once(&empty_line[..]).chain(
         (board_snapshot.board_tiles.chunks_exact(dim.cols as usize))
             .chain(
@@ -20965,25 +21232,45 @@ fn gen_remaining_woadwage_words<
             )
             .filter(|line| line.iter().any(|&tile| tile != 0)),
     );
+    // the spans before part's were walked, and so many nodes of its own
+    let spans = part.at / NODES;
+    let mut span_at = 0;
     for (index, line) in lines.enumerate() {
         let len = line.len();
         for start in 0..if index == 0 { 1 } else { len } {
-            if !jumbled {
-                walk_along(&mut env, root, &line[start..]);
-                continue;
-            }
             env.required.fill(0);
             let mut held = 0;
-            for end in start..len {
-                if line[end] != 0 {
+            for end in if jumbled { start..len } else { len - 1..len } {
+                if jumbled && line[end] != 0 {
                     env.required[(line[end] & 0x7f) as usize] += 1;
                     held += 1;
                 }
-                walk_jumbled(&mut env, root, end + 1 - start, held);
+                span_at += 1;
+                if span_at <= spans {
+                    continue;
+                }
+                let skip = part.at % NODES;
+                let on = if jumbled {
+                    let lowest_owed = lowest_owed(env.required, held);
+                    walk_list(root, skip, pause, |p| {
+                        walk_jumbled_arc(&mut env, p, (end + 1 - start, held), lowest_owed)
+                    })
+                } else {
+                    walk_list(root, skip, pause, |p| {
+                        walk_along_arc(&mut env, p, (line[start], &line[start + 1..]))
+                    })
+                };
+                if let Some(nodes) = on {
+                    part.at = (span_at - 1) * NODES + nodes;
+                    return Ok(false);
+                }
+                part.at = span_at * NODES;
             }
         }
     }
-    env.found.refused()
+    env.found.refused()?;
+    part.to(WordsStage::Keep);
+    Ok(true)
 }
 
 // each word the board can still take: the tiles on it stay, and those not on
@@ -20995,6 +21282,7 @@ fn gen_remaining_woadwage_words<
 // along the line they share; so a square takes, for a word the other way, only
 // the letters the words along that line put on it. Each line is walked again
 // until nothing it reads changes, and its words are those of its last walk.
+// It goes on from part till told to pause: whether every word was given
 #[inline]
 fn gen_remaining_words<
     'a,
@@ -21008,41 +21296,51 @@ fn gen_remaining_words<
     board_snapshot: &'a BoardSnapshot<'a, N, L>,
     working_buffer: &'a mut WorkingBuffer<G, BAG_TERM, S>,
     memory: Option<&endgame::MemoryLimit>,
+    (part, pause): (&mut WordsPart, Option<infer::Pause<'_>>),
     found_word: FoundWord,
-) -> error::Returns<()> {
+) -> error::Returns<bool> {
     let game_config = &board_snapshot.game_config;
     let board_layout = game_config.board_layout();
     let dim = board_layout.dim();
     let alphabet = game_config.alphabet();
 
-    let available_tally = &mut working_buffer.used_letters_tally;
-    available_tally.clear();
-    endgame::room_in(memory, available_tally, alphabet.len() as usize)?;
-    for i in 0..alphabet.len() {
-        available_tally.push(alphabet.freq(i));
-    }
-    // should check underflow.
-    for i in board_snapshot.board_tiles.iter() {
-        if *i != 0 {
-            if i & 0x80 == 0 {
-                available_tally[*i as usize] -= 1;
-            } else {
-                available_tally[0] -= 1;
+    let begins = part.stage == WordsStage::Begin;
+    if begins {
+        let available_tally = &mut working_buffer.used_letters_tally;
+        available_tally.clear();
+        endgame::room_in(memory, available_tally, alphabet.len() as usize)?;
+        for i in 0..alphabet.len() {
+            available_tally.push(alphabet.freq(i));
+        }
+        // should check underflow.
+        for i in board_snapshot.board_tiles.iter() {
+            if *i != 0 {
+                if i & 0x80 == 0 {
+                    available_tally[*i as usize] -= 1;
+                } else {
+                    available_tally[0] -= 1;
+                }
             }
         }
+        working_buffer.prune.found.clear();
     }
-    working_buffer.prune.found.clear();
     match game_config.game_rules() {
         game_config::GameRules::Classic => {}
         game_config::GameRules::Woadwage | game_config::GameRules::JumbledWoadwage => {
-            gen_remaining_woadwage_words(board_snapshot, working_buffer, memory)?;
+            let from = (&mut *part, pause);
+            if !gen_remaining_woadwage_words(board_snapshot, working_buffer, memory, from)? {
+                return Ok(false);
+            }
             let PruneBuffers { found, order, .. } = &mut working_buffer.prune;
-            return found.each_kept(|_| true, order, &[], found_word, memory);
+            return found.each_kept(|_| true, order, &[], found_word, memory, (part, pause));
         }
         game_config::GameRules::Jumbled => {
-            gen_remaining_jumbled_words(board_snapshot, working_buffer, memory)?;
+            let from = (&mut *part, pause);
+            if !gen_remaining_jumbled_words(board_snapshot, working_buffer, memory, from)? {
+                return Ok(false);
+            }
             let PruneBuffers { found, order, .. } = &mut working_buffer.prune;
-            return found.each_kept(|_| true, order, &[], found_word, memory);
+            return found.each_kept(|_| true, order, &[], found_word, memory, (part, pause));
         }
     }
     let rows = dim.rows as usize;
@@ -21086,41 +21384,43 @@ fn gen_remaining_words<
         }
     };
     let lines = rows + cols;
-    // by square, the letters a word across may put there, then those of a word
-    // down, a bit (1 << letter) each
-    takes.clear();
-    endgame::room_in(memory, takes, 2 * area)?;
-    takes.resize(2 * area, !1);
-    has_tiles.clear();
-    endgame::room_in(memory, has_tiles, lines)?;
-    has_tiles.extend((0..lines).map(|line| {
-        let (start, len) = line_at(line);
-        tiles_at(start, len).iter().any(|&tile| tile != 0)
-    }));
-    to_walk.clear();
-    endgame::room_in(memory, to_walk, lines)?;
-    to_walk.clone_from(has_tiles);
-    // by line, the words of found its last walk found; each line's is emptied
-    // as the line is walked, a line never walked has none, and lines past
-    // these are never read
-    if words.len() < lines {
-        endgame::room_in(memory, words, lines - words.len())?;
-        words.resize_with(lines, Vec::new);
+    if begins {
+        // by square, the letters a word across may put there, then those of a
+        // word down, a bit (1 << letter) each
+        takes.clear();
+        endgame::room_in(memory, takes, 2 * area)?;
+        takes.resize(2 * area, !1);
+        has_tiles.clear();
+        endgame::room_in(memory, has_tiles, lines)?;
+        has_tiles.extend((0..lines).map(|line| {
+            let (start, len) = line_at(line);
+            tiles_at(start, len).iter().any(|&tile| tile != 0)
+        }));
+        to_walk.clear();
+        endgame::room_in(memory, to_walk, lines)?;
+        to_walk.clone_from(has_tiles);
+        // by line, the words of found its last walk found; each line's is
+        // emptied as the line is walked, a line never walked has none, and
+        // lines past these are never read
+        if words.len() < lines {
+            endgame::room_in(memory, words, lines - words.len())?;
+            words.resize_with(lines, Vec::new);
+        }
+        words[..lines].iter_mut().for_each(Vec::clear);
+        if places.len() < lines {
+            endgame::room_in(memory, places, lines - places.len())?;
+            places.resize_with(lines, Vec::new);
+        }
+        placed.clear();
+        endgame::room_in(memory, placed, lines)?;
+        placed.resize(lines, false);
+        letters.clear();
+        endgame::room_in(memory, letters, rows.max(cols))?;
+        letters.resize(rows.max(cols), 0);
+        seen.clear();
+        endgame::room_in(memory, seen, rows.max(cols))?;
+        seen.resize(rows.max(cols), 0);
     }
-    words[..lines].iter_mut().for_each(Vec::clear);
-    if places.len() < lines {
-        endgame::room_in(memory, places, lines - places.len())?;
-        places.resize_with(lines, Vec::new);
-    }
-    placed.clear();
-    endgame::room_in(memory, placed, lines)?;
-    placed.resize(lines, false);
-    letters.clear();
-    endgame::room_in(memory, letters, rows.max(cols))?;
-    letters.resize(rows.max(cols), 0);
-    seen.clear();
-    endgame::room_in(memory, seen, rows.max(cols))?;
-    seen.resize(rows.max(cols), 0);
     // whether a square of a line is empty and beside one of its tiles
     let beside = |tiles: &[u8], idx: usize| {
         tiles[idx] == 0
@@ -21135,38 +21435,43 @@ fn gen_remaining_words<
             (idx * cols + line - rows, idx)
         }
     };
-    // to begin with, a square beside a tile takes, for a word the other way,
-    // only letters that make a run some word holds with the tiles beside it
-    for line in 0..lines {
-        let (start, len) = line_at(line);
-        let tiles = tiles_at(start, len);
-        for idx in 0..len {
-            if beside(tiles, idx) {
-                let first = idx
-                    - (tiles[..idx].iter().rev())
-                        .take_while(|&&tile| tile != 0)
-                        .count();
-                let last = idx
-                    + 1
-                    + (tiles[idx + 1..].iter())
-                        .take_while(|&&tile| tile != 0)
-                        .count();
-                takes[across(line, idx).0] &= letters_between(
-                    board_snapshot.vocab.words(),
-                    &tiles[first..idx],
-                    &tiles[idx + 1..last],
-                );
+    if begins {
+        // to begin with, a square beside a tile takes, for a word the other
+        // way, only letters that make a run some word holds with the tiles
+        // beside it
+        for line in 0..lines {
+            let (start, len) = line_at(line);
+            let tiles = tiles_at(start, len);
+            for idx in 0..len {
+                if beside(tiles, idx) {
+                    let first = idx
+                        - (tiles[..idx].iter().rev())
+                            .take_while(|&&tile| tile != 0)
+                            .count();
+                    let last = idx
+                        + 1
+                        + (tiles[idx + 1..].iter())
+                            .take_while(|&&tile| tile != 0)
+                            .count();
+                    takes[across(line, idx).0] &= letters_between(
+                        board_snapshot.vocab.words(),
+                        &tiles[first..idx],
+                        &tiles[idx + 1..last],
+                    );
+                }
             }
         }
+        part.to(WordsStage::Lines);
     }
-    loop {
-        let mut walked = false;
-        for line in 0..lines {
+    while part.stage == WordsStage::Lines {
+        while part.at < lines {
+            let line = part.at;
+            part.at += 1;
             if !to_walk[line] {
                 continue;
             }
             to_walk[line] = false;
-            walked = true;
+            part.walked = true;
             let (start, len) = line_at(line);
             let tiles = tiles_at(start, len);
             let bits = &mut words[line];
@@ -21222,73 +21527,96 @@ fn gen_remaining_words<
                     to_walk[other] |= has_tiles[other];
                 }
             }
-        }
-        if !walked {
-            break;
-        }
-    }
-    // where a word of the tiles not on the board alone may lie: from each
-    // square of a run of a line's empty squares that are beside no tile along
-    // it and take some letter, to the run's end; the longest first, each kept
-    // only when no shape kept before it takes every letter it takes
-    shapes.clear();
-    for line in 0..lines {
-        let (start, len) = line_at(line);
-        let tiles = tiles_at(start, len);
-        let free = |idx: usize| {
-            tiles[idx] == 0
-                && (idx == 0 || tiles[idx - 1] == 0)
-                && (idx + 1 == len || tiles[idx + 1] == 0)
-                && takes[start + idx] != 0
-        };
-        let mut idx = 0;
-        while idx < len {
-            let run = (idx..len).take_while(|&at| free(at)).count();
-            for first in idx..(idx + run).saturating_sub(1) {
-                endgame::room_in(memory, shapes, 1)?;
-                shapes.push((start + first, idx + run - first));
+            if pause.is_some_and(|pause| pause()) {
+                return Ok(false);
             }
-            idx += run + 1;
+        }
+        part.to(if part.walked {
+            WordsStage::Lines
+        } else {
+            WordsStage::Lone
+        });
+        part.walked = false;
+    }
+    if part.stage == WordsStage::Lone {
+        if part.at == 0 {
+            // where a word of the tiles not on the board alone may lie: from
+            // each square of a run of a line's empty squares that are beside
+            // no tile along it and take some letter, to the run's end; the
+            // longest first, each kept only when no shape kept before it takes
+            // every letter it takes
+            shapes.clear();
+            for line in 0..lines {
+                let (start, len) = line_at(line);
+                let tiles = tiles_at(start, len);
+                let free = |idx: usize| {
+                    tiles[idx] == 0
+                        && (idx == 0 || tiles[idx - 1] == 0)
+                        && (idx + 1 == len || tiles[idx + 1] == 0)
+                        && takes[start + idx] != 0
+                };
+                let mut idx = 0;
+                while idx < len {
+                    let run = (idx..len).take_while(|&at| free(at)).count();
+                    for first in idx..(idx + run).saturating_sub(1) {
+                        endgame::room_in(memory, shapes, 1)?;
+                        shapes.push((start + first, idx + run - first));
+                    }
+                    idx += run + 1;
+                }
+            }
+            shapes.sort_unstable_by_key(|&(_, len)| std::cmp::Reverse(len));
+            kept_shapes.clear();
+            for &(first, len) in shapes.iter() {
+                let shape = &takes[first..first + len];
+                if !kept_shapes.iter().any(|&(other, _)| {
+                    (shape.iter().zip(&takes[other..]))
+                        .all(|(&letters, &others)| letters & !others == 0)
+                }) {
+                    endgame::room_in(memory, kept_shapes, 1)?;
+                    kept_shapes.push((first, len));
+                }
+            }
+        }
+        let Some(ascending) = lone_words(
+            board_snapshot.vocab.words(),
+            available,
+            LoneGeometry {
+                takes,
+                shapes: kept_shapes,
+            },
+            lone,
+            memory,
+            (&mut part.at, pause),
+        )?
+        else {
+            return Ok(false);
+        };
+        kept.clear();
+        part.to(if ascending {
+            WordsStage::Keep
+        } else {
+            WordsStage::JoinLone
+        });
+        if ascending {
+            keep_lines_words(found, kept, &words[..lines], memory)?;
         }
     }
-    shapes.sort_unstable_by_key(|&(_, len)| std::cmp::Reverse(len));
-    kept_shapes.clear();
-    for &(first, len) in shapes.iter() {
-        let shape = &takes[first..first + len];
-        if !kept_shapes.iter().any(|&(other, _)| {
-            (shape.iter().zip(&takes[other..])).all(|(&letters, &others)| letters & !others == 0)
-        }) {
-            endgame::room_in(memory, kept_shapes, 1)?;
-            kept_shapes.push((first, len));
-        }
-    }
-    kept.clear();
-    // words found in any order join the others in found, and are kept there
-    if !lone_words(
-        board_snapshot.vocab.words(),
-        available,
-        LoneGeometry {
-            takes,
-            shapes: kept_shapes,
-        },
-        lone,
-        memory,
-    )? {
-        each_lone(&lone.out, |word| {
+    if part.stage == WordsStage::JoinLone {
+        // words found in any order join the others in found, and are kept
+        // there
+        let all = each_lone(&lone.out, (&mut part.at, pause), |word| {
             if let Some(index) = found.insert(word, memory) {
                 found.mark(kept, index, memory);
             }
         });
         found.refused()?;
+        if !all {
+            return Ok(false);
+        }
         lone.out.clear();
-    }
-    let num_chunks = found.len().div_ceil(64);
-    endgame::room_in(memory, kept, num_chunks.saturating_sub(kept.len()))?;
-    kept.resize(num_chunks, 0);
-    for bits in &words[..lines] {
-        kept.iter_mut()
-            .zip(bits)
-            .for_each(|(kept, &bits)| *kept |= bits);
+        keep_lines_words(found, kept, &words[..lines], memory)?;
+        part.to(WordsStage::Keep);
     }
     found.each_kept(
         |index| kept[index / 64] & (1 << (index % 64)) != 0,
@@ -21296,7 +21624,26 @@ fn gen_remaining_words<
         &lone.out,
         found_word,
         memory,
+        (part, pause),
     )
+}
+
+// kept grown to every word found, those of each line's last walk added
+fn keep_lines_words(
+    found: &FoundWords,
+    kept: &mut Vec<u64>,
+    words: &[Vec<u64>],
+    memory: Option<&endgame::MemoryLimit>,
+) -> error::Returns<()> {
+    let num_chunks = found.len().div_ceil(64);
+    endgame::room_in(memory, kept, num_chunks.saturating_sub(kept.len()))?;
+    kept.resize(num_chunks, 0);
+    for bits in words {
+        kept.iter_mut()
+            .zip(bits)
+            .for_each(|(kept, &bits)| *kept |= bits);
+    }
+    Ok(())
 }
 
 // a frozen corpus of every arm's generations, asked every way
