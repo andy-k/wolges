@@ -93,5 +93,15 @@ pub mod zone;
 // the commit this was built from and the target, as build.rs stamps them
 pub const VERSION: &str = env!("WOLGES_VERSION");
 
+// what few calls need, kept apart for a page's first call
+#[inline(always)]
+pub(crate) fn apart<T>(mut run: impl FnMut() -> T) -> T {
+    if cfg!(target_family = "wasm") {
+        std::hint::black_box(&mut run as &mut dyn FnMut() -> T)()
+    } else {
+        run()
+    }
+}
+
 // the bytes of the common cache line, x86's
 pub(crate) const CACHE_LINE_BYTES: usize = 64;

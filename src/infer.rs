@@ -4727,11 +4727,13 @@ fn kept_leaves_by_rack<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
         };
         let sorted = match pause {
             _ if partway.rising => true,
-            None => {
+            None => crate::apart(|| {
                 racks.sort_unstable_by(order);
                 true
+            }),
+            Some(pause) => {
+                crate::apart(|| sort_in_steps(&mut racks, order, (&mut partway.kept, pause)))
             }
-            Some(pause) => sort_in_steps(&mut racks, order, (&mut partway.kept, pause)),
         };
         // the leaves among them
         let (at, count) = &mut partway.summed;
