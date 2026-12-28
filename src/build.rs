@@ -6,20 +6,41 @@ use super::{bites, endgame, error, game_config, kwg};
 // how a build's lists grow: room in list for more items, or refused
 trait Growth: Clone {
     type Refused: std::error::Error + Send + Sync + 'static;
+    const LIMITS: bool; // whether a limit is kept to, by no more than is used
     fn room<T>(self, list: &mut Vec<T>, more: usize) -> Result<(), Self::Refused>;
+
+    // the room of a push: a limit's asked at each; no limit's was asked ahead
+    #[inline(always)]
+    fn at_push<T>(self, list: &mut Vec<T>, more: usize) -> Result<(), Self::Refused> {
+        match Self::LIMITS {
+            true => self.room(list, more),
+            false => Ok(()),
+        }
+    }
+
+    // the most room of many pushes to come, asked where at_push asks none
+    #[inline(always)]
+    fn ahead<T>(self, list: &mut Vec<T>, most: usize) -> Result<(), Self::Refused> {
+        match Self::LIMITS {
+            true => Ok(()),
+            false => self.room(list, most),
+        }
+    }
 }
 
-// no limit: each list grows as std grows it when pushed to, so room asks
-// nothing, and a refusal cannot be made, so every check of one compiles away
+// no limit but the allocator's own: each list grows as std grows it when
+// pushed to, but for a growth refused, which is an error and not the program's
+// end
 #[derive(Clone)]
 struct NoLimit;
 
 impl Growth for NoLimit {
-    type Refused = std::convert::Infallible;
+    type Refused = endgame::Refused;
+    const LIMITS: bool = false;
 
     #[inline(always)]
-    fn room<T>(self, _: &mut Vec<T>, _: usize) -> Result<(), Self::Refused> {
-        Ok(())
+    fn room<T>(self, list: &mut Vec<T>, more: usize) -> Result<(), Self::Refused> {
+        endgame::room_in(None, list, more)
     }
 }
 
@@ -27,12 +48,17 @@ impl Growth for NoLimit {
 // (endgame::room_in)
 impl Growth for &endgame::MemoryLimit {
     type Refused = endgame::Refused;
+    const LIMITS: bool = true;
 
     #[inline(always)]
     fn room<T>(self, list: &mut Vec<T>, more: usize) -> Result<(), Self::Refused> {
         endgame::room_in(Some(self), list, more)
     }
 }
+
+// how many words, and how many lists of states, room is asked for at a time
+const WORDS_AHEAD: usize = 1 << 10;
+const LISTS_AHEAD: usize = 1 << 8;
 
 // a build that goes on in parts: its stage, how far that is, and what its
 // stages leave for the next that the builder does not hold
@@ -42,6 +68,7 @@ pub struct BuildPart {
     dawg_start_state: u32,
     gaddag_start_state: u32,
     num_written: u32,
+    longest: usize,    // the tiles of the longest word, once room is asked by it
     next: Option<u32>, // the list a walk stopped before, its stack kept
 }
 
@@ -75,6 +102,7 @@ impl BuildPart {
             dawg_start_state: 0,
             gaddag_start_state: 0,
             num_written: 0,
+            longest: 0,
             next: None,
         }
     }
@@ -130,8 +158,8 @@ struct TransitionStack<'a> {
 impl TransitionStack<'_> {
     #[inline(always)]
     fn push<G: Growth>(&mut self, tile: &u8, growth: G) -> Result<(), G::Refused> {
-        growth.clone().room(self.transitions, 1)?;
-        growth.room(self.indexes, 1)?;
+        growth.clone().at_push(self.transitions, 1)?;
+        growth.at_push(self.indexes, 1)?;
         self.transitions.push(Transition {
             tile: *tile,
             accepts: false,
@@ -326,7 +354,7 @@ impl<G: Growth> StateMaker<'_, G> {
             if new_ret == u32::MAX {
                 return Err("too many word graph states".into());
             }
-            self.growth.clone().room(self.states, 1)?;
+            self.growth.clone().at_push(self.states, 1)?;
             ret = self
                 .states_finder
                 .find_or_insert(&state, new_ret, self.growth.clone())?;
@@ -335,6 +363,28 @@ impl<G: Growth> StateMaker<'_, G> {
             }
         }
         Ok(ret)
+    }
+
+    // the room words from some.start on may take, some words at a time, where
+    // no push asks for its own: the first word past them. Given the lists
+    // alone, so that what holds them stays in registers
+    #[cold]
+    fn room_ahead(
+        growth: G,
+        states: &mut Vec<State>,
+        (transitions, indexes): (&mut Vec<Transition>, &mut Vec<usize>),
+        (some, longest): (std::ops::Range<usize>, usize),
+    ) -> Result<usize, G::Refused> {
+        if G::LIMITS {
+            return Ok(some.end);
+        }
+        let end = some.end.min(some.start + WORDS_AHEAD);
+        let tiles = (end - some.start) * longest;
+        // a transition, held or to come, makes a state at most
+        growth.clone().ahead(states, transitions.len() + tiles)?;
+        growth.clone().ahead(transitions, tiles)?;
+        growth.ahead(indexes, tiles)?;
+        Ok(end)
     }
 
     // make_dawg's words numbered some
@@ -393,7 +443,7 @@ impl<G: Growth> StateMaker<'_, G> {
         &mut self,
         transition_stack: &mut TransitionStack<'_>,
         sorted_machine_words: &W,
-        dawg_start_state: u32,
+        (dawg_start_state, longest): (u32, usize),
         is_gaddag_phase: bool,
         (at, pause): (&mut usize, Option<Pause<'_>>),
     ) -> error::Returns<Option<u32>> {
@@ -402,11 +452,21 @@ impl<G: Growth> StateMaker<'_, G> {
             transition_stack.indexes.clear();
         }
         let phase = (dawg_start_state, is_gaddag_phase);
-        let all = in_parts((at, pause), sorted_machine_words.num_words(), |some| {
-            self.add_words(transition_stack, sorted_machine_words, phase, some)
-        })?;
-        if !all {
-            return Ok(None);
+        let num_words = sorted_machine_words.num_words();
+        while *at < num_words {
+            let rest = (*at..num_words, longest);
+            let TransitionStack {
+                transitions,
+                indexes,
+            } = &mut *transition_stack;
+            let held = (&mut **transitions, &mut **indexes);
+            let growth = self.growth.clone();
+            let to = Self::room_ahead(growth, self.states, held, rest)?;
+            if !in_parts((&mut *at, pause), to, |some| {
+                self.add_words(transition_stack, sorted_machine_words, phase, some)
+            })? {
+                return Ok(None);
+            }
         }
         for _ in 0..transition_stack.indexes.len() {
             transition_stack.pop(self)?;
@@ -515,7 +575,7 @@ impl PackedWords {
         let len = end
             .checked_sub(start_u32)
             .ok_or("packed word starts past its tiles")?;
-        growth.room(&mut self.words, 1)?;
+        growth.at_push(&mut self.words, 1)?;
         let tiles = &self.tiles[start..];
         let mut key = [0u8; 8];
         let num_key_tiles = tiles.len().min(key.len());
@@ -567,7 +627,7 @@ impl PackedWords {
 fn gen_machine_drowwords<W: MachineWords + ?Sized, G: Growth>(
     machine_words: &W,
     states: &[State],
-    dawg_start_state: u32,
+    (dawg_start_state, longest): (u32, usize),
     machine_drowwords: &mut PackedWords,
     growth: G,
     (at, pause): (&mut usize, Option<Pause<'_>>),
@@ -580,7 +640,40 @@ fn gen_machine_drowwords<W: MachineWords + ?Sized, G: Growth>(
         machine_drowwords.path.push(dawg_start_state);
         machine_drowwords.path_tiles.clear();
     }
-    in_parts((at, pause), machine_words.num_words(), |some| {
+    let num_words = machine_words.num_words();
+    while *at < num_words {
+        let to = num_words.min(*at + WORDS_AHEAD);
+        // as many of a word as it has tiles, none longer than it
+        let most = (to - *at) * longest;
+        let PackedWords {
+            tiles,
+            words,
+            path,
+            path_tiles,
+        } = &mut *machine_drowwords;
+        growth.clone().ahead(tiles, most * longest)?;
+        growth.clone().ahead(words, most)?;
+        growth.clone().ahead(path, longest)?;
+        growth.clone().ahead(path_tiles, longest)?;
+        let from = (&mut *at, pause);
+        let lists = (&mut *machine_drowwords, growth.clone());
+        if !add_drowwords(machine_words, states, lists, (from, to))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+// gen_machine_drowwords's words up to to, once the room of each push is there
+// or is asked for at it
+#[inline(always)]
+fn add_drowwords<W: MachineWords + ?Sized, G: Growth>(
+    machine_words: &W,
+    states: &[State],
+    (machine_drowwords, growth): (&mut PackedWords, G),
+    (from, to): ((&mut usize, Option<Pause<'_>>), usize),
+) -> error::Returns<bool> {
+    in_parts(from, to, |some| {
         for machine_word_index in some {
             let this_word = machine_words.word(machine_word_index);
             let this_word_len = this_word.len();
@@ -599,7 +692,7 @@ fn gen_machine_drowwords<W: MachineWords + ?Sized, G: Growth>(
             let start = machine_drowwords.tiles.len();
             growth
                 .clone()
-                .room(&mut machine_drowwords.tiles, this_word_len)?;
+                .at_push(&mut machine_drowwords.tiles, this_word_len)?;
             machine_drowwords
                 .tiles
                 .extend(this_word.iter().rev().copied());
@@ -618,10 +711,10 @@ fn gen_machine_drowwords<W: MachineWords + ?Sized, G: Growth>(
                 }
                 path.truncate(num_kept + 1);
                 path_tiles.truncate(num_kept);
-                growth.clone().room(path, this_word_len - 1 - num_kept)?;
+                growth.clone().at_push(path, this_word_len - 1 - num_kept)?;
                 growth
                     .clone()
-                    .room(path_tiles, this_word_len - 1 - num_kept)?;
+                    .at_push(path_tiles, this_word_len - 1 - num_kept)?;
                 for &tile in &this_word[num_kept..this_word_len - 1] {
                     let p = *path.last().unwrap();
                     path.push(dawg_target(states, p, std::iter::once(tile)));
@@ -633,7 +726,7 @@ fn gen_machine_drowwords<W: MachineWords + ?Sized, G: Growth>(
                 let target_len = this_word_len - drow_prefix_len;
                 growth
                     .clone()
-                    .room(&mut machine_drowwords.tiles, target_len + 1)?;
+                    .at_push(&mut machine_drowwords.tiles, target_len + 1)?;
                 machine_drowwords
                     .tiles
                     .extend(this_word[..target_len].iter().rev().copied());
@@ -650,7 +743,6 @@ fn gen_machine_drowwords<W: MachineWords + ?Sized, G: Growth>(
 #[inline]
 pub fn make_alphagrams(machine_words: &[bites::Bites]) -> error::Returns<Box<[bites::Bites]>> {
     let mut machine_dorws = PackedWords::default();
-    // with no limit, nothing is refused
     fill_packed_alphagrams(machine_words, &mut machine_dorws, NoLimit, (&mut 0, None))?;
     machine_dorws.sort((&mut 0, None));
     machine_dorws.dedup();
@@ -679,6 +771,7 @@ fn fill_packed_alphagrams<G: Growth>(
             growth
                 .clone()
                 .room(&mut machine_dorws.tiles, this_word.len())?;
+            growth.clone().ahead(&mut machine_dorws.words, 1)?;
             machine_dorws.tiles.extend_from_slice(this_word);
             machine_dorws.tiles[start..].sort_unstable();
             machine_dorws.end_word(start, 0, growth.clone())?;
@@ -740,11 +833,32 @@ struct StatesDefragger<'a, G: Growth> {
     refused: Option<G::Refused>,         // one refused: it places no more
     too_many_nodes: bool,
     pause: Option<Pause<'a>>,
-    next: Option<u32>, // where a walk was told to pause: the list it goes on to
-    walked: usize,     // lists gone through
+    next: Option<u32>,  // where a walk was told to pause: the list it goes on to
+    walked: usize,      // lists gone through
+    lists_ahead: usize, // lists whose blocks have room, where no push asks
 }
 
 impl<G: Growth> StatesDefragger<'_, G> {
+    // whether each stack of blocks has room for a list's, two at most: asked
+    // for some lists at a time where no push asks for its own
+    #[inline(always)]
+    fn room_for_blocks(&mut self, stacks: &mut [Vec<u32>; 16]) -> bool {
+        if G::LIMITS {
+            return stacks.iter_mut().all(|stack| self.room(stack, 2));
+        }
+        if self.lists_ahead == 0 && !self.room_for_lists(stacks) {
+            return false;
+        }
+        self.lists_ahead -= 1;
+        true
+    }
+
+    #[cold]
+    fn room_for_lists(&mut self, stacks: &mut [Vec<u32>; 16]) -> bool {
+        self.lists_ahead = LISTS_AHEAD;
+        (stacks.iter_mut()).all(|stack| self.room(stack, 2 * LISTS_AHEAD))
+    }
+
     // whether list has room for more, its growth taken by growth; once one is
     // refused, none is
     #[inline(always)]
@@ -915,7 +1029,7 @@ impl<G: Growth> StatesDefragger<'_, G> {
                     return 0;
                 }
                 if !this.room(params.block_len, most)
-                    || !(params.blocks_with_len.iter_mut()).all(|stack| this.room(stack, 2))
+                    || !this.room_for_blocks(params.blocks_with_len)
                 {
                     return 0;
                 }
@@ -2039,6 +2153,10 @@ impl Builder {
                 growth.clone(),
             )?;
             states_finder.find_or_insert(&states[0], 0, growth.clone())?;
+            if !G::LIMITS {
+                let words = (0..machine_words.num_words()).map(|i| machine_words.word(i));
+                part.longest = words.map(<[u8]>::len).max().unwrap_or(0);
+            }
             part.to(Stage::Dawg);
         }
         if part.stage <= Stage::Gaddag {
@@ -2052,9 +2170,13 @@ impl Builder {
                 indexes,
             };
             if part.stage == Stage::Dawg {
-                let from = (&mut part.at, pause);
-                let Some(made) =
-                    state_maker.make_dawg(&mut transition_stack, machine_words, 0, false, from)?
+                let Some(made) = state_maker.make_dawg(
+                    &mut transition_stack,
+                    machine_words,
+                    (0, part.longest),
+                    false,
+                    (&mut part.at, pause),
+                )?
                 else {
                     return Ok(false);
                 };
@@ -2069,7 +2191,7 @@ impl Builder {
                 if !gen_machine_drowwords(
                     machine_words,
                     state_maker.states,
-                    part.dawg_start_state,
+                    (part.dawg_start_state, part.longest),
                     machine_drowwords,
                     growth.clone(),
                     (&mut part.at, pause),
@@ -2088,7 +2210,7 @@ impl Builder {
                 let Some(made) = state_maker.make_dawg(
                     &mut transition_stack,
                     machine_drowwords,
-                    part.dawg_start_state,
+                    (part.dawg_start_state, part.longest),
                     true,
                     (&mut part.at, pause),
                 )?
@@ -2189,6 +2311,7 @@ impl Builder {
             pause,
             next: None,
             walked: 0,
+            lists_ahead: 0,
         };
         if part.stage < Stage::Write {
             let mut params = StateDefraggerExperimentalParams {
