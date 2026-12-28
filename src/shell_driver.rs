@@ -378,13 +378,13 @@ where
                 let stop = session.pause();
                 let (ended, timer) = std::sync::mpsc::channel::<()>();
                 let stops = stop.clone();
-                let watch = std::thread::spawn(move || {
+                let watch = std::thread::Builder::new().spawn(move || {
                     if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
                         timer.recv_timeout(after)
                     {
                         shell_session::raise(&stops);
                     }
-                });
+                })?;
                 let started = session.run(&line, &command, typed);
                 drop(ended);
                 watch.join().map_err(|_| "timeout's clock failed")?;
@@ -623,13 +623,13 @@ where
         true => {
             let mut printer = rl.create_external_printer()?;
             let (said, to_say) = std::sync::mpsc::channel::<String>();
-            std::thread::spawn(move || {
+            std::thread::Builder::new().spawn(move || {
                 for text in to_say {
                     if printer.print(text).is_err() {
                         break;
                     }
                 }
-            });
+            })?;
             Some(std::sync::Arc::new(std::sync::Mutex::new(move |text| {
                 Ok(said.send(text)?)
             })))
@@ -660,7 +660,7 @@ where
     // to run, so that the prompt shows while jobs run
     let (ready, read_ready) = std::sync::mpsc::channel::<()>();
     let reads = session.events();
-    std::thread::spawn(move || {
+    std::thread::Builder::new().spawn(move || {
         while read_ready.recv().is_ok() {
             let read = rl.readline(prompt).and_then(|text| {
                 for line in text::lines(&text) {
@@ -677,7 +677,7 @@ where
                 break;
             }
         }
-    });
+    })?;
     let mut shell = Shell {
         files: Default::default(),
         typed: Default::default(),
