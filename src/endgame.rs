@@ -9422,6 +9422,9 @@ where
         let root = (class, progress.challenged_off);
         let finding = BagLimits::new(limits, None);
         finding.may_stop.set(limits.is_limited());
+        if let Err(e) = progress.lay_splits(&finding, &self.work_buffer.table) {
+            return line_stopped(Err(e), &finding);
+        }
         // the order's place: its split's grouped orders after those of the
         // splits before, its first group's, then its rest's
         let LineRoom {
@@ -9440,8 +9443,15 @@ where
         }
         let mut place = 0usize;
         let mut found = false;
-        for (_, split_bag, _) in &progress.splits {
+        let mut s = 0;
+        if progress.line_place.0 == class && progress.line_place.1 == *bag {
+            (s, place) = progress.line_place.2;
+        }
+        while let Some((_, split_bag, _)) = progress.splits.get(s) {
             if let Err(e) = finding.stop_if_passed(&self.work_buffer.table) {
+                progress.line_place.0 = class;
+                progress.line_place.1.clone_from(bag);
+                progress.line_place.2 = (s, place);
                 return line_stopped(Err(e), &finding);
             }
             if split_bag == bag {
@@ -9449,12 +9459,16 @@ where
                 break;
             }
             place = place.saturating_add(class_count_of(split_bag, class));
+            // more orders than a list can hold
+            if place > MOST_ITEMS {
+                return Ok(Err(Stop::Memory));
+            }
+            s += 1;
         }
         if !found {
             return Err("a line: no such order of the bag".into());
         }
-        // more orders than a list can hold
-        if place.saturating_add(class_count_of(bag, class)) == usize::MAX {
+        if place.saturating_add(class_count_of(bag, class)) > MOST_ITEMS {
             return Ok(Err(Stop::Memory));
         }
         first.clear();
@@ -9688,10 +9702,20 @@ where
         let gc = &sub.game_config.clone();
         let graphs = &sub.graphs.clone(); // a share, as sub is lent on
         let may_stop = limits.is_limited();
+        if progress.split_lists.left != 0 {
+            limits.may_stop.set(may_stop);
+            let laid = progress.lay_splits(limits, &sub.work_buffer.table);
+            if let Err(e) = laid {
+                if limits.stopped.get() {
+                    return Ok(peg_bag_answer(&progress.state, limits.out_of_memory()));
+                }
+                return Err(e);
+            }
+        }
         let PegBagProgress {
             position,
             splits,
-            deals: _,
+            deals,
             moves_at,
             part: _,
             estimates: _,
@@ -9709,9 +9733,11 @@ where
             renewed: _,
             split_lists: _,
             line_room: _,
+            line_place: _,
             replies_deepen,
         } = progress;
         let cuts = &*cuts;
+        let all = (*deals).clone().max(BigInt::from(1i8));
         let tiles = gc.alphabet().len() as usize;
         match BagArena::at_least(arenas, 1, tiles, position.bag_size, limits) {
             Ok(()) => {}
@@ -9892,6 +9918,7 @@ where
                     state,
                     PegBagRoot {
                         splits,
+                        all: &all,
                         at: &at,
                         score_diff,
                         arenas: &mut *arenas,
@@ -9907,7 +9934,6 @@ where
             } else {
                 let mut stopped = false;
                 let arena = &mut arenas[0];
-                let all = deals_in(splits).max(BigInt::from(1i8));
                 let mut beat = (*cuts && !state.reached.is_empty()).then(|| {
                     let best = peg_bag_best(&state.reached, &state.valued);
                     halves_down(state.valued[best].as_ref().unwrap().win, &all)
@@ -9961,15 +9987,14 @@ where
                                 }
                                 return Err(e);
                             }
-                            kept.resize(splits.len(), None);
-                            &mut kept[..]
+                            Some(kept)
                         }
-                        None => &mut [],
+                        None => None,
                     };
                     let mut shares = None;
                     match value_root_move(
                         &mut search,
-                        splits,
+                        (splits, &all),
                         &at,
                         play,
                         (score_diff, beat.as_ref(), above),
@@ -10124,6 +10149,7 @@ where
         use std::sync::{Mutex, PoisonError};
         let PegBagRoot {
             splits,
+            all,
             at,
             score_diff,
             arenas,
@@ -10198,8 +10224,7 @@ where
             .map(|&i| AtomicUsize::new(kept[i].iter().filter(|cell| cell.is_none()).count()))
             .collect::<Vec<_>>();
         let moves_valued = AtomicUsize::new(state.reached.len());
-        let all = deals_in(splits).max(BigInt::from(1i8));
-        let most_of_all = BigInt::product(&all, 2);
+        let most_of_all = BigInt::product(all, 2);
         state.lost.clear();
         state.lost.resize_with(rest, || Mutex::new(BigInt::zero()));
         state.won.clear();
@@ -10223,7 +10248,7 @@ where
         let (lost, won, cut) = (&state.lost[..], &state.won[..], &state.cut[..]);
         let beat = Mutex::new(if cuts && !state.reached.is_empty() {
             let best = peg_bag_best(&state.reached, &state.valued);
-            halves_down(state.valued[best].as_ref().unwrap().win, &all)
+            halves_down(state.valued[best].as_ref().unwrap().win, all)
         } else {
             BigInt::zero()
         });
@@ -10744,7 +10769,10 @@ where
     renewed: bool,           // by renew, not yet solved
     split_lists: SplitLists, // renew's
     line_room: LineRoom,     // peg_line's
-    replies_deepen: bool,    // a reply model's endgames, a ply more each pass
+    // where reply_line stopped looking for an order: its class, its bag, the
+    // next split, and the orders before it
+    line_place: (usize, Vec<u8>, (usize, usize)),
+    replies_deepen: bool, // a reply model's endgames, a ply more each pass
 }
 
 // what peg_line fills, kept for the next: the opponent's rack as a tally and
@@ -10873,16 +10901,30 @@ where
         memory: Option<&MemoryLimit>,
     ) -> error::Returns<Option<Self>> {
         let deepen = S::REPLIES_DEEPEN;
-        Self::new_until::<S>(game_config, position, choices, deepen, (memory, &|| false))
+        let whole = Some(&(|| false) as &dyn Fn() -> bool);
+        Self::new_until::<S>(game_config, position, choices, deepen, (memory, whole))
     }
 
-    // new_within, with replies_deepen; none also if stop says to stop
+    // the same, its splits left for its first solves to lay (none are listed
+    // before then)
+    pub fn new_in_steps<S: play_scorer::Scores>(
+        game_config: &game_config::GameConfig,
+        position: PegBagPosition,
+        choices: PegBagChoices,
+        memory: Option<&MemoryLimit>,
+    ) -> error::Returns<Option<Self>> {
+        let deepen = S::REPLIES_DEEPEN;
+        Self::new_until::<S>(game_config, position, choices, deepen, (memory, None))
+    }
+
+    // new_within, with replies_deepen; none also if stop says to stop; with no
+    // stop, new_in_steps
     pub(crate) fn new_until<S: play_scorer::Scores>(
         game_config: &game_config::GameConfig,
         mut position: PegBagPosition,
         choices: PegBagChoices,
         replies_deepen: bool,
-        (memory, stop): (Option<&MemoryLimit>, &dyn Fn() -> bool),
+        (memory, stop): (Option<&MemoryLimit>, Option<&dyn Fn() -> bool>),
     ) -> error::Returns<Option<Self>> {
         let PegBagChoices {
             part,
@@ -10900,19 +10942,27 @@ where
             &mut shown,
         )?;
         let (mut splits, mut moves_at) = (Vec::new(), (Vec::new(), Vec::new()));
-        if !Self::split_into(
-            &position,
-            part,
-            (memory, stop),
-            &mut splits,
-            &mut moves_at,
-            &mut SplitLists::new(),
-        )? {
+        let mut split_lists = SplitLists::new();
+        let made = match stop {
+            Some(stop) => Self::split_into(
+                &position,
+                part,
+                (memory, stop),
+                &mut splits,
+                &mut moves_at,
+                &mut split_lists,
+            )?,
+            None => {
+                let lists = &mut split_lists;
+                (lists.count(&position, part, memory, &mut splits, &mut moves_at)?).is_some()
+            }
+        };
+        if !made {
             return Ok(None);
         }
         Ok(Some(Self {
             position,
-            deals: deals_in(&splits),
+            deals: split_lists.deals.clone(),
             splits,
             moves_at,
             part,
@@ -10929,8 +10979,9 @@ where
             lanes: Default::default(),
             arenas: Vec::new(),
             renewed: false,
-            split_lists: SplitLists::new(),
+            split_lists,
             line_room: LineRoom::empty(),
+            line_place: (0, Vec::new(), (0, 0)),
             replies_deepen,
         }))
     }
@@ -10989,6 +11040,7 @@ where
             renewed,
             split_lists,
             line_room: _,
+            line_place,
             replies_deepen: _,
         } = self;
         Self::split_into(
@@ -10999,14 +11051,16 @@ where
             moves_at,
             split_lists,
         )?;
-        *deals = deals_in(splits);
+        deals.clone_from(&split_lists.deals);
         let tiles = game_config.alphabet().len() as usize;
         if arenas.first().is_some_and(|arena| arena.tiles != tiles) {
             arenas.clear();
         }
+        line_place.1.clear();
         // the reply items laid out are the old position's
         for arena in arenas.iter_mut() {
             arena.walk.replies.laid = None;
+            arena.walk.replies.counted = None;
         }
         *was_position = position;
         (*was_part, *was_estimates, *was_cuts) = (part, estimates, cuts);
@@ -11095,97 +11149,43 @@ where
     }
 
     // the part's splits of the position (every n-th from the k-th) and the
-    // whole's first, written over what splits and moves_at held; false,
-    // nothing written, where memory, if given, has no room for them all
+    // whole's first, written over what splits and moves_at held; false where
+    // memory, if given, has no room for them all, or where stop says to stop
     fn split_into(
         position: &PegBagPosition,
-        (k, n): (usize, usize),
+        part: (usize, usize),
         (memory, stop): (Option<&MemoryLimit>, &dyn Fn() -> bool),
-        splits: &mut Vec<(Vec<u8>, Vec<u8>, BigInt)>,
+        splits: &mut Vec<Split>,
         moves_at: &mut (Vec<u8>, Vec<u8>),
         lists: &mut SplitLists,
     ) -> error::Returns<bool> {
-        let SplitLists {
-            known,
-            pool,
-            walk: walker,
-        } = lists;
-        let unseen = (position.unseen_tally.iter())
-            .map(|&count| count as usize)
-            .sum::<usize>();
-        // the part's splits, counted first, so that their list, each rack,
-        // each bag's counts, and the first split's copy are taken at their
-        // full lengths, once the limit has room for them
-        let rack_len = unseen - position.bag_size;
-        let counts = position.unseen_tally.len();
-        // the opponent's rack holds what the mover knows of it, and the rest
-        // of it is split from the rest of the unseen, each split weighed by
-        // its own deals
-        known.clear();
-        known.resize(counts, 0);
-        for &tile in &position.opponent_known {
-            known[tile as usize] += 1;
-        }
-        pool.clear();
-        pool.extend(
-            (position.unseen_tally.iter().zip(known.iter()))
-                .map(|(&unseen, &known)| unseen - known),
-        );
-        let rest_len = rack_len - position.opponent_known.len();
-        let walk = (counts + 1) * std::mem::size_of::<usize>() + 2 * counts;
-        let Some(walking) = reserve_in(memory, walk) else {
+        let Some(_splits) = lists.count(position, part, memory, splits, moves_at)? else {
             return Ok(false);
         };
-        let mut num_splits = 0;
-        each_split(pool, rest_len, (walker, stop), &mut |_, _, _| {
-            num_splits += 1;
-        });
-        drop(walking);
-        if stop() {
-            return Ok(false);
-        }
-        let kept = num_splits / n + usize::from(k < num_splits % n);
-        let bytes = (kept.saturating_add(1))
-            .saturating_mul(std::mem::size_of::<(Vec<u8>, Vec<u8>, BigInt)>() + rack_len + counts)
-            .saturating_add(walk);
-        let Some(_splits) = reserve_in(memory, bytes) else {
-            return Ok(false);
-        };
-        splits.try_reserve_exact(kept.saturating_sub(splits.len()))?;
-        let rack = |rest: &[u8], tiles: &mut Vec<u8>| {
-            tiles.clear();
-            tiles.reserve_exact(rack_len);
-            tiles.extend((0u8..).zip(rest).zip(known.iter()).flat_map(
-                |((tile, &count), &known)| {
-                    std::iter::repeat_n(tile, count as usize + known as usize)
-                },
-            ));
-        };
-        let counted = |bag: &[u8], tally: &mut Vec<u8>| {
-            tally.clear();
-            tally.reserve_exact(bag.len());
-            tally.extend_from_slice(bag);
-        };
-        let (mut i, mut at) = (0, 0);
-        each_split(pool, rest_len, (walker, stop), &mut |rest, bag, ways| {
-            if i == 0 {
-                rack(rest, &mut moves_at.0);
-                counted(bag, &mut moves_at.1);
+        let laid = lists.lay(splits, |_| {
+            if stop() {
+                return Err(Box::new(LimitStopped));
             }
-            if i % n == k {
-                if at == splits.len() {
-                    splits.push((Vec::new(), Vec::new(), BigInt::zero()));
-                }
-                let split = &mut splits[at];
-                rack(rest, &mut split.0);
-                counted(bag, &mut split.1);
-                split.2.clone_from(ways);
-                at += 1;
-            }
-            i += 1;
+            Ok(())
         });
-        splits.truncate(at);
-        Ok(!stop())
+        match laid {
+            Ok(()) => Ok(!stop()),
+            Err(e) if e.is::<LimitStopped>() => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    // the splits new_in_steps left to lay, on from the last laid
+    fn lay_splits(&mut self, limits: &BagLimits, table: &Table) -> error::Returns<()> {
+        if self.split_lists.left == 0 {
+            return Ok(());
+        }
+        let laid = self.split_lists.lay(&mut self.splits, |bytes| {
+            limits.stop_if_passed(table)?;
+            limits.reserve(bytes).map(drop)
+        });
+        self.deals.clone_from(&self.split_lists.deals);
+        laid
     }
 
     // the part it is, k of n (0 of 1 when whole)
@@ -11672,6 +11672,9 @@ impl FirstMoves {
     }
 }
 
+// a move's values in the splits valued so far, by split, where they are kept
+type KeptSplits<'k> = Option<&'k mut Vec<Option<RootSplitValue>>>;
+
 struct AboveBest<'b> {
     best: (f64, f64, usize),
     i: usize,
@@ -11683,12 +11686,12 @@ struct AboveBest<'b> {
 // orders won under each reply model in shares
 fn value_root_move<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     search: &mut BagSearch<'_, '_, N, L, LEAN, M>,
-    splits: &[(Vec<u8>, Vec<u8>, BigInt)],
+    (splits, all): (&[Split], &BigInt),
     at: &impl Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()>,
     play: &movegen::Play,
     (score_diff, beat, above): (f64, Option<&BigInt>, Option<AboveBest<'_>>),
     (order, shares): (&[usize], (&mut ReplyShares, bool)),
-    (found, kept): (&mut Vec<(f64, f64)>, &mut [Option<RootSplitValue>]),
+    (found, mut kept): (&mut Vec<(f64, f64)>, KeptSplits<'_>),
 ) -> error::Returns<PegBagValue>
 where
     Arm<LEAN>: ArmPool,
@@ -11698,7 +11701,7 @@ where
         return value_root_reply(search, splits, at, play, score_diff, model, found);
     }
     let depth = search.limits.depth.get();
-    let above = above.filter(|_| kept.is_empty());
+    let above = above.filter(|_| kept.is_none());
     if let (Some(above), PegModel::InfoSets, COMPLETE) = (&above, search.model.clone(), depth)
         && splits.len() > 1
         && let Some(value) =
@@ -11739,12 +11742,18 @@ where
         }
     }
     let (mut win, mut marg, mut total, mut won) = (0.0, 0.0, BigInt::zero(), BigInt::zero());
-    let all = deals_in(splits).max(BigInt::from(1i8));
     found.clear();
     search.limits.room(found, splits.len())?;
-    found.resize(splits.len(), (0.0, 0.0));
     for k in 0..splits.len() {
         let s = order.get(k).copied().unwrap_or(k);
+        if found.len() <= s {
+            found.resize(s + 1, (0.0, 0.0));
+        }
+        if let Some(kept) = &mut kept
+            && kept.len() <= s
+        {
+            kept.resize(s + 1, None);
+        }
         let split = &splits[s];
         // in halves of a deal: a won split rounds up and the best's share
         // down, so a move whose share could tie the best is kept
@@ -11763,7 +11772,7 @@ where
             });
         }
         let prior_exact = search.exact;
-        let (value, chance) = match kept.get_mut(s) {
+        let (value, chance) = match kept.as_mut().and_then(|kept| kept.get_mut(s)) {
             Some(Some((value, chance, exact))) => {
                 search.exact &= *exact;
                 (*value, *chance)
@@ -12232,6 +12241,7 @@ fn peg_bag_value(win: f64, marg: f64, total: &BigInt, exact: bool) -> error::Ret
 // makes (at), the mover's lead, and the threads' arenas
 struct PegBagRoot<'r, At: Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()> + Sync> {
     splits: &'r [(Vec<u8>, Vec<u8>, BigInt)],
+    all: &'r BigInt, // the splits' deals together, one at least
     at: &'r At,
     score_diff: f64,
     arenas: &'r mut Vec<BagArena>, // each thread's, kept by PegBagProgress
@@ -12900,6 +12910,9 @@ struct ReplyRoom {
     items: Vec<ReplyItem>,
     count: usize,
     laid: Option<(usize, usize, bool)>,
+    // a class's orders counted before they are laid out: the class, the next
+    // split, and the orders before it
+    counted: Option<(usize, usize, usize)>,
     at: Vec<usize>,
     res: Vec<[(u8, i32); REPLY_MODELS]>,
     tallies: Vec<u8>,
@@ -12961,6 +12974,7 @@ impl ReplyRoom {
             items: Vec::new(),
             count: 0,
             laid: None,
+            counted: None,
             at: Vec::new(),
             res: Vec::new(),
             tallies: Vec::new(),
@@ -13108,6 +13122,9 @@ fn outcome_worth(outcome: u8) -> u8 {
     }
 }
 
+// more items than a list can hold
+const MOST_ITEMS: usize = isize::MAX as usize / std::mem::size_of::<ReplyItem>();
+
 // the orders a reply model walks for a move of this class (its first group's
 // size), over every split, in PegBagProgress::class_orders's order, written
 // over the room's first items: each split's position (at), the order known,
@@ -13122,6 +13139,7 @@ fn reply_items(
     let ReplyRoom {
         items,
         count,
+        counted,
         laid,
         group,
         left,
@@ -13138,15 +13156,21 @@ fn reply_items(
             *laid = None;
             *count = 0;
             let size = std::mem::size_of::<ReplyItem>();
-            let fits = (limits.memory.as_ref()).map_or(usize::MAX, |memory| memory.room() / size);
-            let mut all = 0usize;
-            for (_, bag, _) in splits {
+            let fits = (limits.memory.as_ref()).map_or(MOST_ITEMS, |memory| memory.room() / size);
+            let (mut from, mut all) = match *counted {
+                Some((counted_class, from, all)) if counted_class == class => (from, all),
+                _ => (0, 0usize),
+            };
+            while let Some((_, bag, _)) = splits.get(from) {
+                *counted = Some((class, from, all));
                 limits.stop_if_passed(table)?;
-                all = all.saturating_add(class_count_of(bag, class));
                 if all.saturating_sub(items.len()) > fits {
                     break;
                 }
+                all = all.saturating_add(class_count_of(bag, class));
+                from += 1;
             }
+            *counted = Some((class, from, all));
             limits.room(items, all.saturating_sub(items.len()))?;
             (0, false)
         }
@@ -13795,12 +13819,14 @@ impl std::fmt::Display for BigInt {
 
 // each_split's lists, kept from walk to walk: the tiles the walk may yet take
 // from each tile on, and a split's two parts
+#[cfg(test)]
 struct SplitWalk {
     cap: Vec<usize>,
     part: Vec<u8>,
     rest: Vec<u8>,
 }
 
+#[cfg(test)]
 impl SplitWalk {
     const fn new() -> Self {
         Self {
@@ -13811,22 +13837,142 @@ impl SplitWalk {
     }
 }
 
-// split_into's lists, kept from search to search: the tiles the mover knows
-// are on the opponent's rack and the rest of the unseen (a count each), and
-// each_split's
+// a search's splits as they are laid, its lists kept from search to search:
+// the tiles the mover knows are on the opponent's rack and the rest of the
+// unseen (a count each); the next split's bag and its place among the whole's;
+// how many the whole has left; the part, k of n; and the deals of those laid
 struct SplitLists {
     known: Vec<u8>,
     pool: Vec<u8>,
-    walk: SplitWalk,
+    bag: Vec<u8>,
+    at: usize,
+    left: usize,
+    part: (usize, usize),
+    rack_len: usize,
+    laid: usize,
+    deals: BigInt,
 }
 
 impl SplitLists {
-    const fn new() -> Self {
+    fn new() -> Self {
         Self {
             known: Vec::new(),
             pool: Vec::new(),
-            walk: SplitWalk::new(),
+            bag: Vec::new(),
+            at: 0,
+            left: 0,
+            part: (0, 1),
+            rack_len: 0,
+            laid: 0,
+            deals: BigInt::zero(),
         }
+    }
+
+    // the position's splits counted, none laid yet, the whole's first written
+    // to moves_at, room for the part's taken in splits; none where memory, if
+    // given, has no room for them all
+    fn count(
+        &mut self,
+        position: &PegBagPosition,
+        (k, n): (usize, usize),
+        memory: Option<&MemoryLimit>,
+        splits: &mut Vec<Split>,
+        moves_at: &mut (Vec<u8>, Vec<u8>),
+    ) -> error::Returns<Option<Reserved>> {
+        let unseen = (position.unseen_tally.iter())
+            .map(|&count| count as usize)
+            .sum::<usize>();
+        let counts = position.unseen_tally.len();
+        self.rack_len = unseen - position.bag_size;
+        // the opponent's rack holds what the mover knows of it, and the rest
+        // of it is split from the rest of the unseen, each split weighed by
+        // its own deals
+        self.known.clear();
+        self.known.resize(counts, 0);
+        for &tile in &position.opponent_known {
+            self.known[tile as usize] += 1;
+        }
+        self.pool.clear();
+        self.pool.extend(
+            (position.unseen_tally.iter().zip(self.known.iter()))
+                .map(|(&unseen, &known)| unseen - known),
+        );
+        self.part = (k, n);
+        (self.at, self.left, self.laid) = (0, 0, 0);
+        self.deals = BigInt::zero();
+        let rest_len = self.rack_len - position.opponent_known.len();
+        let num_splits = infer::count_tallies_of_size(&self.pool, rest_len);
+        let kept = num_splits / n + usize::from(k < num_splits % n);
+        let bytes = (kept.saturating_add(1))
+            .saturating_mul(std::mem::size_of::<Split>() + self.rack_len + counts);
+        let Some(room) = reserve_in(memory, bytes) else {
+            return Ok(None);
+        };
+        splits.try_reserve_exact(kept.saturating_sub(splits.len()))?;
+        if first_group(&self.pool, position.bag_size, &mut self.bag) {
+            self.left = num_splits;
+            self.split((&mut moves_at.0, &mut moves_at.1))?;
+        }
+        Ok(Some(room))
+    }
+
+    // the next split's rack and its bag's counts
+    fn split(&self, (tiles, tally): (&mut Vec<u8>, &mut Vec<u8>)) -> error::Returns<()> {
+        tiles.clear();
+        tiles.try_reserve_exact(self.rack_len)?;
+        tiles.extend(
+            (0u8..)
+                .zip(self.pool.iter().zip(&self.bag))
+                .zip(&self.known)
+                .flat_map(|((tile, (&pool, &bag)), &known)| {
+                    std::iter::repeat_n(tile, usize::from(pool - bag) + usize::from(known))
+                }),
+        );
+        tally.clear();
+        tally.try_reserve_exact(self.bag.len())?;
+        tally.extend_from_slice(&self.bag);
+        Ok(())
+    }
+
+    // the part's splits still to lay, over those splits holds, each at its
+    // place; may, asked now and then with the bytes the next few take, says to
+    // stop, what is laid kept
+    fn lay(
+        &mut self,
+        splits: &mut Vec<Split>,
+        may: impl Fn(usize) -> error::Returns<()>,
+    ) -> error::Returns<()> {
+        const LOOK: usize = 64;
+        let (k, n) = self.part;
+        while self.left != 0 {
+            if self.at.is_multiple_of(LOOK) {
+                may(LOOK * (self.rack_len + self.bag.len()))?;
+            }
+            if self.at % n == k {
+                let ways = draw_ways(&self.pool, &self.bag);
+                match splits.get_mut(self.laid) {
+                    Some((rack, bag, deals)) => {
+                        self.split((rack, bag))?;
+                        self.deals.add(&ways);
+                        *deals = ways;
+                    }
+                    None => {
+                        let (mut rack, mut bag) = (Vec::new(), Vec::new());
+                        self.split((&mut rack, &mut bag))?;
+                        self.deals.add(&ways);
+                        splits.push((rack, bag, ways));
+                    }
+                }
+                self.laid += 1;
+            }
+            self.at += 1;
+            self.left -= 1;
+            if self.left != 0 {
+                next_group(&self.pool, &mut self.bag);
+            }
+        }
+        splits.truncate(self.laid);
+        Ok(())
     }
 }
 
@@ -13836,6 +13982,7 @@ impl SplitLists {
 // it. The splits of the tiles one player cannot see into the other's rack and
 // the bag, and those of the bag into a draw and what stays, are each this. It
 // ends early if stop says to stop
+#[cfg(test)]
 fn each_split(
     pool: &[u8],
     n: usize,
@@ -29232,6 +29379,85 @@ mod tests {
                     more = super::next_draw(pool, &mut drawn);
                 }
                 assert!(walked == split, "pool {pool:?}, n {n}");
+            }
+        }
+    }
+
+    // new_in_steps's splits, laid by solves of no time and of little, are
+    // new's and each_split's, whole or in parts, and their deals the same
+    #[test]
+    fn splits_laid_in_steps_are_those_laid_at_once() {
+        let gc = game_config::make_english_game_config();
+        let dim = gc.board_layout().dim();
+        let board = vec![0u8; dim.rows as usize * dim.cols as usize];
+        let mut unseen = vec![0u8; gc.alphabet().len() as usize];
+        for (tile, count) in [(0, 2), (1, 3), (2, 1), (5, 4), (9, 2), (26, 1)] {
+            unseen[tile] = count;
+        }
+        for known in [vec![], vec![0, 5], vec![1, 1, 1, 2, 5, 5, 26]] {
+            for part in [(0, 1), (0, 3), (2, 3), (999, 1000)] {
+                let mut position = bag_position(&board, &[5; 7], &unseen, 6, equity::Equity::ZERO);
+                position.opponent_known.clone_from(&known);
+                let choices = || super::PegBagChoices {
+                    part,
+                    estimates: false,
+                    cuts: true,
+                    mover_unknown: 0,
+                    roots: super::PegBagRoots::Every,
+                };
+                let mut pool = unseen.clone();
+                for &tile in &known {
+                    pool[tile as usize] -= 1;
+                }
+                let mut listed = Vec::new();
+                super::each_split(
+                    &pool,
+                    7 - known.len(),
+                    (&mut super::SplitWalk::new(), &|| false),
+                    &mut |rest, bag, ways| {
+                        let mut rack = known.clone();
+                        for (tile, &count) in (0u8..).zip(rest) {
+                            rack.extend(std::iter::repeat_n(tile, count as usize));
+                        }
+                        rack.sort_unstable();
+                        listed.push((rack, bag.to_vec(), ways.clone()));
+                    },
+                );
+                let first = listed[0].clone();
+                let listed = (listed.into_iter().skip(part.0).step_by(part.1)).collect::<Vec<_>>();
+                type Progress = super::PegBagProgress<false>;
+                let whole = Progress::new(&gc, position.clone(), choices()).unwrap();
+                assert!(whole.splits == listed, "{known:?} {part:?}");
+                assert!(whole.deals == super::deals_in(&listed));
+                let mut stepped = Progress::new_in_steps::<super::play_scorer::PlayScorer>(
+                    &gc,
+                    position,
+                    choices(),
+                    None,
+                )
+                .unwrap()
+                .unwrap();
+                assert!(stepped.splits.is_empty());
+                let looks = std::cell::Cell::new(0);
+                let mut steps = 0;
+                while stepped.split_lists.left != 0 {
+                    looks.set(0);
+                    let laid = stepped.split_lists.lay(&mut stepped.splits, |_| {
+                        looks.set(looks.get() + 1);
+                        if looks.get() > 1 {
+                            return Err(Box::new(super::LimitStopped));
+                        }
+                        Ok(())
+                    });
+                    assert_eq!(laid.is_err(), stepped.split_lists.left != 0);
+                    steps += 1;
+                }
+                assert!(steps > 1 || !known.is_empty());
+                assert!(stepped.splits == listed, "{known:?} {part:?}");
+                assert!(stepped.split_lists.deals == whole.deals);
+                for progress in [&whole, &stepped] {
+                    assert!((&progress.moves_at.0, &progress.moves_at.1) == (&first.0, &first.1));
+                }
             }
         }
     }
