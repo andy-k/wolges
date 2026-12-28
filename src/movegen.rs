@@ -13082,6 +13082,12 @@ pub trait Moves: Sized + Send + 'static {
         false
     }
 
+    // the best moves from here on are made with this many tiles in the bag,
+    // as a move that was seen says there were, or as the board leaves (None);
+    // read where infers_by_rack
+    #[inline(always)]
+    fn told_of_bag(&mut self, _: Option<usize>) {}
+
     // whether a sim's rollouts, which go on past its plies while the bag holds
     // a rack or less, may exchange there: for a game that allows it with fewer
     // tiles in the bag than a rack. Where only a bag of a rack does, they play
