@@ -1374,12 +1374,14 @@ where
         }
         self.initial_game_state.clone_from(game_state);
         self.game_state.clone_from(game_state);
-        self.initial_score_spread = game_state.current_player().score.raw()
-            - (game_state.players.iter().enumerate())
-                .filter(|&(i, _)| i != usize::from(game_state.turn))
-                .map(|(_, player)| player.score.raw())
-                .max()
-                .unwrap_or(0);
+        let best_opponent = (game_state.players.iter().enumerate())
+            .filter(|&(i, _)| i != usize::from(game_state.turn))
+            .map(|(_, player)| player.score.raw())
+            .max()
+            .unwrap_or(0);
+        self.initial_score_spread = (game_state.current_player().score.raw())
+            .checked_sub(best_opponent)
+            .ok_or("score overflow")?;
         self.wants_win_prob = choices.report_win_prob;
         self.weigh_num_sim_plies(game_config, choices.num_sim_plies);
         for kept in choices.packed {
