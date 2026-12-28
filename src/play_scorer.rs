@@ -248,7 +248,7 @@ impl PlayScorer {
                 let alphabet_len_without_blank = alphabet.len() - 1;
                 self.set_rack_tally(game_config, &game_state.current_player().rack);
                 let premiums = board_layout.premiums();
-                for (i, &tile) in (*idx..).zip(word.iter()) {
+                for (&tile, i) in word.iter().zip(*idx..) {
                     let strider_at_i = strider.at_in_lane(i);
                     let board_tile = board_snapshot.board_tiles[strider_at_i];
                     if tile != 0 {
@@ -554,7 +554,7 @@ impl PlayScorer {
                 {
                     let mut word_multiplier = 1;
                     let mut word_score = 0i32;
-                    for (i, &tile) in (*idx..).zip(word.iter()) {
+                    for (&tile, i) in word.iter().zip(*idx..) {
                         let strider_at_i = strider.at_in_lane(i);
                         let tile_multiplier;
                         let premium = &premiums[strider_at_i];
@@ -575,7 +575,7 @@ impl PlayScorer {
                     recounted_score += multiplied_word_score;
                 }
 
-                for (i, &tile) in (*idx..).zip(word.iter()) {
+                for (&tile, i) in word.iter().zip(*idx..) {
                     if tile != 0 {
                         let perpendicular_strider = dim.lane(!*down, i);
                         let mut j = *lane;
@@ -727,9 +727,8 @@ impl PlayScorer {
                         } else {
                             None
                         };
-                        let dangerous_vowel_count = (*idx..)
-                            .zip(word.iter())
-                            .filter(|&(ref i, &tile)| {
+                        let dangerous_vowel_count = (word.iter().zip(*idx..))
+                            .filter(|&(&tile, ref i)| {
                                 tile != 0 && alphabet.is_vowel(tile) && {
                                     (match strider1 {
                                         Some(ref strider) => {
@@ -835,7 +834,7 @@ pub fn score_and_blank_deltas<N: kwg::Node, L: kwg::Node>(
     {
         let mut word_multiplier = 1;
         let mut word_score = 0i32;
-        for (i, &tile) in (idx..).zip(word.iter()) {
+        for (&tile, i) in word.iter().zip(idx..) {
             let strider_at_i = strider.at_in_lane(i);
             let tile_multiplier;
             let premium = &premiums[strider_at_i];
@@ -866,7 +865,7 @@ pub fn score_and_blank_deltas<N: kwg::Node, L: kwg::Node>(
     }
 
     let mut k = 0;
-    for (i, &tile) in (idx..).zip(word.iter()) {
+    for (&tile, i) in word.iter().zip(idx..) {
         if tile != 0 {
             let letter = tile & 0x7f;
             let perpendicular_strider = dim.lane(!down, i);
@@ -1002,7 +1001,7 @@ pub fn score_and_blank_deltas_crossed<N: kwg::Node, L: kwg::Node>(
     let cross = &cross[usize::from(down) * board_snapshot.board_tiles.len()..];
 
     let mut word_multiplier = 1;
-    for (i, &tile) in (idx..).zip(word.iter()) {
+    for (&tile, i) in word.iter().zip(idx..) {
         if tile != 0 {
             word_multiplier *= i32::from(premiums[strider.at_in_lane(i)].word_multiplier);
         }
@@ -1011,7 +1010,7 @@ pub fn score_and_blank_deltas_crossed<N: kwg::Node, L: kwg::Node>(
     let mut recounted_score = 0;
     let mut word_score = 0i32;
     let mut num_played = 0;
-    for (i, &tile) in (idx..).zip(word.iter()) {
+    for (&tile, i) in word.iter().zip(idx..) {
         let square = strider.at_in_lane(i);
         if tile != 0 {
             let premium = &premiums[square];

@@ -11923,7 +11923,7 @@ impl<N: kwg::Node, L: kwg::Node> WriteablePlay<'_, N, L> {
                 }
                 let strider = dim.lane(*down, *lane);
                 let mut inside = false;
-                for (i, &tile) in (*idx..).zip(word.iter()) {
+                for (&tile, i) in word.iter().zip(*idx..) {
                     if tile == 0 {
                         if !inside {
                             write!(f, "(")?;
@@ -15010,9 +15010,8 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
                                 leave_value: equity::Equity| {
             if place_move_predicate.test(down, lane, idx, word, score) {
                 let other_adjustments = if num_tiles_on_board == 0 {
-                    (idx..)
-                        .zip(word)
-                        .filter(|&(ref i, &tile)| {
+                    (word.iter().zip(idx..))
+                        .filter(|&(&tile, ref i)| {
                             tile != 0
                                 && alphabet.is_vowel(tile)
                                 && if down {
@@ -16307,9 +16306,8 @@ fn lean_cross_sets<
 fn hotspot_penalty(game_config: &game_config::GameConfig, down: bool, idx: i8, word: &[u8]) -> i32 {
     let alphabet = game_config.alphabet();
     let board_layout = game_config.board_layout();
-    (idx..)
-        .zip(word)
-        .filter(|&(i, &tile)| {
+    (word.iter().zip(idx..))
+        .filter(|&(&tile, i)| {
             tile != 0
                 && alphabet.is_vowel(tile)
                 && if down {
@@ -22461,7 +22459,7 @@ pub(crate) mod tests {
             })) = best
             {
                 let strider = gc.board_layout().dim().lane(down, lane);
-                for (i, &tile) in (idx..).zip(word.iter()) {
+                for (&tile, i) in word.iter().zip(idx..) {
                     if tile != 0 {
                         board_tiles[strider.at_in_lane(i)] = tile;
                     }
@@ -22579,7 +22577,7 @@ pub(crate) mod tests {
             }) = best
             {
                 let strider = gc.board_layout().dim().lane(down, lane);
-                for (i, &tile) in (idx..).zip(word.iter()) {
+                for (&tile, i) in word.iter().zip(idx..) {
                     if tile != 0 {
                         board_tiles[strider.at_in_lane(i)] = tile;
                     }
@@ -27593,9 +27591,8 @@ pub(crate) mod tests {
                                 score: equity::Equity,
                                 leave_value: equity::Equity| {
             let other_adjustments = if empty && !raw {
-                (idx..)
-                    .zip(word)
-                    .filter(|&(i, &tile)| {
+                (word.iter().zip(idx..))
+                    .filter(|&(&tile, i)| {
                         tile != 0
                             && alphabet.is_vowel(tile)
                             && if down {
@@ -28010,7 +28007,7 @@ pub(crate) mod tests {
                     };
                     let mut board_tiles = empty.clone();
                     let strider = dim.lane(*down, *lane);
-                    for (i, &tile) in (*idx..).zip(word.iter()) {
+                    for (&tile, i) in word.iter().zip(*idx..) {
                         board_tiles[strider.at_in_lane(i)] = tile;
                     }
                     let next_snapshot = BoardSnapshot::new(
