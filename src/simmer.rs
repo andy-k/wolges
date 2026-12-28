@@ -711,6 +711,8 @@ where
     // while there is a time to stop at: each ply's move picked by the
     // generator, and its equity where it is the reply, to be given again
     picked: Vec<(movegen::Play, Option<equity::Equity>)>,
+    making: movegen::GenPart,         // the generation it stopped in
+    listed: Vec<movegen::ValuedMove>, // the plays whose search it stopped in
 }
 
 // a solver kept apart from the tables it was made for (by address)
@@ -844,6 +846,52 @@ where
             *kept = Some((made_for, solver.into_kept()));
         }
         Ok(answer)
+    }
+
+    // nothing is kept of the rollout before
+    fn begin_rollout(&mut self) {
+        self.found.clear();
+        self.picked.clear();
+        self.making.let_go();
+        self.listed.clear();
+    }
+
+    // the generator's best on these lanes (none: every lane), of no less than
+    // floor, if given. By the lean arm of a game whose racks may take long, it
+    // stops where until says so (paused, and false), and goes on in the
+    // rollout gone over again
+    #[inline(always)]
+    fn generate<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        move_generator: &mut M,
+        params: &movegen::GenMovesParams<'_, N, L>,
+        (lanes, floor): (Option<(u128, u128)>, Option<equity::Equity>),
+    ) -> error::Returns<bool> {
+        if LEAN
+            && let Some((clock, until)) = self.until
+            && (M::infers_by_rack()
+                || matches!(
+                    params.board_snapshot.game_config.game_rules(),
+                    game_config::GameRules::Jumbled
+                ))
+        {
+            let from = (
+                lanes.unwrap_or((!0, !0)),
+                floor.unwrap_or(equity::Equity::NEG_INFINITY),
+            );
+            let late = || clock() >= until;
+            self.paused = !move_generator.gen_best_part(params, from, (&mut self.making, &late))?;
+            return Ok(!self.paused);
+        }
+        match floor {
+            Some(floor) => move_generator.gen_best_from::<LEAN, _, _>(
+                params,
+                lanes.unwrap_or((!0, !0)),
+                floor,
+            )?,
+            None => move_generator.gen_best::<LEAN, _, _>(params, lanes)?,
+        }
+        Ok(true)
     }
 
     // the value to the player numbered player, to move, of the endgame of this
@@ -1258,6 +1306,8 @@ where
                 read: 0,
                 paused: false,
                 picked: Vec::new(),
+                making: movegen::GenPart::default(),
+                listed: Vec::new(),
             },
             exact_part: None,
             search_scratch: (Vec::new(), Vec::new()),
@@ -1858,7 +1908,7 @@ where
                     let chance = rack_chance * draw_chance / orders as f64;
                     loop {
                         if i > from && until.is_some_and(|(clock, at)| clock() >= at) {
-                            self.searcher.found.clear();
+                            self.searcher.begin_rollout();
                             self.searcher.paused = true;
                             return Ok(Some(i));
                         }
@@ -2356,8 +2406,7 @@ where
         // a paused rollout gone over again, its searches' values given again
         let searcher = &mut self.searcher;
         if !std::mem::take(&mut searcher.paused) {
-            searcher.found.clear();
-            searcher.picked.clear();
+            searcher.begin_rollout();
         }
         searcher.read = 0;
         // the plies picked before, and whether this call picked one more
@@ -2506,13 +2555,16 @@ where
                     self.reply_equity = Some(picked);
                 }
             } else if ply == 1 && infer::bag_size(&self.game_state.board_tiles, game_config) > 0 {
-                let reply = self.reply_at_ply_one::<LEAN, _, _, _>(
+                let Some(reply) = self.reply_at_ply_one::<LEAN, _, _, _>(
                     game_config,
                     graphs,
                     klv,
                     candidate_play,
                     (census, term),
-                )?;
+                )?
+                else {
+                    return Ok(false);
+                };
                 self.reply_equity = Some(reply.equity);
                 next_play = reply.play;
             } else {
@@ -2543,7 +2595,15 @@ where
                             touched_cols: touched.1,
                         },
                     )?,
-                    None => (self.move_generator).gen_best::<LEAN, _, _>(params, None)?,
+                    None => {
+                        if !self.searcher.generate::<LEAN, _, _>(
+                            &mut self.move_generator,
+                            params,
+                            (None, None),
+                        )? {
+                            return Ok(false);
+                        }
+                    }
                 }
                 let (board_after, reach) = &mut self.positional_buffers;
                 term.add_to_plays(
@@ -2732,14 +2792,25 @@ where
             pass_policy: movegen::PassPolicy::OnlyWhenForced,
             dynamic_leaves: None,
         };
-        (self.move_generator).gen_best::<LEAN, _, _>(params, None)?;
-        let (board_after, reach) = &mut self.positional_buffers;
-        term.add_to_plays(
-            game_config,
-            &self.game_state.board_tiles,
-            self.move_generator.plays_mut(),
-            (board_after, reach),
-        )?;
+        if !self.searcher.listed.is_empty() {
+            std::mem::swap(self.move_generator.plays_mut(), &mut self.searcher.listed);
+            self.searcher.listed.clear();
+        } else {
+            if !self.searcher.generate::<LEAN, _, _>(
+                &mut self.move_generator,
+                params,
+                (None, None),
+            )? {
+                return Ok(None);
+            }
+            let (board_after, reach) = &mut self.positional_buffers;
+            term.add_to_plays(
+                game_config,
+                &self.game_state.board_tiles,
+                self.move_generator.plays_mut(),
+                (board_after, reach),
+            )?;
+        }
         let plays = &self.move_generator.plays();
         let plays = &plays[..plays.len().min(moves)];
         let state = &self.game_state;
@@ -2795,6 +2866,10 @@ where
                             (plies, searched.1),
                         )?
                         else {
+                            std::mem::swap(
+                                self.move_generator.plays_mut(),
+                                &mut self.searcher.listed,
+                            );
                             return Ok(None);
                         };
                         i64::from(score.raw()) - i64::from(value.raw())
@@ -2904,7 +2979,7 @@ where
         klv: &klv::Klv<L>,
         candidate_play: &movegen::Play,
         (census, term): (Option<&movegen::LaneCensus>, &T),
-    ) -> error::Returns<movegen::ValuedMove> {
+    ) -> error::Returns<Option<movegen::ValuedMove>> {
         if M::infers_by_rack() && !T::ANY {
             return self.reply_by_rack::<LEAN, _, _>(game_config, graphs, klv, candidate_play);
         }
@@ -2947,7 +3022,15 @@ where
                         touched_cols: 0,
                     },
                 )?,
-                None => (self.move_generator).gen_best::<LEAN, _, _>(params, Some((rows, cols)))?,
+                None => {
+                    if !self.searcher.generate::<LEAN, _, _>(
+                        &mut self.move_generator,
+                        params,
+                        (Some((rows, cols)), None),
+                    )? {
+                        return Ok(None);
+                    }
+                }
             }
             if !self.start_board.is_of(&self.initial_game_state.board_tiles) {
                 self.move_generator.save_board_state(&mut self.start_board);
@@ -3002,13 +3085,13 @@ where
             pass_policy: movegen::PassPolicy::OnlyWhenForced,
             dynamic_leaves: None,
         };
-        match off {
-            Some(i) => (self.move_generator).gen_best_from::<LEAN, _, _>(
-                params,
-                (rows, cols),
-                self.lane_bests[i].0.equity,
-            )?,
-            None => (self.move_generator).gen_best::<LEAN, _, _>(params, Some((rows, cols)))?,
+        let floor = off.map(|i| self.lane_bests[i].0.equity);
+        if !self.searcher.generate::<LEAN, _, _>(
+            &mut self.move_generator,
+            params,
+            (Some((rows, cols)), floor),
+        )? {
+            return Ok(None);
         }
         let masked = &self.move_generator.plays()[0];
         let forced_pass =
@@ -3024,7 +3107,7 @@ where
             },
         };
         copy_within(&self.room, &mut reply.play, &chosen.play);
-        Ok(reply)
+        Ok(Some(reply))
     }
 
     // reply_at_ply_one where a game infers by rack. What is found on a lane
@@ -3036,7 +3119,7 @@ where
         graphs: &'_ movegen::Vocab<N>,
         klv: &klv::Klv<L>,
         candidate_play: &movegen::Play,
-    ) -> error::Returns<movegen::ValuedMove> {
+    ) -> error::Returns<Option<movegen::ValuedMove>> {
         let copied = |room: &endgame::Room, from: &movegen::ValuedMove| {
             let mut to = movegen::ValuedMove {
                 equity: from.equity,
@@ -3055,7 +3138,7 @@ where
         );
         let places = (rows, cols) != (0, 0);
         if !places && let Some(reply) = &self.start_reply {
-            return Ok(copied(&self.room, reply));
+            return Ok(Some(copied(&self.room, reply)));
         }
         let on = |down: bool, lane: i8| ((if down { cols } else { rows }) >> lane) & 1 != 0;
         let off = (self.lane_bests.iter().enumerate())
@@ -3106,11 +3189,12 @@ where
             dynamic_leaves: None,
         };
         let lanes = (rows | left.0, cols | left.1);
-        match floor {
-            Some(floor) => {
-                (self.move_generator).gen_best_from::<LEAN, _, _>(params, lanes, floor)?
-            }
-            None => (self.move_generator).gen_best::<LEAN, _, _>(params, Some(lanes))?,
+        if !self.searcher.generate::<LEAN, _, _>(
+            &mut self.move_generator,
+            params,
+            (Some(lanes), floor),
+        )? {
+            return Ok(None);
         }
         let found = &self.move_generator.plays()[0];
         let equity = found.equity.raw();
@@ -3158,7 +3242,7 @@ where
         if !places {
             self.start_reply = Some(copied(&self.room, &reply));
         }
-        Ok(reply)
+        Ok(Some(reply))
     }
 
     #[inline]
@@ -3169,7 +3253,7 @@ where
         klv: &klv::Klv<L>,
         off: Option<usize>,
         term: &T,
-    ) -> error::Returns<movegen::ValuedMove> {
+    ) -> error::Returns<Option<movegen::ValuedMove>> {
         let (board_after, reach) = &mut self.positional_buffers;
         let before = term.value_of(game_config, &self.game_state.board_tiles, reach);
         let off_termed = match off {
@@ -3209,11 +3293,14 @@ where
             pass_policy: movegen::PassPolicy::OnlyWhenForced,
             dynamic_leaves: None,
         };
-        (self.move_generator).gen_best_from::<LEAN, _, _>(
+        if !self.searcher.generate::<LEAN, _, _>(
+            &mut self.move_generator,
             params,
-            (!0, !0),
-            equity::Equity::new(floor),
-        )?;
+            (Some((!0, !0)), Some(equity::Equity::new(floor))),
+        )? {
+            return Ok(None);
+        }
+        let (board_after, reach) = &mut self.positional_buffers;
         term.add_to_plays(
             game_config,
             &self.game_state.board_tiles,
@@ -3228,7 +3315,7 @@ where
             },
         };
         copy_within(&self.room, &mut reply.play, &best.play);
-        Ok(reply)
+        Ok(Some(reply))
     }
 
     // the plies the last rollout played after its candidate, in order: as many
@@ -4990,6 +5077,7 @@ pub(crate) mod tests {
                         candidate,
                         (None, &()),
                     )
+                    .unwrap()
                     .unwrap();
                 let want = whole_reply(
                     &mut whole,
@@ -5008,6 +5096,7 @@ pub(crate) mod tests {
                         candidate,
                         (None, &term),
                     )
+                    .unwrap()
                     .unwrap();
                 whole
                     .gen_moves_unfiltered(&movegen::GenMovesParams {

@@ -1234,7 +1234,11 @@ pub fn weigh_racks_by_generation<
         };
         match &mut parts {
             Some(parts) if LEAN => {
-                if !move_generator.gen_best_part(&params, (&mut *parts.0, parts.1))? {
+                if !move_generator.gen_best_part(
+                    &params,
+                    movegen::ANYWHERE,
+                    (&mut *parts.0, parts.1),
+                )? {
                     return Ok(false);
                 }
             }
@@ -1999,7 +2003,7 @@ fn best_generated<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
         dynamic_leaves: None,
     };
     let done = match part {
-        Some(part) => move_generator.gen_best_part(&params, part)?,
+        Some(part) => move_generator.gen_best_part(&params, movegen::ANYWHERE, part)?,
         None => {
             move_generator.gen_best::<true, _, _>(&params, None)?;
             true
@@ -4431,7 +4435,11 @@ pub fn each_weighed_rack<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
         };
         match &mut parts {
             Some((part, pause)) => {
-                if !move_generator.gen_best_part(&params, (&mut **part, *pause))? {
+                if !move_generator.gen_best_part(
+                    &params,
+                    movegen::ANYWHERE,
+                    (&mut **part, *pause),
+                )? {
                     return Ok(false);
                 }
             }

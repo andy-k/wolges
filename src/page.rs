@@ -11450,6 +11450,60 @@ mod tests {
         }
     }
 
+    // a sim stopped in each step, between its deals, its plies, and the parts
+    // of a jumbled ply, rolls out as one never stopped; racks with blanks,
+    // whose best replies are not one deal's alone
+    #[test]
+    fn a_sim_stopped_in_every_step_rolls_out_as_one_never_stopped() {
+        tiny_lexicon("tiny-sim-stopped");
+        tiny_lexicon_for("tiny-sim-stopped-jumbled", true);
+        let rack = [S, E, T, F, G, H, I];
+        let others = [0, 0, E, S, A, T, H, I];
+        for (rules, exact_emptying) in [
+            ("CrosswordGame", true),
+            ("CrosswordGame", false),
+            ("WordSmog", true),
+            ("WordSmog", false),
+        ] {
+            let board = late_board_of(rules, &[&rack[..], &others].concat());
+            let lexicon = match rules {
+                "WordSmog" => "tiny-sim-stopped-jumbled",
+                _ => "tiny-sim-stopped",
+            };
+            let begun = || {
+                let sim = page().sim_new(&sim_new_request(&format!(
+                    r#"{{"rack":{rack:?},"board":{board},"lexicon":"{lexicon}","leave":"noleave","rules":"{rules}","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"plies":null,"seed":7,"exact_emptying":{exact_emptying}}}"#
+                )))
+                .unwrap();
+                sim_add(sim, &format!("[{LATE_CATS},{PASS}]")).unwrap();
+                sim
+            };
+            let whole = begun();
+            let want = step(whole, r#"{"iterations":5,"prune":false}"#);
+            let sim = begun();
+            let (mut left, mut steps) = (5, 0);
+            let answer = loop {
+                // begun in time, and late at every look
+                let one = format!(r#"{{"iterations":{left},"ms":1,"prune":false}}"#);
+                let answer = ticking(|| step(sim, &one));
+                left -= answer["stepped"].as_u64().unwrap();
+                steps += 1;
+                assert!(steps < 100_000, "{rules} {exact_emptying} {left} left");
+                if left == 0 {
+                    break answer;
+                }
+            };
+            assert!(steps > 10, "{rules} {exact_emptying} {steps}");
+            assert_eq!(
+                answer["candidates"], want["candidates"],
+                "{rules} {exact_emptying}"
+            );
+            for sim in [whole, sim] {
+                page().sim_free(sim).unwrap();
+            }
+        }
+    }
+
     // a late board, as json: CAT across row 2 from column 6, and, from row 7
     // on, every other tile but those the racks hold (a blank as an A), which
     // no play can touch, its runs being no words
