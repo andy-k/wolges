@@ -422,10 +422,13 @@ impl<K: PageKind> Page<K> {
         &self,
         key: String,
         len: usize,
-        read: impl FnMut(usize, &mut [u8]),
+        mut read: impl FnMut(usize, &mut [u8]),
     ) -> Result<(), String> {
-        let table = Klv::from_reader::<N>(len, read).map_err(wolges_err)?;
-        self.hold_klv(key, CachedKlv::new(table)?)
+        let mut reading = klv::Reading::begin();
+        let table = Klv::read_on::<N>(len, &mut reading, &mut read, None)
+            .map_err(wolges_err)?
+            .ok_or("precache: not done")?;
+        self.hold_klv(key, CachedKlv::of(table, reading.graph.max_tile)?)
     }
 
     // precache_new: a table read in steps, of a file of len bytes, under key,

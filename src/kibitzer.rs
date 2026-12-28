@@ -167,16 +167,21 @@ impl<S: play_scorer::Scores> serde::Serialize for NumberedWord<'_, S> {
     }
 }
 
-// the fields JsonPlay's derive writes, in its order, its tag first
-impl<S: play_scorer::Scores> serde::Serialize for JsonPlayRef<'_, S> {
-    fn serialize<W: serde::Serializer>(&self, serializer: W) -> Result<W::Ok, W::Error> {
-        use serde::ser::SerializeStruct;
+impl<S: play_scorer::Scores> JsonPlayRef<'_, S> {
+    fn num_fields(&self) -> usize {
+        match self {
+            Self::Exchange { .. } => 2,
+            Self::Play { .. } => 6,
+        }
+    }
+
+    // the fields JsonPlay's derive writes, in its order, its tag first
+    #[inline(always)]
+    fn write_fields<W: serde::ser::SerializeStruct>(&self, play: &mut W) -> Result<(), W::Error> {
         match self {
             Self::Exchange { tiles } => {
-                let mut play = serializer.serialize_struct("JsonPlay", 2)?;
                 play.serialize_field("action", "exchange")?;
-                play.serialize_field("tiles", tiles)?;
-                play.end()
+                play.serialize_field("tiles", tiles)
             }
             Self::Play {
                 down,
@@ -185,16 +190,23 @@ impl<S: play_scorer::Scores> serde::Serialize for JsonPlayRef<'_, S> {
                 word,
                 score,
             } => {
-                let mut play = serializer.serialize_struct("JsonPlay", 6)?;
                 play.serialize_field("action", "play")?;
                 play.serialize_field("down", down)?;
                 play.serialize_field("lane", lane)?;
                 play.serialize_field("idx", idx)?;
                 play.serialize_field("word", word)?;
-                play.serialize_field("score", &score.descaled().raw())?;
-                play.end()
+                play.serialize_field("score", &score.descaled().raw())
             }
         }
+    }
+}
+
+impl<S: play_scorer::Scores> serde::Serialize for JsonPlayRef<'_, S> {
+    fn serialize<W: serde::Serializer>(&self, serializer: W) -> Result<W::Ok, W::Error> {
+        use serde::ser::SerializeStruct;
+        let mut play = serializer.serialize_struct("JsonPlay", self.num_fields())?;
+        self.write_fields(&mut play)?;
+        play.end()
     }
 }
 
@@ -234,13 +246,29 @@ impl From<&movegen::ValuedMove> for JsonPlayWithEquity {
 }
 
 // a valued play as JsonPlayWithEquity writes it, read where it is held
-#[derive(serde::Serialize)]
-#[serde(bound = "S: play_scorer::Scores")]
 pub struct JsonPlayRefWithEquity<'a, S = play_scorer::PlayScorer> {
-    #[serde(serialize_with = "equity_as_printed")]
     pub equity: f64,
-    #[serde(flatten)]
     pub play: JsonPlayRef<'a, S>,
+}
+
+struct EquityAsPrinted(f64);
+
+impl serde::Serialize for EquityAsPrinted {
+    #[inline(always)]
+    fn serialize<W: serde::Serializer>(&self, serializer: W) -> Result<W::Ok, W::Error> {
+        equity_as_printed(&self.0, serializer)
+    }
+}
+
+impl<S: play_scorer::Scores> serde::Serialize for JsonPlayRefWithEquity<'_, S> {
+    fn serialize<W: serde::Serializer>(&self, serializer: W) -> Result<W::Ok, W::Error> {
+        use serde::ser::SerializeStruct;
+        let fields = 1 + self.play.num_fields();
+        let mut play = serializer.serialize_struct("JsonPlayWithEquity", fields)?;
+        play.serialize_field("equity", &EquityAsPrinted(self.equity))?;
+        self.play.write_fields(&mut play)?;
+        play.end()
+    }
 }
 
 impl<'a, S> From<&'a movegen::ValuedMove> for JsonPlayRefWithEquity<'a, S> {
