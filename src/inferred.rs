@@ -1,6 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{error, game_config, infer, movegen};
+use super::{error, game_config, infer, movegen, play_scorer};
 
 // an inference of a move: the leaves its player may have kept, their weights
 // summing to 1, and after an exchange (or a pass weighed) the racks they may
@@ -62,24 +62,34 @@ pub fn check_play(
 // the tiles a placement puts on the board, a blank as 0, into tiles; none for
 // an exchange
 pub fn placed_tiles(play: &movegen::Play, tiles: &mut Vec<u8>) {
+    placed_tiles_of::<play_scorer::PlayScorer>(play, tiles);
+}
+
+// the same, of a game whose placed tiles S reads
+pub fn placed_tiles_of<S: play_scorer::Scores>(play: &movegen::Play, tiles: &mut Vec<u8>) {
     tiles.clear();
     if let movegen::Play::Place { word, .. } = play {
-        tiles.extend(
-            (word.iter())
-                .filter(|&&tile| tile != 0)
-                .map(|&tile| if tile & 0x80 != 0 { 0 } else { tile }),
-        );
+        tiles.extend((word.iter().filter(|&&tile| tile != 0)).map(|&tile| S::held_tile(tile)));
     }
 }
 
 // the tiles unseen before a move (a count each tile), made the tiles unseen
 // after it: those it placed are on the board, but for a play challenged off
 pub fn unseen_after(unseen: &mut [u8], play: &movegen::Play, challenged_off: bool) {
+    unseen_after_of::<play_scorer::PlayScorer>(unseen, play, challenged_off);
+}
+
+// the same, of a game whose placed tiles S reads
+pub fn unseen_after_of<S: play_scorer::Scores>(
+    unseen: &mut [u8],
+    play: &movegen::Play,
+    challenged_off: bool,
+) {
     if let movegen::Play::Place { word, .. } = play
         && !challenged_off
     {
         for &tile in word.iter().filter(|&&tile| tile != 0) {
-            let tile = if tile & 0x80 != 0 { 0 } else { tile as usize };
+            let tile = usize::from(S::held_tile(tile));
             unseen[tile] = unseen[tile].saturating_sub(1);
         }
     }
