@@ -852,6 +852,8 @@ mod tests {
         let dir = format!("{}/target", env!("CARGO_MANIFEST_DIR"));
         std::fs::create_dir_all(&dir).unwrap();
         let path = format!("{dir}/shell-{name}-{}.txt", std::process::id());
+        // typed to the shell, which reads a backslash as an escape
+        let path = path.replace('\\', "/");
         std::fs::write(&path, lines).unwrap();
         let read = f(&path);
         std::fs::remove_file(&path).unwrap();
