@@ -199,6 +199,61 @@ struct Counted {
     weights: f64,
 }
 
+// how far count_pair is, the leaves or the places among the racks counted and
+// the racks' weights so far; done, what pair_chance gives
+#[derive(Default)]
+pub struct Paired {
+    pub at: usize,
+    weights: f64,
+    pub held: f64,
+    pub prior: f64,
+}
+
+// how far a leave's looking up is, find_leave and within at once: the leaves
+// looked at, the weight of the leave where it was met, whether one of its size
+// was, and the weights of those that hold it, as their sum begins
+pub struct Looking {
+    pub at: usize,
+    found: Option<f64>,
+    sized: bool,
+    pub within: f64,
+}
+
+impl Looking {
+    pub fn begin() -> Self {
+        Self {
+            at: 0,
+            found: None,
+            sized: false,
+            within: std::iter::empty::<f64>().sum(),
+        }
+    }
+}
+
+fn found_of(looking: &Looking, sorted: &[u8], (unseen, left): (&[u8], &mut Vec<u8>)) -> LeaveFound {
+    if let Some(weight) = looking.found {
+        return LeaveFound::Weight(weight);
+    }
+    left.clear();
+    left.extend_from_slice(unseen);
+    let made = sorted
+        .iter()
+        .all(|&tile| match left.get_mut(tile as usize) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
+                true
+            }
+            _ => false,
+        });
+    if !made {
+        LeaveFound::CannotBeMade
+    } else if !looking.sized {
+        LeaveFound::WrongSize
+    } else {
+        LeaveFound::ZeroWeight
+    }
+}
+
 impl Ending {
     // Inferred::of, going on till told to pause: none before it is made
     pub fn make(
@@ -409,6 +464,20 @@ impl Inferred {
         (a, b): (usize, usize),
         left: &mut Vec<u8>,
     ) -> error::Returns<(f64, f64)> {
+        let mut paired = Paired::default();
+        self.count_pair((unseen, rack), (a, b), left, &mut paired, None)?;
+        Ok((paired.held, paired.prior))
+    }
+
+    // pair_chance, from where paired is till told to pause: whether it is done
+    pub fn count_pair(
+        &self,
+        (unseen, rack): (&[u8], usize),
+        (a, b): (usize, usize),
+        left: &mut Vec<u8>,
+        paired: &mut Paired,
+        pause: Option<infer::Pause<'_>>,
+    ) -> error::Returns<bool> {
         if a.max(b) >= unseen.len() {
             return_error!("tile: outside the tiles unseen".into());
         }
@@ -431,29 +500,39 @@ impl Inferred {
             if a.max(b) >= racks.pool().len() {
                 return_error!("tile: outside the tiles the racks are of".into());
             }
-            let (mut held, mut weight_sum) = (0.0, 0.0);
-            racks.each_rack(|_, counts, weight| {
-                weight_sum += weight;
+            left.clear();
+            left.resize(racks.num_letters(), 0);
+            let mut done = 0;
+            let stopped = racks.each_rack_from(paired.at, left, |_, counts, weight| {
+                paired.weights += weight;
                 if counts[a] > 0 && counts[b] > 0 {
-                    held += weight;
+                    paired.held += weight;
                 }
+                done += 1;
+                !infer::paused_after(done, pause)
             });
-            let held = if weight_sum > 0.0 {
-                held / weight_sum
+            if let Some(at) = stopped {
+                paired.at = at + 1;
+                return Ok(false);
+            }
+            paired.prior = prior;
+            paired.held = if paired.weights > 0.0 {
+                paired.held / paired.weights
             } else {
                 prior
             };
-            return Ok((held, prior));
+            return Ok(true);
         }
+        paired.prior = prior;
         let leaves = &self.leaves;
         if leaves.is_empty() {
-            return Ok((prior, prior));
+            paired.held = prior;
+            return Ok(true);
         }
         left.clear();
         left.resize(unseen.len(), 0);
-        let mut held = 0.0;
-        for i in 0..leaves.len() {
-            let (leave, weight) = (leaves.leave(i), leaves.weight(i));
+        while paired.at < leaves.len() {
+            let (leave, weight) = (leaves.leave(paired.at), leaves.weight(paired.at));
             left.copy_from_slice(unseen);
             for &tile in leave {
                 match left.get_mut(tile as usize) {
@@ -463,15 +542,28 @@ impl Inferred {
             }
             let n = total - leave.len().min(total);
             let more = rack.saturating_sub(leave.len()).min(n);
-            held += weight
+            paired.held += weight
                 * match (leave.contains(&(a as u8)), leave.contains(&(b as u8))) {
                     (true, true) => 1.0,
                     (true, false) => dealt(left, n, more, b),
                     (false, true) => dealt(left, n, more, a),
                     (false, false) => both(left, n, more),
                 };
+            paired.at += 1;
+            if infer::paused_after(paired.at, pause) {
+                return Ok(false);
+            }
         }
-        Ok((held, prior))
+        Ok(true)
+    }
+
+    // how many leaves, or places among the racks, tile_chances and pair_chance
+    // go over
+    pub fn places(&self) -> usize {
+        match &self.racks {
+            Some(racks) => racks.weights().len(),
+            None => self.leaves.len(),
+        }
     }
 
     // the weight of the leave of these tiles (in any order), or why the
@@ -490,34 +582,44 @@ impl Inferred {
         sorted.extend_from_slice(tiles);
         sorted.sort_unstable();
         let leaves = &self.leaves;
-        let mut sized = false;
+        let mut looking = Looking::begin();
         for i in 0..leaves.len() {
             let leave = leaves.leave(i);
             if leave == sorted.as_slice() {
-                return LeaveFound::Weight(leaves.weight(i));
+                looking.found = Some(leaves.weight(i));
+                break;
             }
-            sized |= leave.len() == sorted.len();
+            looking.sized |= leave.len() == sorted.len();
         }
-        left.clear();
-        left.extend_from_slice(unseen);
-        let made = sorted
-            .iter()
-            .all(|&tile| match left.get_mut(tile as usize) {
-                Some(count) if *count > 0 => {
-                    *count -= 1;
-                    true
-                }
-                _ => false,
-            });
-        if !made {
-            LeaveFound::CannotBeMade
-        } else if !sized {
-            LeaveFound::WrongSize
-        } else {
-            LeaveFound::ZeroWeight
-        }
+        found_of(&looking, sorted, (unseen, left))
     }
 
+    // find_leave and within of these tiles, sorted, from where looking is till
+    // told to pause: what find_leave finds, once done
+    pub fn look_on(
+        &self,
+        sorted: &[u8],
+        unseen: &[u8],
+        looking: &mut Looking,
+        pause: Option<infer::Pause<'_>>,
+    ) -> Option<LeaveFound> {
+        let leaves = &self.leaves;
+        while looking.at < leaves.len() {
+            let (leave, weight) = (leaves.leave(looking.at), leaves.weight(looking.at));
+            if looking.found.is_none() && leave == sorted {
+                looking.found = Some(weight);
+            }
+            looking.sized |= leave.len() == sorted.len();
+            if holds_sorted(leave, sorted) {
+                looking.within += weight;
+            }
+            looking.at += 1;
+            if infer::paused_after(looking.at, pause) {
+                return None;
+            }
+        }
+        Some(found_of(looking, sorted, (unseen, &mut Vec::new())))
+    }
     // the chance the leave kept holds these tiles, in any order, alone or with
     // others; sorted is scratch
     pub fn within(&self, tiles: &[u8], sorted: &mut Vec<u8>) -> f64 {
@@ -571,49 +673,76 @@ impl Inferred {
     // every rack of the rack's size in rank order. Refused where its counts do
     // not fit, or bytes has not room for them
     pub fn write_bytes(&self, bytes: &mut Vec<u8>) -> error::Returns<()> {
-        let leaves = &self.leaves;
-        let count = leaves.len();
-        let tiles = (0..count).map(|i| leaves.leave(i).len()).sum::<usize>();
+        let len = self.bytes_len()?;
+        bytes.try_reserve_exact(len)?;
+        self.write_part(0..len, bytes)
+    }
+
+    // how many bytes write_bytes writes
+    pub fn bytes_len(&self) -> error::Returns<usize> {
         let too_many = "inference: too many leaves to export";
-        let header = [
-            u32::try_from(count).map_err(|_| too_many)?,
-            u32::try_from(tiles).map_err(|_| too_many)?,
-        ];
+        let (tiles, weights) = self.leaves.packed();
+        u32::try_from(weights.len().max(tiles.len())).map_err(|_| too_many)?;
         let racks_len = match &self.racks {
             Some(racks) => (racks.weights().len().checked_mul(8))
                 .and_then(|len| len.checked_add(7 + racks.pool().len()))
                 .ok_or(too_many)?,
             None => 0,
         };
-        let len = (count.checked_mul(9))
+        (weights.len().checked_mul(9))
             .and_then(|len| {
-                len.checked_add(tiles)?
+                len.checked_add(tiles.len())?
                     .checked_add(8)?
                     .checked_add(racks_len)
             })
-            .ok_or(too_many)?;
-        bytes.try_reserve_exact(len)?;
-        for n in header {
-            bytes.extend_from_slice(&n.to_le_bytes());
+            .ok_or_else(|| too_many.into())
+    }
+
+    // write_bytes's bytes from one place to another, after what bytes holds
+    pub fn write_part(
+        &self,
+        part: std::ops::Range<usize>,
+        bytes: &mut Vec<u8>,
+    ) -> error::Returns<()> {
+        let too_many = "inference: too many leaves to export";
+        bytes.try_reserve(part.len())?;
+        let mut from = 0;
+        // the part's share of the next len bytes, as a range among them
+        let mut next = |len: usize| {
+            let start = from;
+            from += len;
+            part.start.clamp(start, from) - start..part.end.clamp(start, from) - start
+        };
+        let floats = |bytes: &mut Vec<u8>, floats: &[f64], part: std::ops::Range<usize>| {
+            for (i, float) in (floats.iter().enumerate())
+                .take(part.end.div_ceil(8))
+                .skip(part.start / 8)
+            {
+                let at = i * 8;
+                let cut = part.start.saturating_sub(at)..(part.end - at).min(8);
+                bytes.extend_from_slice(&float.to_le_bytes()[cut]);
+            }
+        };
+        let (tiles, weights) = self.leaves.packed();
+        let mut head = Vec::with_capacity(8);
+        for n in [weights.len(), tiles.len()] {
+            head.extend_from_slice(&u32::try_from(n).map_err(|_| too_many)?.to_le_bytes());
         }
-        for i in 0..count {
-            bytes.push(u8::try_from(leaves.leave(i).len()).map_err(|_| too_many)?);
+        bytes.extend_from_slice(&head[next(8)]);
+        for i in next(weights.len()) {
+            bytes.push(u8::try_from(self.leaves.leave(i).len()).map_err(|_| too_many)?);
         }
-        for i in 0..count {
-            bytes.extend_from_slice(leaves.leave(i));
-        }
-        for i in 0..count {
-            bytes.extend_from_slice(&leaves.weight(i).to_le_bytes());
-        }
+        bytes.extend_from_slice(&tiles[next(tiles.len())]);
+        floats(bytes, weights, next(weights.len() * 8));
         if let Some(racks) = &self.racks {
             let small = |n: usize| u8::try_from(n).map_err(|_| too_many);
-            bytes.extend_from_slice(&[1, small(racks.rack_size())?, small(racks.pool().len())?]);
-            bytes.extend_from_slice(racks.pool());
+            head.clear();
+            head.extend_from_slice(&[1, small(racks.rack_size())?, small(racks.pool().len())?]);
+            head.extend_from_slice(racks.pool());
             let n = u32::try_from(racks.weights().len()).map_err(|_| too_many)?;
-            bytes.extend_from_slice(&n.to_le_bytes());
-            for &weight in racks.weights() {
-                bytes.extend_from_slice(&weight.to_le_bytes());
-            }
+            head.extend_from_slice(&n.to_le_bytes());
+            bytes.extend_from_slice(&head[next(head.len())]);
+            floats(bytes, racks.weights(), next(racks.weights().len() * 8));
         }
         Ok(())
     }
@@ -623,20 +752,43 @@ impl Inferred {
     // leave's weight or the racks' are not as an inference holds them, the
     // weights taken as they are
     pub fn from_bytes(bytes: &[u8]) -> error::Returns<Self> {
-        let wrong = "the bytes do not add up";
+        let made = Reading::begin(bytes)?.go_on(bytes, None)?;
+        made.ok_or_else(|| WRONG_BYTES.into())
+    }
+}
+
+const WRONG_BYTES: &str = "the bytes do not add up";
+
+// how far a from_bytes is: where the parts of the bytes begin, and what is
+// made of them
+pub struct Reading {
+    count: usize,
+    tiles: usize, // where the leaves' tiles begin
+    weights: usize,
+    racks: usize, // where the racks' weights begin
+    summed: usize,
+    sum: usize, // the lengths of the leaves summed
+    read: usize,
+    at: usize, // where the next leave's tiles are
+    leaves: infer::PackedLeaves,
+    weighing: Option<infer::Weighing>,
+    weighed: usize,
+}
+
+impl Reading {
+    // refused where the counts do not add up
+    pub fn begin(bytes: &[u8]) -> error::Returns<Self> {
+        let wrong = WRONG_BYTES;
         let (head, rest) = bytes.split_at_checked(8).ok_or(wrong)?;
         let (count, tiles) = head.split_at(4);
         let count = u32::from_le_bytes(count.try_into()?) as usize;
         let tiles = u32::from_le_bytes(tiles.try_into()?) as usize;
-        let (lens, rest) = rest.split_at_checked(count).ok_or(wrong)?;
-        let (all, rest) = rest.split_at_checked(tiles).ok_or(wrong)?;
-        let (weights, more) = rest
+        let (_, rest) = rest.split_at_checked(count).ok_or(wrong)?;
+        let (_, rest) = rest.split_at_checked(tiles).ok_or(wrong)?;
+        let (_, more) = rest
             .split_at_checked(count.checked_mul(8).ok_or(wrong)?)
             .ok_or(wrong)?;
-        if lens.iter().map(|&len| len as usize).sum::<usize>() != tiles {
-            return_error!(wrong.into());
-        }
-        let racks = match more {
+        let weighing = match more {
             [] => None,
             [1, rack_size, num_letters, more @ ..] => {
                 let (pool, more) = more.split_at_checked(*num_letters as usize).ok_or(wrong)?;
@@ -645,34 +797,75 @@ impl Inferred {
                 if Some(more.len()) != n.checked_mul(8) {
                     return_error!(wrong.into());
                 }
-                let mut weights = Vec::new();
-                weights.try_reserve_exact(n)?;
-                weights.extend(
-                    more.as_chunks::<8>()
-                        .0
-                        .iter()
-                        .map(|w| f64::from_le_bytes(*w)),
-                );
-                Some(std::sync::Arc::new(infer::ExchangeRacks::from_weights(
-                    pool,
-                    *rack_size as usize,
-                    weights,
-                )?))
+                let weighing = infer::Weighing::begin(pool, *rack_size as usize, n)?;
+                Some((weighing, more.len()))
             }
             _ => return_error!(wrong.into()),
         };
         let mut leaves = infer::PackedLeaves::new();
         leaves.try_reserve(count, tiles)?;
-        let mut start = 0;
-        for (&len, weight) in lens.iter().zip(weights.as_chunks::<8>().0) {
-            let end = start + len as usize;
-            leaves.push(&all[start..end], f64::from_le_bytes(*weight))?;
-            start = end;
-        }
         Ok(Self {
-            leaves: std::sync::Arc::new(leaves),
-            racks,
+            count,
+            tiles: 8 + count,
+            weights: 8 + count + tiles,
+            racks: bytes.len() - weighing.as_ref().map_or(0, |&(_, len)| len),
+            summed: 0,
+            sum: 0,
+            read: 0,
+            at: 8 + count,
+            leaves,
+            weighing: weighing.map(|(weighing, _)| weighing),
+            weighed: 0,
         })
+    }
+
+    // the leaves and racks read on till told to pause: the inference, once
+    // they all are
+    pub fn go_on(
+        &mut self,
+        bytes: &[u8],
+        pause: Option<infer::Pause<'_>>,
+    ) -> error::Returns<Option<Inferred>> {
+        let float = |at: usize| Some(f64::from_le_bytes(*bytes.get(at..)?.first_chunk::<8>()?));
+        while self.summed < self.count {
+            self.sum += usize::from(bytes[8 + self.summed]);
+            self.summed += 1;
+            if infer::paused_after(self.summed, pause) {
+                return Ok(None);
+            }
+        }
+        if self.sum != self.weights - self.tiles {
+            return_error!(WRONG_BYTES.into());
+        }
+        while self.read < self.count {
+            let end = self.at + usize::from(bytes[8 + self.read]);
+            let weight = float(self.weights + self.read * 8).ok_or(WRONG_BYTES)?;
+            self.leaves.push(&bytes[self.at..end], weight)?;
+            self.at = end;
+            self.read += 1;
+            if infer::paused_after(self.read, pause) {
+                return Ok(None);
+            }
+        }
+        if let Some(weighing) = &mut self.weighing {
+            while let Some(weight) = float(self.racks + self.weighed * 8) {
+                weighing.add(weight)?;
+                self.weighed += 1;
+                if infer::paused_after(self.weighed, pause) {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(Inferred {
+            leaves: std::sync::Arc::new(std::mem::take(&mut self.leaves)),
+            racks: (self.weighing.take()).map(|weighing| std::sync::Arc::new(weighing.end())),
+        }))
+    }
+
+    // the share of the leaves and racks read
+    pub fn walked(&self, bytes: &[u8]) -> f64 {
+        let racks = (bytes.len() - self.racks) / 8;
+        (self.summed + self.read + self.weighed) as f64 / (2 * self.count + racks).max(1) as f64
     }
 }
 

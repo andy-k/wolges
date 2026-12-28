@@ -243,6 +243,9 @@ pub struct Page<K: PageKind> {
     draw_values: std::sync::Mutex<DrawValueRoom>,
     draw_value_jobs: std::sync::Mutex<Jobs<DrawValueJob<K>>>,
     inferences: std::sync::Mutex<Inferences<K>>,
+    infer_pairs: std::sync::Mutex<Jobs<InferPairJob>>,
+    infer_leaves: std::sync::Mutex<Jobs<InferLeaveJob>>,
+    infer_imports: std::sync::Mutex<Jobs<InferImportJob>>,
     threats: std::sync::Mutex<ThreatsMade<K>>,
     sims: std::sync::Mutex<Sims<K>>,
     endgames: std::sync::Mutex<Endgames<K>>,
@@ -316,6 +319,9 @@ impl<K: PageKind> Page<K> {
             draw_values: std::sync::Mutex::new(empty_draw_value_room()),
             draw_value_jobs: Default::default(),
             inferences: Default::default(),
+            infer_pairs: Default::default(),
+            infer_leaves: Default::default(),
+            infer_imports: Default::default(),
             threats: Default::default(),
             sims: Default::default(),
             endgames: Default::default(),
@@ -1158,7 +1164,11 @@ struct ValuedBySheet {
 impl<K: PageKind> Job<K> for DrawValueJob<K> {
     const NAME: &'static str = "draw_value";
 
-    fn go_on(&mut self, pause: Option<infer::Pause<'_>>) -> Result<Option<String>, String> {
+    fn go_on(
+        &mut self,
+        _: &Page<K>,
+        pause: Option<infer::Pause<'_>>,
+    ) -> Result<Option<String>, String> {
         let vocab = movegen::Vocab::bare(&self.kwg.kwg);
         let board_snapshot = &movegen::BoardSnapshot::new(
             &self.kibitzer.board_tiles,
@@ -1851,7 +1861,11 @@ trait Job<K: PageKind>: Sized {
 
     // goes on till done or told to pause (none: till done): X's answer, once
     // it is done
-    fn go_on(&mut self, pause: Option<infer::Pause<'_>>) -> Result<Option<String>, String>;
+    fn go_on(
+        &mut self,
+        page: &Page<K>,
+        pause: Option<infer::Pause<'_>>,
+    ) -> Result<Option<String>, String>;
 
     // how far it is, from 0 to 1
     fn walked(&self) -> f64;
@@ -1880,7 +1894,7 @@ impl<K: PageKind> Page<K> {
 
     // X: a job taken to its end
     fn whole<J: Job<K>>(&self, mut job: J) -> Result<String, String> {
-        let answer = job.go_on(None);
+        let answer = job.go_on(self, None);
         job.let_go(self);
         answer?.ok_or_else(|| format!("{}: not done", J::NAME))
     }
@@ -1899,7 +1913,7 @@ impl<K: PageKind> Page<K> {
         let mut jobs = jobs.lock().map_err(err_to_str)?;
         let held = (jobs.live.get_mut(&handle)).ok_or_else(|| no_job::<K, J>(handle))?;
         let job = (held.as_mut()).ok_or_else(|| format!("{} {handle} is done", J::NAME))?;
-        let answer = job.go_on(late.as_ref().map(|late| late as infer::Pause<'_>));
+        let answer = job.go_on(self, late.as_ref().map(|late| late as infer::Pause<'_>));
         if let Ok(None) = answer {
             return Ok(format!(r#"{{"done":false,"walked":{:?}}}"#, job.walked()));
         }
@@ -2522,16 +2536,27 @@ impl<K: PageKind> Page<K> {
         Ok(bytes)
     }
 
+    // infer_export's bytes from the byte from on, this many of them or as many
+    // as there are: none past the last
+    pub fn infer_export_part(&self, handle: u32, from: u32, count: u32) -> Result<Vec<u8>, String> {
+        let made = self.inference_of(handle)?.made;
+        let len = made.bytes_len().map_err(wolges_err)?;
+        let from = (from as usize).min(len);
+        let to = from.saturating_add(count as usize).min(len);
+        let mut bytes = Vec::new();
+        made.write_part(from..to, &mut bytes).map_err(wolges_err)?;
+        Ok(bytes)
+    }
+
     // infer_export's bytes as a new inference here, its handle as infer's,
     // freed by infer_free, an exchange's racks with it where the bytes hold
     // them; bytes that do not add up are refused
     pub fn infer_import(&self, bytes: &[u8]) -> Result<u32, String> {
-        let made = inferred::Inferred::from_bytes(bytes).map_err(|err| {
-            if err.is::<std::collections::TryReserveError>() {
-                return OUT_OF_MEMORY.into();
-            }
-            format!("infer_import: {err}")
-        })?;
+        let made = inferred::Inferred::from_bytes(bytes).map_err(import_err)?;
+        self.hold_import(made)
+    }
+
+    fn hold_import(&self, made: inferred::Inferred) -> Result<u32, String> {
         let read_for =
             (made.racks.as_ref()).map(|racks| (racks.pool().to_vec(), racks.rack_size()));
         (self.inferences.lock().map_err(err_to_str)?).hold(Inference::Made(Inferred {
@@ -2540,6 +2565,79 @@ impl<K: PageKind> Page<K> {
             challenged_off: false,
         }))
     }
+
+    // infer_import_new: infer_import in steps (Job), of its first bytes;
+    // infer_import_add gives it those after them, before its first step
+    pub fn infer_import_new(&self, bytes: Vec<u8>) -> Result<u32, String> {
+        (self.infer_imports.lock().map_err(err_to_str)?).hold(Some(Box::new(InferImportJob {
+            bytes,
+            reading: None,
+        })))
+    }
+
+    pub fn infer_import_add(&self, handle: u32, bytes: &[u8]) -> Result<(), String> {
+        let mut jobs = self.infer_imports.lock().map_err(err_to_str)?;
+        let job =
+            (jobs.live.get_mut(&handle)).ok_or_else(|| no_job::<K, InferImportJob>(handle))?;
+        match job {
+            Some(job) if job.reading.is_none() => {
+                (job.bytes.try_reserve(bytes.len())).map_err(|_| OUT_OF_MEMORY)?;
+                job.bytes.extend_from_slice(bytes);
+                Ok(())
+            }
+            Some(_) => Err(format!("infer_import {handle} is begun")),
+            None => Err(format!("infer_import {handle} is done")),
+        }
+    }
+
+    // once done, its answer is the new inference's handle
+    pub fn infer_import_step(&self, handle: u32, req_str: &str) -> Result<String, String> {
+        self.step_on(&self.infer_imports, handle, req_str)
+    }
+
+    pub fn infer_import_free(&self, handle: u32) -> Result<(), String> {
+        self.free_job(&self.infer_imports, handle)
+    }
+}
+
+fn import_err(err: error::BoxAnyError) -> String {
+    if err.is::<std::collections::TryReserveError>() {
+        return OUT_OF_MEMORY.into();
+    }
+    format!("infer_import: {err}")
+}
+
+// an infer_import under way
+struct InferImportJob {
+    bytes: Vec<u8>,
+    reading: Option<inferred::Reading>,
+}
+
+impl<K: PageKind> Job<K> for InferImportJob {
+    const NAME: &'static str = "infer_import";
+
+    fn go_on(
+        &mut self,
+        page: &Page<K>,
+        pause: Option<infer::Pause<'_>>,
+    ) -> Result<Option<String>, String> {
+        let reading = match &mut self.reading {
+            Some(reading) => reading,
+            none => none.insert(inferred::Reading::begin(&self.bytes).map_err(import_err)?),
+        };
+        match reading.go_on(&self.bytes, pause).map_err(import_err)? {
+            Some(made) => page
+                .hold_import(made)
+                .map(|handle| Some(handle.to_string())),
+            None => Ok(None),
+        }
+    }
+
+    fn walked(&self) -> f64 {
+        (self.reading.as_ref()).map_or(0.0, |reading| reading.walked(&self.bytes))
+    }
+
+    fn let_go(self, _: &Page<K>) {}
 }
 
 // infer_pair: two tiles (the blank is 0, the same tile twice is the chance of
@@ -2569,23 +2667,81 @@ impl<K: PageKind> Page<K> {
     // rack holds one or more of each (held), and the chance with the whole
     // rack dealt from the tiles unseen (prior), as InferTile says it of one
     pub fn infer_pair(&self, handle: u32, req_str: &str) -> Result<String, String> {
-        let req = serde_json::from_str::<InferPairRequest>(req_str).map_err(err_to_str)?;
-        let inference = self.inference_of(handle)?;
-        let missing = || "infer_pair: this inference was imported without its tiles unseen";
-        let unseen = match req.unseen {
-            Some(unseen) => unseen,
-            None => (inference.read_for.as_ref().ok_or_else(missing))?.0.clone(),
-        };
-        let rack = match req.rack {
-            Some(rack) => rack,
-            None => (inference.read_for.as_ref().ok_or_else(missing))?.1,
-        };
-        let (a, b) = (req.tiles[0] as usize, req.tiles[1] as usize);
-        let (held, prior) = (inference.made)
-            .pair_chance(&unseen, rack, (a, b), &mut Vec::new())
-            .map_err(wolges_err)?;
-        serde_json::to_string(&InferTile { held, prior }).map_err(err_to_str)
+        self.whole(self.infer_pair_job(handle, req_str)?)
     }
+
+    // infer_pair_new: infer_pair in steps (Job)
+    pub fn infer_pair_new(&self, handle: u32, req_str: &str) -> Result<u32, String> {
+        let job = self.infer_pair_job(handle, req_str)?;
+        (self.infer_pairs.lock().map_err(err_to_str)?).hold(Some(Box::new(job)))
+    }
+
+    pub fn infer_pair_step(&self, handle: u32, req_str: &str) -> Result<String, String> {
+        self.step_on(&self.infer_pairs, handle, req_str)
+    }
+
+    pub fn infer_pair_free(&self, handle: u32) -> Result<(), String> {
+        self.free_job(&self.infer_pairs, handle)
+    }
+
+    fn infer_pair_job(&self, handle: u32, req_str: &str) -> Result<InferPairJob, String> {
+        let req = serde_json::from_str::<InferPairRequest>(req_str).map_err(err_to_str)?;
+        let Inferred { made, read_for, .. } = self.inference_of(handle)?;
+        let missing = || "infer_pair: this inference was imported without its tiles unseen";
+        let (read_unseen, read_rack) = read_for.unzip();
+        Ok(InferPairJob {
+            made,
+            unseen: req.unseen.or(read_unseen).ok_or_else(missing)?,
+            rack: req.rack.or(read_rack).ok_or_else(missing)?,
+            tiles: req.tiles,
+            left: Vec::new(),
+            paired: Default::default(),
+        })
+    }
+}
+
+// an infer_pair under way
+struct InferPairJob {
+    made: inferred::Inferred,
+    unseen: Vec<u8>,
+    rack: usize,
+    tiles: [u8; 2],
+    left: Vec<u8>,
+    paired: inferred::Paired,
+}
+
+impl<K: PageKind> Job<K> for InferPairJob {
+    const NAME: &'static str = "infer_pair";
+
+    fn go_on(
+        &mut self,
+        _: &Page<K>,
+        pause: Option<infer::Pause<'_>>,
+    ) -> Result<Option<String>, String> {
+        let [a, b] = self.tiles.map(usize::from);
+        let done = (self.made)
+            .count_pair(
+                (&self.unseen, self.rack),
+                (a, b),
+                &mut self.left,
+                &mut self.paired,
+                pause,
+            )
+            .map_err(wolges_err)?;
+        if !done {
+            return Ok(None);
+        }
+        let inferred::Paired { held, prior, .. } = self.paired;
+        serde_json::to_string(&InferTile { held, prior })
+            .map(Some)
+            .map_err(err_to_str)
+    }
+
+    fn walked(&self) -> f64 {
+        self.paired.at as f64 / self.made.places().max(1) as f64
+    }
+
+    fn let_go(self, _: &Page<K>) {}
 }
 
 // infer_leave: the tiles of a leave, in any order; the tiles unseen after the
@@ -2610,18 +2766,59 @@ struct InferLeave {
 
 impl<K: PageKind> Page<K> {
     pub fn infer_leave(&self, handle: u32, req_str: &str) -> Result<String, String> {
+        self.whole(self.infer_leave_job(handle, req_str)?)
+    }
+
+    // infer_leave_new: infer_leave in steps (Job)
+    pub fn infer_leave_new(&self, handle: u32, req_str: &str) -> Result<u32, String> {
+        let job = self.infer_leave_job(handle, req_str)?;
+        (self.infer_leaves.lock().map_err(err_to_str)?).hold(Some(Box::new(job)))
+    }
+
+    pub fn infer_leave_step(&self, handle: u32, req_str: &str) -> Result<String, String> {
+        self.step_on(&self.infer_leaves, handle, req_str)
+    }
+
+    pub fn infer_leave_free(&self, handle: u32) -> Result<(), String> {
+        self.free_job(&self.infer_leaves, handle)
+    }
+
+    fn infer_leave_job(&self, handle: u32, req_str: &str) -> Result<InferLeaveJob, String> {
         let req = serde_json::from_str::<InferLeaveRequest>(req_str).map_err(err_to_str)?;
-        let inference = self.inference_of(handle)?;
-        let unseen = match req.unseen {
-            Some(unseen) => unseen,
-            None => (inference.read_for.as_ref())
-                .ok_or("infer_leave: this inference was imported without its tiles unseen")?
-                .0
-                .clone(),
+        let Inferred { made, read_for, .. } = self.inference_of(handle)?;
+        let unseen = (req.unseen.or(read_for.map(|(unseen, _)| unseen)))
+            .ok_or("infer_leave: this inference was imported without its tiles unseen")?;
+        let mut tiles = req.tiles;
+        tiles.sort_unstable();
+        Ok(InferLeaveJob {
+            made,
+            unseen,
+            tiles,
+            looking: inferred::Looking::begin(),
+        })
+    }
+}
+
+// an infer_leave under way, its tiles sorted
+struct InferLeaveJob {
+    made: inferred::Inferred,
+    unseen: Vec<u8>,
+    tiles: Vec<u8>,
+    looking: inferred::Looking,
+}
+
+impl<K: PageKind> Job<K> for InferLeaveJob {
+    const NAME: &'static str = "infer_leave";
+
+    fn go_on(
+        &mut self,
+        _: &Page<K>,
+        pause: Option<infer::Pause<'_>>,
+    ) -> Result<Option<String>, String> {
+        let Some(found) = (self.made).look_on(&self.tiles, &self.unseen, &mut self.looking, pause)
+        else {
+            return Ok(None);
         };
-        let made = &inference.made;
-        let found = made.find_leave(&req.tiles, &unseen, (&mut Vec::new(), &mut Vec::new()));
-        let within = made.within(&req.tiles, &mut Vec::new());
         let (weight, reason) = match found {
             inferred::LeaveFound::Weight(weight) => (Some(weight), None),
             inferred::LeaveFound::CannotBeMade => (None, Some("cannot be made")),
@@ -2631,10 +2828,17 @@ impl<K: PageKind> Page<K> {
         serde_json::to_string(&InferLeave {
             weight,
             reason,
-            within,
+            within: self.looking.within,
         })
+        .map(Some)
         .map_err(err_to_str)
     }
+
+    fn walked(&self) -> f64 {
+        self.looking.at as f64 / self.made.leaves.len().max(1) as f64
+    }
+
+    fn let_go(self, _: &Page<K>) {}
 }
 
 // tiles known to be on the opponent's rack (a request's field what): no more
@@ -8632,6 +8836,70 @@ mod tests {
                     )
                 );
                 assert_eq!(page().infer_export(handle), page().infer_export(whole));
+                // what is asked of it, in steps as in one go
+                let bytes = page().infer_export(handle).unwrap();
+                for count in [1000, 7, u32::MAX] {
+                    let mut parts = Vec::new();
+                    loop {
+                        let from = parts.len() as u32;
+                        let part = page().infer_export_part(handle, from, count).unwrap();
+                        if part.is_empty() {
+                            break;
+                        }
+                        parts.extend(part);
+                    }
+                    assert!(parts == bytes);
+                }
+                let to_end = |step: &dyn Fn() -> Result<String, String>| {
+                    let mut walked = 0.0;
+                    loop {
+                        let answer = timed(step).unwrap();
+                        let told = report(&answer);
+                        let now = told["walked"].as_f64().unwrap();
+                        assert!((walked..=1.0).contains(&now));
+                        walked = now;
+                        if told["done"] == true {
+                            let answer =
+                                answer.strip_prefix(r#"{"done":true,"walked":1.0,"answer":"#);
+                            break answer.unwrap().strip_suffix('}').unwrap().to_owned();
+                        }
+                    }
+                };
+                const NOW: &str = r#"{"ms":0}"#;
+                for of in [
+                    r#"{"tiles":[1,5],"unseen":null,"rack":null}"#,
+                    r#"{"tiles":[1,1],"unseen":null,"rack":null}"#,
+                ] {
+                    let job = page().infer_pair_new(handle, of).unwrap();
+                    let answer = to_end(&|| page().infer_pair_step(job, NOW));
+                    assert_eq!(answer, page().infer_pair(handle, of).unwrap());
+                    page().infer_pair_free(job).unwrap();
+                }
+                for of in [
+                    r#"{"tiles":[5,1],"unseen":null}"#,
+                    r#"{"tiles":[],"unseen":null}"#,
+                    r#"{"tiles":[26,26,26],"unseen":null}"#,
+                ] {
+                    let job = page().infer_leave_new(handle, of).unwrap();
+                    let answer = to_end(&|| page().infer_leave_step(job, NOW));
+                    assert_eq!(answer, page().infer_leave(handle, of).unwrap());
+                    page().infer_leave_free(job).unwrap();
+                }
+                let (first, more) = bytes.split_at(bytes.len() / 3);
+                let job = page().infer_import_new(first.to_vec()).unwrap();
+                page().infer_import_add(job, more).unwrap();
+                let again = to_end(&|| page().infer_import_step(job, NOW));
+                let again = again.parse::<u32>().unwrap();
+                assert!(page().infer_export(again).unwrap() == bytes);
+                assert!(page().infer_import_add(job, more).is_err());
+                page().infer_import_free(job).unwrap();
+                page().infer_free(again).unwrap();
+                let job = page().infer_import_new(first.to_vec()).unwrap();
+                assert_eq!(
+                    page().infer_import_step(job, NOW),
+                    page().infer_import(first).map(|handle| handle.to_string())
+                );
+                page().infer_import_free(job).unwrap();
                 let (from_steps, next) = infer(LATE_CATS, Some(handle), 9);
                 let (from_whole, same) = infer(LATE_CATS, Some(whole), 9);
                 assert_eq!(but_handle(&next), but_handle(&same));

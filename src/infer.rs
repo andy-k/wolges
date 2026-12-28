@@ -2303,6 +2303,14 @@ impl PackedLeaves {
         self.weights[i]
     }
 
+    // every leave's tiles, one leave after another, and the weights in the
+    // same
+    // order
+    #[inline(always)]
+    pub(crate) fn packed(&self) -> (&[u8], &[f64]) {
+        (&self.tiles, &self.weights)
+    }
+
     // the weights made to sum to 1, each divided by their sum taken in order,
     // and their running sums with them; none changed while they sum to 0
     #[inline]
@@ -2524,6 +2532,70 @@ fn add_block(mut total: f64, block: &[f64]) -> f64 {
     total
 }
 
+// an ExchangeRacks::from_weights under way: its lattice, the weights taken so
+// far and their running sums
+pub struct Weighing {
+    lat: std::sync::Arc<census::MultisetLattice>,
+    pool: Vec<u8>,
+    weights: Vec<f64>,
+    sums: Vec<f64>,
+    total: f64,
+}
+
+impl Weighing {
+    // for this many weights; refused where that is not the count of every rack
+    // of rack_size over pool's letters
+    pub fn begin(pool: &[u8], rack_size: usize, count: usize) -> error::Returns<Self> {
+        let lat = census::MultisetLattice::new(pool.len(), rack_size)?;
+        let want = lat.size_start(rack_size + 1) - lat.size_start(rack_size);
+        if count != want {
+            return_error!(format!(
+                "an exchange's racks: {count} {}, not {want}",
+                crate::text::plural(&count, "weight", "weights")
+            ));
+        }
+        let mut weights = Vec::new();
+        weights.try_reserve_exact(count)?;
+        let mut sums = Vec::new();
+        sums.try_reserve_exact(count.div_ceil(1 << RACKS_SHIFT))?;
+        Ok(Self {
+            lat: lat.into(),
+            pool: pool.to_vec(),
+            weights,
+            sums,
+            total: 0.0,
+        })
+    }
+
+    // the next weight; refused where it is not finite or not a number, or
+    // where those above 0 sum past f64's finite range
+    #[inline(always)]
+    pub fn add(&mut self, weight: f64) -> error::Returns<()> {
+        if weight > 0.0 {
+            self.total += weight;
+        }
+        if !weight.is_finite() || !self.total.is_finite() {
+            return_error!(
+                "an exchange's racks: each weight must be finite, and their sum above 0 finite"
+                    .into()
+            );
+        }
+        self.weights.push(weight);
+        if self.weights.len().is_multiple_of(1 << RACKS_SHIFT) {
+            self.sums.push(self.total);
+        }
+        Ok(())
+    }
+
+    pub fn end(mut self) -> ExchangeRacks {
+        if !self.weights.len().is_multiple_of(1 << RACKS_SHIFT) {
+            self.sums.push(self.total);
+        }
+        let weights = self.weights.into();
+        ExchangeRacks::with_sums(self.lat, &self.pool, weights, RACKS_SHIFT, self.sums)
+    }
+}
+
 impl ExchangeRacks {
     // what the exchange carried
     pub fn carried(&self) -> Carried {
@@ -2596,31 +2668,11 @@ impl ExchangeRacks {
     // or a weight is not finite or not a number, or those above 0 sum past
     // f64's finite range
     pub fn from_weights(pool: &[u8], rack_size: usize, weights: Vec<f64>) -> error::Returns<Self> {
-        let lat = census::MultisetLattice::new(pool.len(), rack_size)?;
-        let want = lat.size_start(rack_size + 1) - lat.size_start(rack_size);
-        if weights.len() != want {
-            return_error!(format!(
-                "an exchange's racks: {} {}, not {want}",
-                weights.len(),
-                crate::text::plural(&weights.len(), "weight", "weights")
-            ));
+        let mut weighing = Weighing::begin(pool, rack_size, weights.len())?;
+        for weight in weights {
+            weighing.add(weight)?;
         }
-        if !weights.iter().all(|weight| weight.is_finite())
-            || !(weights.iter().filter(|&&weight| weight > 0.0))
-                .sum::<f64>()
-                .is_finite()
-        {
-            return_error!(
-                "an exchange's racks: each weight must be finite, and their sum above 0 finite"
-                    .into()
-            );
-        }
-        Ok(Self::with_weights(
-            lat.into(),
-            pool,
-            weights.into(),
-            RACKS_SHIFT,
-        ))
+        Ok(weighing.end())
     }
 
     fn with_weights(
