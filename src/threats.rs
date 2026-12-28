@@ -2119,6 +2119,14 @@ impl<M: movegen::Moves> Threats<M> {
     pub fn draw_racks<N: kwg::Node, L: kwg::Node>(
         &mut self,
         tables: &ThreatsTables<'_, N, L>,
+        draw: ThreatsDraw<'_>,
+    ) -> error::Returns<()> {
+        self.draw_racks_while(tables, draw, || true)
+    }
+
+    fn draw_racks_while<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        tables: &ThreatsTables<'_, N, L>,
         ThreatsDraw {
             racks,
             squares,
@@ -2126,6 +2134,7 @@ impl<M: movegen::Moves> Threats<M> {
             square,
             stop,
         }: ThreatsDraw<'_>,
+        more: impl Fn() -> bool,
     ) -> error::Returns<()> {
         let cols = self.cols;
         let rows = self.board_tiles.len() / cols;
@@ -2178,6 +2187,7 @@ impl<M: movegen::Moves> Threats<M> {
                 };
         };
         while early.racks < racks
+            && (early.racks == 0 || more())
             && !stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
         {
             let from = (&self.available_tally[..], self.opponent_rack);
@@ -2402,6 +2412,8 @@ pub struct CutBingo<'a> {
     pub plays: &'a [movegen::ValuedMove],
     pub most: usize,         // plays kept: the least chance of a bingo
     pub millis: Option<f64>, // time a play's racks are counted, none: all
+    // racks drawn for a play, none: every rack
+    pub racks: Option<usize>,
     pub seed: crate::streams::Seed<rand::rngs::ChaCha20Rng>,
 }
 
@@ -2412,7 +2424,7 @@ pub fn cut_bingo<M: movegen::Moves, N: kwg::Node, L: kwg::Node>(
     (board, chances): (&mut Vec<u8>, &mut Vec<(f64, usize)>), // work, result
     now: &impl Fn() -> f64,
 ) -> error::Returns<usize> {
-    // plays whose chance is not exact
+    // plays whose chance is not exact, or is of fewer racks than asked
     chances.clear();
     chances.try_reserve(cut.plays.len())?;
     let mut inexact = 0;
@@ -2434,10 +2446,26 @@ pub fn cut_bingo<M: movegen::Moves, N: kwg::Node, L: kwg::Node>(
             },
         )?;
         let deadline = cut.millis.map(|millis| now() + millis);
-        let chance = (question.once(tables, (deadline, None), now)).map(|answer| {
-            inexact += usize::from(!answer.exact || answer.out_of_memory);
-            answer.bingo.unwrap_or(0.0)
-        });
+        let chance = match cut.racks {
+            None => (question.once(tables, (deadline, None), now)).map(|answer| {
+                inexact += usize::from(!answer.exact || answer.out_of_memory);
+                answer.bingo.unwrap_or(0.0)
+            }),
+            Some(racks) => {
+                let draw = ThreatsDraw {
+                    racks,
+                    squares: false,
+                    count: None,
+                    square: None,
+                    stop: None,
+                };
+                let more = || deadline.is_none_or(|deadline| now() < deadline);
+                question.draw_racks_while(tables, draw, more).map(|()| {
+                    inexact += usize::from(question.early.racks < racks);
+                    question.early.sums.bingo / question.early.racks.max(1) as f64
+                })
+            }
+        };
         *room = question.free();
         chances.push((chance?, at));
     }

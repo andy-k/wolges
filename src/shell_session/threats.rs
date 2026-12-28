@@ -105,6 +105,10 @@ where
             no_leaves: &no_leaves,
         };
         let seed = self.position_seed().cast();
+        let racks = match K::Moves::infers_by_rack() {
+            true => Some(usize::try_from(move_picker::DEFAULT_NUM_SIM_ITERS)?),
+            false => None,
+        };
         let mut room = (self.threats_room.take()).unwrap_or_else(|| Room::new(None));
         let (mut board, mut chances) = (Vec::new(), Vec::new());
         let t0 = std::time::Instant::now();
@@ -117,6 +121,7 @@ where
                 unseen: &self.infer_scratch.unseen,
                 plays: field.plays(),
                 most: most.get(),
+                racks,
                 millis,
                 seed,
             },
@@ -127,9 +132,13 @@ where
         let inexact = cut?;
         if inexact > 0 {
             let total = field.plays().len();
+            let by = match racks {
+                Some(_) => "fewer racks than a sim has iterations",
+                None => "racks drawn, not all counted",
+            };
             writeln!(
                 self.out(),
-                "sim cutbingo: {inexact} of {total} plays weighed by racks drawn, not all counted"
+                "sim cutbingo: {inexact} of {total} plays weighed by {by}"
             )?;
         }
         for &(_, at) in &chances {
