@@ -1513,7 +1513,7 @@ where
         let state = &self.position.as_ref().ok_or("no-position")?.state;
         let player = state.current_player();
         self.move_generator
-            .gen_best::<LEAN, _, _>(
+            .gen_best_within::<LEAN, _, _>(
                 &movegen::GenMovesParams {
                     board_snapshot: &movegen::BoardSnapshot::new(
                         &state.board_tiles,
@@ -1527,7 +1527,7 @@ where
                     pass_policy,
                     dynamic_leaves: None,
                 },
-                None,
+                &self.memory,
             )
             .map_err(said("bad-position"))
     }

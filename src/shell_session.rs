@@ -7717,7 +7717,7 @@ where
             vocab,
             &self.klv,
         );
-        self.move_generator.gen_best::<LEAN, _, _>(
+        self.move_generator.gen_best_within::<LEAN, _, _>(
             &movegen::GenMovesParams {
                 board_snapshot,
                 rack: &self.state.current_player().rack,
@@ -7726,7 +7726,7 @@ where
                 pass_policy: movegen::PassPolicy::AsACandidate,
                 dynamic_leaves: None,
             },
-            None,
+            &self.memory,
         )?;
         let mut shown = std::mem::take(&mut self.shown_kept);
         let rack = &self.state.current_player().rack;
@@ -7884,7 +7884,7 @@ where
         let equity = equity::Equity::new(equity);
         let mut asked = 1;
         loop {
-            self.move_generator.gen_best::<LEAN, _, _>(
+            self.move_generator.gen_best_within::<LEAN, _, _>(
                 &movegen::GenMovesParams {
                     board_snapshot,
                     rack: &self.state.current_player().rack,
@@ -7893,7 +7893,7 @@ where
                     pass_policy: movegen::PassPolicy::AsACandidate,
                     dynamic_leaves: None,
                 },
-                None,
+                &self.memory,
             )?;
             let plays = self.move_generator.plays();
             let all = plays.len() < asked;
@@ -8135,7 +8135,7 @@ where
             &self.klv,
         );
         let rack = &self.state.current_player().rack;
-        self.move_generator.gen_best::<LEAN, _, _>(
+        self.move_generator.gen_best_within::<LEAN, _, _>(
             &movegen::GenMovesParams {
                 board_snapshot,
                 rack,
@@ -8144,7 +8144,7 @@ where
                 pass_policy: movegen::PassPolicy::AsACandidate,
                 dynamic_leaves: None,
             },
-            None,
+            &self.memory,
         )?;
         let mut out = self.out();
         let (flipped, dim) = (self.flipped(), self.game_config.board_layout().dim());
