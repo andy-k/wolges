@@ -7,7 +7,6 @@ use std::str::FromStr;
 #[derive(Clone)]
 struct Tile {
     label: bites_str::BitesStr,
-    placed_label: bites_str::BitesStr,
     blank_label: bites_str::BitesStr,
     freq: u8,
     score: i8,
@@ -40,6 +39,14 @@ struct OwnLabels {
     recorded: Option<Alphabet>,         // as a record writes it, unless it is that
 }
 
+impl OwnLabels {
+    #[cold]
+    fn of_board(&self, idx: u8) -> Option<&str> {
+        let label = &*self.placed[usize::from(idx)];
+        (!label.is_empty()).then_some(label)
+    }
+}
+
 #[derive(Clone)]
 pub struct StaticAlphabet {
     own: Option<std::sync::Arc<OwnLabels>>,
@@ -51,7 +58,7 @@ pub struct StaticAlphabet {
     tiles_by_descending_scores: Box<[u8]>,
     scores: [i8; 256], // by a tile's byte, a blank's (bit 7) the blank tile's
     scaled_scores: [i32; 256], // scores in equity's scale, by the same bytes
-    vowels: [bool; 256], // a blank's the letter's it stands for
+    vowels: u64,       // a bit for each tile
 }
 
 #[derive(Clone)]
@@ -95,14 +102,15 @@ impl Alphabet {
         // tile's, and 0 past the alphabet
         let mut scores = [0i8; 256];
         let mut scaled_scores = [0i32; 256];
-        let mut vowels = [false; 256];
+        let vowels = (tiles.iter().zip(0..)).fold(0u64, |bits, (tile, at)| {
+            bits | u64::from(tile.is_vowel) << at
+        });
         for byte in 0..256 {
             let tile = if byte & 0x80 != 0 { 0 } else { byte };
             if let Some(tile) = tiles.get(tile) {
                 scores[byte] = tile.score;
                 scaled_scores[byte] = tile.scaled_score;
             }
-            vowels[byte] = (tiles.get(byte & 0x7f)).is_some_and(|tile| tile.is_vowel);
         }
         let mut tiles_by_descending_scores = Box::from_iter(0..num_letters);
         tiles_by_descending_scores.sort_unstable_by(|&a, &b| {
@@ -170,7 +178,6 @@ impl Alphabet {
             return Err("too many tokens".into());
         }
         Ok(Tile {
-            placed_label: label.clone(),
             label,
             blank_label,
             freq,
@@ -216,7 +223,6 @@ impl Alphabet {
             tiles.get(usize::from(spelled.held)).ok_or("no such tile")?;
         }
         for (tile, byte) in tiles.iter_mut().zip(0u8..) {
-            tile.placed_label.clone_from(&placed[usize::from(byte)]);
             tile.blank_label
                 .clone_from(&placed[usize::from(byte | 0x80)]);
         }
@@ -281,7 +287,6 @@ impl Alphabet {
                     *label = (&format!("[{}]", &**label)[..]).into();
                 }
             }
-            tile.placed_label = tile.label.clone();
         }
         Self::new_static(tiles)
     }
@@ -342,23 +347,18 @@ impl Alphabet {
 
     #[inline(always)]
     pub fn of_board(&self, idx: u8) -> Option<&str> {
+        let Self::Static(x) = self;
+        if let Some(own) = &x.own {
+            return own.of_board(idx);
+        }
         let c = idx & 0x7f;
-        if c == 0 {
+        if c == 0 || c >= self.len() {
             None
-        } else if c >= self.len() {
-            self.own_of_board(idx)
         } else if idx & 0x80 == 0 {
-            Some(&self.get(c).placed_label)
+            Some(&self.get(c).label)
         } else {
             Some(&self.get(c).blank_label)
         }
-    }
-
-    #[cold]
-    fn own_of_board(&self, idx: u8) -> Option<&str> {
-        let Self::Static(x) = self;
-        let label = &*x.own.as_ref()?.placed[usize::from(idx)];
-        (!label.is_empty()).then_some(label)
     }
 
     #[inline(always)]
@@ -389,7 +389,7 @@ impl Alphabet {
     #[inline(always)]
     pub fn is_vowel(&self, idx: u8) -> bool {
         match self {
-            Alphabet::Static(x) => x.vowels[idx as usize],
+            Alphabet::Static(x) => x.vowels >> (idx & 0x3f) & 1 != 0,
         }
     }
 
