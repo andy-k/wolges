@@ -101,11 +101,9 @@ where
         }
         let challenges = match read.op("cr") {
             Some([rule, ..]) => match rule.as_str() {
-                "single" => Some("challenges single"),
-                "double" => Some("challenges double"),
-                "triple" => Some("challenges triple"),
-                "5pt" => Some("challenges bonus 5 word"),
-                "10pt" => Some("challenges bonus 10 word"),
+                "single" | "double" | "triple" => Some(format!("challenges {rule}")),
+                "5pt" => Some(format!("challenges bonus 5 {}", K::LINE)),
+                "10pt" => Some(format!("challenges bonus 10 {}", K::LINE)),
                 rule => {
                     said.push(format!(
                         "the position's challenge rule {rule} is none the shell has: the session's kept"
@@ -151,7 +149,7 @@ where
                 self.cgp_lines(&read, None, seed)?;
             }
             if let Some(challenges) = challenges {
-                self.run_line(challenges)?;
+                self.run_line(&challenges)?;
             }
             if self.state.zero_turns != read.zero_turns {
                 writeln!(
